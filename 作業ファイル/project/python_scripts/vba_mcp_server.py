@@ -1131,6 +1131,19 @@ def reload_tools() -> str:
 
 
 @mcp.tool()
+def py_fix(edits: list | str = "", test: str = "", undo: bool = False) -> str:
+    """道具（この excel-manager の .py・.json・.md 等）を直して、構文の確かめ・読み直し・当たる試験まで 1 回で回す。
+
+    edits=[{"file": "vbam_core.py", "old": "直す前の文", "new": "直した後の文"}, ...]（何ファイル・何か所でも 1 回に。
+    old は 1 か所に決まる長さ。1 本でも外れる・構文が壊れるなら何も書かない。.bas は直さない）。
+    test: 省略=直したモジュールを読み込む試験だけ / "all"=全部 / "none"=回さない / "test_x.py -k 語" 等はそのまま pytest へ。
+    undo=True で直前の py_fix を戻す。直した後の確かめは vba(...) を撃つ（読み直しは済んでいる）。
+    """
+    return vba_manager.py_fix_core(edits, test=test, undo=undo, root=os.path.dirname(os.path.abspath(__file__)),
+                                   reload_fn=reload_tools, run_tests=vba_manager.run_tool_tests)
+
+
+@mcp.tool()
 def agent_status(job_id: str = "") -> str:
     """agent(wait=False) で走らせた仕事の様子を見る（2026-09-05）。
 

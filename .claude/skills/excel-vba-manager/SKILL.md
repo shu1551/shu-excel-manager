@@ -39,7 +39,7 @@ vba_manager.py / form_builder.py は **アクティブな開いているブッ�
 
 ## 作業の型
 
-1. **道具は MCP が第一選択**（`mcp__excel-manager__vba("コマンド1行")` ほか）。確認を出す手は `-y`。道具の .py を直したら `reload_tools()` → 直した所に当たる手を撃つ → push の前に `vba("pytest")`（全部の試験・ファイル単位で並べて 12 秒前後。`pytest test_x.py -k 語` で絞れる）。
+1. **道具は MCP が第一選択**（`mcp__excel-manager__vba("コマンド1行")` ほか）。確認を出す手は `-y`。道具の .py を直すのは `py_fix(edits=[{file, old, new}])`（構文の確かめ・読み直し・当たる試験まで 1 回。`undo=True` で戻す）→ 直した所に当たる手を撃つ → push の前に `vba("pytest")`（全部の試験・ファイル単位で並べて 12 秒前後。`pytest test_x.py -k 語` で絞れる）。
 2. **点検**: list → export-all → コードを読む → 所見を数行。checkup／check は利用者が明示したときだけ。
 3. **「遅い」**はまず `stats`（道具の中 vs 間・失敗の理由の多い順）。独立な調査・実行は 1 往復に並列で畳む。
 
