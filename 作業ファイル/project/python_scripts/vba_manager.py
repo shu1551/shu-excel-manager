@@ -634,6 +634,12 @@ def build_parser():
     p.add_argument("--slow", dest="slow", action="store_true",
                    help="重い性能・ストレステスト（1万行・極限耐久等）も含めて実行する（既定は除外して高速化）")
 
+    # pytest [ファイル|-k 語|--durations=N]（道具そのものの試験。Excel には触らない・2026-12-04）
+    p = sub.add_parser("pytest", aliases=["道具の試験"],
+                       help="この道具（vba_manager 等の .py）の試験を pytest で回す。引数なしで全部（ファイル単位で並べる）。"
+                            "直す → reload → 撃って確かめる → pytest を MCP の中で回すため")
+    p.add_argument("pytest_args", nargs=argparse.REMAINDER)
+
     # compile [excel_file] [--json]（全体コンパイル。check が見ない「呼ばれないマクロの中」まで見る）
     p = sub.add_parser("compile", aliases=["全体コンパイル"],
                        help="VBE の「VBAProject のコンパイル」を外から押す。"
@@ -2114,6 +2120,38 @@ def _book_head(name, err_buf, book, cmds=("get", "patch-procedure", "replace-pro
         pass
 
 
+def cmd_pytest(args):
+    """道具そのものの試験を、この .py のフォルダで pytest に回す（Excel には触らない・2026-12-04）。
+    引数なしは全部をファイル単位で並べて回す（--dist loadfile。1 ファイルの中は同じ手で順に回るので、
+    同じ物を触る試験どうしがぶつからない）。引数があればそのまま pytest に渡す。"""
+    import subprocess
+    here = os.path.dirname(os.path.abspath(__file__))
+    extra = [a for a in (getattr(args, "pytest_args", None) or []) if a != "--"]
+    cmd = [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "--tb=short", "-W", "ignore"]
+    if not any(a.endswith(".py") or "::" in a for a in extra):
+        cmd += ["-n", str(max(1, min(8, (os.cpu_count() or 2)))), "--dist", "loadfile"]
+    cmd += extra
+    t0 = time.perf_counter()
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    try:
+        r = subprocess.run(cmd, cwd=here, capture_output=True, timeout=900, env=env, stdin=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        print("[NG] 道具の試験が 900 秒で終わらなかったので止めました。")
+        return False
+    sec = time.perf_counter() - t0
+    out = (r.stdout + r.stderr).decode("utf-8", "replace").replace("\r\n", "\n")
+    lines = [ln for ln in out.split("\n") if ln.strip()]
+    print(f"[{'OK' if r.returncode == 0 else 'NG'}] 道具の試験（{sec:.1f} 秒）")
+    if r.returncode == 0:
+        keep = [ln for ln in lines if re.search(r"passed|failed|error|skipped|slowest|^\s*[\d.]+s (call|setup|teardown)", ln)]
+        print("\n".join((keep or lines)[-25:]))
+        return True
+    body = "\n".join(lines)
+    print(("…（前略）\n" + body[-6000:]) if len(body) > 6000 else body)
+    return False
+
+
 def _command_table():
     """コマンド名→実装の対応表（main と batch で共用）。各実装は呼び出し台帳つきで包んで返す"""
     return {name: _logged(fn) for name, fn in _raw_command_table().items()}
@@ -2172,6 +2210,8 @@ def _raw_command_table():
         "健康診断":            cmd_checkup,
         "test":              cmd_test,
         "テスト":              cmd_test,
+        "pytest":            cmd_pytest,
+        "道具の試験":          cmd_pytest,
         "impact":            cmd_impact,
         "影響範囲":            cmd_impact,
         "replace-module":    cmd_replace_module,
