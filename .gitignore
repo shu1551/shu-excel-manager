@@ -3,6 +3,7 @@ _last_*
 _patch_*
 _agent_*
 _calls.jsonl
+.py_turns.jsonl
 _cmd_progress.json
 _job_clock.json
 _fired.jsonl

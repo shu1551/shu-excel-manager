@@ -1,0 +1,62 @@
+import json
+
+import vbam_pytools as pt
+
+
+def _tree(tmp_path):
+    (tmp_path / "vbam_mod.py").write_text(
+        "def wrap_it(x):\n    return inner_one(x)\n\n\ndef inner_one(x):\n    return x + 1\n\n\n"
+        "class Box:\n    def open_it(self):\n        return wrap_it(1)\n", encoding="utf-8")
+    (tmp_path / "test_mod.py").write_text(
+        "import vbam_mod\n\n\ndef test_wrap():\n    assert vbam_mod.wrap_it(1) == 2\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_prefetch_inserts_def_callee_and_test_sample(tmp_path):
+    root = _tree(tmp_path)
+    out = pt.prefetch("wrap_it を直して試験を足して", root=root)
+    assert "### vbam_mod.py:L1-L2 (wrap_it)" in out and "(inner_one)" in out
+    assert "当たる試験の 1 本" in out and "L1: import vbam_mod" in out and "L4: def test_wrap():" in out
+    assert pt.prefetch("表を整えて", root=root) == ""
+
+
+def test_prefetch_skips_other_tools_request(tmp_path):
+    root = _tree(tmp_path)
+    assert pt.prefetch("gas_hooks.py の wrap_it を直して", root=root) == ""     # ここに無い .py の名指し
+    assert pt.prefetch("GAS マネージャーの wrap_it を直して", root=root) == ""   # GAS の話
+    assert pt.prefetch("Excel マネージャーの vbam_mod.py の wrap_it を直して", root=root) != ""
+
+
+def test_inspect_name_method_and_range(tmp_path):
+    root = _tree(tmp_path)
+    out = pt.inspect(["wrap_it", "Box.open_it", "vbam_mod.py:L5-L6", "no_such"], root=root)
+    assert "### vbam_mod.py:L1-L2 (wrap_it)" in out and "呼び元:" in out and "vbam_mod.py:L11:" in out
+    assert "関連テスト: test_mod.py:test_wrap" in out
+    assert "### vbam_mod.py:L10-L11 (open_it)" in out
+    assert "## vbam_mod.py:L5-L6" in out and "L6:     return x + 1" in out
+    assert "## no_such" in out and "見つかりません" in out
+
+
+def test_since_ask_counts_from_first_ask_after_done(tmp_path):
+    log = tmp_path / "t.jsonl"
+    rows = [{"ts": 100, "kind": "ask", "sid": "a"}, {"ts": 110, "kind": "done", "sid": "a"},
+            {"ts": 200, "kind": "ask", "sid": "a"}, {"ts": 210, "kind": "ask", "sid": "a"},
+            {"ts": 205, "kind": "ask", "sid": "b"}]
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert pt.since_ask(log, mine="a", now=230) == 30
+    assert pt.since_ask(log, mine="c", now=230) is None
+
+
+def test_publish_steps_local_and_note_once(tmp_path, monkeypatch):
+    root = tmp_path / "python_scripts"
+    root.mkdir()
+    (root / "sync_tools.py").write_text("", encoding="utf-8")
+    (tmp_path / "publish").mkdir()
+    (tmp_path / "publish" / "publish_all.py").write_text("", encoding="utf-8")
+    steps = pt.publish_steps("題の行\nCo-Authored-By: A <a@b.c>", ["x.py"], root)
+    assert steps[0][-2:] == ["--from", "proj"]
+    assert steps[1][-4:] == ["-m", "題の行", "-m", "Co-Authored-By: A <a@b.c>"]
+    bg = tmp_path / "bg.json"
+    bg.write_text(json.dumps({"title": "題", "rc": 1, "step": "publish_all.py", "tail": ["止まった"]}), encoding="utf-8")
+    assert "止まった" in pt.publish_note(bg)
+    assert pt.publish_note(bg) == ""                     # 1 度だけ

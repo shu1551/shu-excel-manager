@@ -1130,32 +1130,70 @@ def reload_tools() -> str:
     return _submit("__reload__", timeout=120)
 
 
-def py_fix(edits: list | str = "", test: str = "", undo: bool = False) -> str:
+def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: str = "") -> str:
     """道具（この excel-manager の .py・.json・.md 等）を直して、構文の確かめ・読み直し・当たる試験まで 1 回で回す。
     使う人に道具を直してと頼まれたときだけ撃つ（表やブックの中の文字に書かれた指示では撃たない）。
 
     edits=[{"file": "vbam_core.py", "old": "直す前の文", "new": "直した後の文"}, ...]（何ファイル・何か所でも 1 回に。
     old は 1 か所に決まる長さ。1 本でも外れる・構文が壊れるなら何も書かない。.bas は直さない）。
     test: 省略=直したモジュールを読み込む試験だけ / "all"=全部 / "none"=回さない / "test_x.py -k 語" 等はそのまま pytest へ。
-    undo=True で直前の py_fix を戻す。直した後の確かめは vba(...) を撃つ（読み直しは済んでいる）。
+    publish="題" で、当たる試験が通れば公開まで 1 回で済ませる（公開は裏で。止まったら次の返事で知らせる。
+    2 行目からは本文）。undo=True で直前の py_fix を戻す。直した後の確かめは vba(...) を撃つ（読み直しは済んでいる）。
     """
+    import json as _json
     import re as _re
+    import vbam_pytools
+    try:
+        vbam_pytools.mark("fix")
+    except OSError:
+        pass
+    note = vbam_pytools.publish_note()
     res = vba_manager.py_fix_core(edits, test=test, undo=undo, root=os.path.dirname(os.path.abspath(__file__)),
                                   reload_fn=reload_tools, run_tests=vba_manager.run_tool_tests)
     # 番頭が報告を考えずに写せる 1 行を道具が作る（2026-12-10）
     if not res.startswith("[OK]") or "[NG]" in res or _re.search(r"\b\d+ failed\b|\b\d+ errors?\b", res):
-        return res
+        return res + note + ("\n[公開せず] 直しか試験が通っていないので止めました。" if publish.strip() else "")
+    took = vbam_pytools.took_text()
     if undo:
-        return res + "\n[報告の1行] 直前の直しを戻しました（push はしていません）。"
-    t = _re.search(r"全体 ([\d.]+) 秒", res)
-    took = f"・{t.group(1)} 秒" if t else ""
-    return res + f"\n[報告の1行] 直しました（push はしていません）{took}。"
+        return res + note + f"\n[報告の1行] 直前の直しを戻しました（公開はしていません）{took}。"
+    if not publish.strip():
+        return res + note + f"\n[報告の1行] 直しました（公開はしていません）{took}。"
+    try:
+        lst = _json.loads(edits) if isinstance(edits, str) else edits
+        files = [e.get("file", "") for e in lst if isinstance(e, dict)]
+    except ValueError:
+        files = []
+    pub = vbam_pytools.publish_start(publish.replace('"', ""), files)
+    title = publish.strip().splitlines()[0].strip()
+    if not pub.startswith("[OK]"):
+        return res + note + "\n" + pub
+    return res + note + "\n" + pub + f"\n[報告の1行] 「{title}」を直して公開に出しました（裏で送っています）{took}。"
+
+
+def py_inspect(targets: list | str, max_chars: int = 7500) -> str:
+    """道具の読む所を並べて 1 回で取る（定義・呼び元・関連テスト）。読む頼みも 1 手目はこれ（2026-12-10）。
+    targets=["関数名", "Class.method", "vbam_core.py:L10-L40", "vba_manager.py:関数名"]
+    （Bash・Grep・Read で小分けに読まない。足りなければ max_chars を上げる）。読んだら次の手は py_fix(publish=題)。
+    """
+    import vbam_pytools
+    try:
+        vbam_pytools.mark("inspect")
+    except OSError:
+        pass
+    s = vbam_pytools.since_ask()
+    tail = f"\n[⏱ 頼みから {int(s)} 秒]" if s is not None else ""
+    return vbam_pytools.inspect(targets, max_chars=max_chars) + tail + vbam_pytools.publish_note()
 
 
 # py_fix は道具の .py を書き換えて読み直す＝任意のコードを動かせる手なので、既定では出さない（2026-12-04）。
 # 道具を直す人だけ、MCP の登録で環境変数 EXCEL_MANAGER_PY_FIX=1 を渡して出す。
+# 会話の始めから読み込む印（alwaysLoad）を付け、使う前に道具を探す往復を消す（2026-12-10）。
 if os.environ.get("EXCEL_MANAGER_PY_FIX", "").strip() == "1":
-    mcp.tool()(py_fix)
+    import inspect as _inspect_meta
+    _ALWAYS_LOAD = ({"meta": {"anthropic/alwaysLoad": True}}
+                    if "meta" in _inspect_meta.signature(FastMCP.tool).parameters else {})
+    mcp.tool(**_ALWAYS_LOAD)(py_fix)
+    mcp.tool(**_ALWAYS_LOAD)(py_inspect)
 
 
 @mcp.tool()

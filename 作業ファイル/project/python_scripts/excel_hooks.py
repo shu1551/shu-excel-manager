@@ -7,6 +7,9 @@
 「表示」「発表」「キャンセル」「フェイスブック」のような、字を含むだけで Excel ではない語では流さない。
 手順書は写しを持たず、SKILL.md を正本にして毎回そこから読む。
 
+道具を直す頼み（関数名が出る頼み）では、その関数の定義と当たる試験の 1 本も先に差し込み、
+頼みの始まりと終わりの印を .py_turns.jsonl に残す（py_fix が頼みからの秒数を数える・vbam_pytools）。
+
 登録: py excel_hooks.py --install（~/.claude/settings.json に足す・何度撃っても 1 つだけ）
 外す: py excel_hooks.py --uninstall
 何があっても頼みを止めない（フックとしては常に 0 で終わる）。
@@ -106,15 +109,17 @@ def install(path=None, remove=False):
             return f"settings.json が読めないので書きませんでした: {path}"
         path.with_name(path.name + ".bak").write_text(old, encoding="utf-8")
     hooks = data.setdefault("hooks", {})
-    lst = [g for g in hooks.get("UserPromptSubmit", [])
-           if not any(MARK in str(h.get("command", "")) for h in g.get("hooks", []))]
-    if not remove:
-        cmd = f'"{sys.executable}" "{Path(__file__).resolve()}"'
-        lst.append({"hooks": [{"type": "command", "command": cmd, "timeout": 10}]})
-    if lst:
-        hooks["UserPromptSubmit"] = lst
-    else:
-        hooks.pop("UserPromptSubmit", None)
+    base = f'"{sys.executable}" "{Path(__file__).resolve()}"'
+    # 頼みの始まり（UserPromptSubmit）と終わり（Stop・done）の印は、py_fix が頼みからの秒数を数える元（2026-12-10）
+    for event, arg in (("UserPromptSubmit", ""), ("Stop", " done")):
+        lst = [g for g in hooks.get(event, [])
+               if not any(MARK in str(h.get("command", "")) for h in g.get("hooks", []))]
+        if not remove:
+            lst.append({"hooks": [{"type": "command", "command": base + arg, "timeout": 10}]})
+        if lst:
+            hooks[event] = lst
+        else:
+            hooks.pop(event, None)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return f"{'外しました' if remove else '登録しました'}: {path}（次の会話から効きます）"
@@ -124,11 +129,29 @@ def main(argv):
     if argv[:1] in (["--install"], ["--uninstall"]):
         print(install(remove=argv[0] == "--uninstall"))
         return 0
+    kind = "done" if argv[:1] == ["done"] else "ask"
+    try:
+        import vbam_pytools                      # 同じフォルダの部品（頼みの印・先回り）
+    except Exception:
+        vbam_pytools = None
+    try:
+        vbam_pytools.mark(kind)
+    except Exception:
+        pass
+    if kind == "done":
+        return 0
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace") or "{}")
-        text = build(data.get("prompt", ""))
+        prompt = data.get("prompt", "")
+        text = build(prompt)
     except Exception:
         return 0
+    try:
+        # 頼みの文に出た道具の関数の定義・当たる試験の 1 本を先に差し込む（読む往復を消す・2026-12-10）
+        pre = vbam_pytools.prefetch(prompt) if vbam_pytools else ""
+    except Exception:
+        pre = ""
+    text = "\n\n".join(t for t in (text, pre) if t)
     if text:
         out = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
         out.write(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
