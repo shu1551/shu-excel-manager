@@ -1167,7 +1167,10 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
     title = publish.strip().splitlines()[0].strip()
     if not pub.startswith("[OK]"):
         return res + note + "\n" + pub
-    return res + note + "\n" + pub + f"\n[報告の1行] 「{title}」を直して公開に出しました（裏で送っています）{took}。"
+    # 公開は裏なので commit の番号はここに無い。待ちに行く寄り道を消すため、待たずに終えると言い切る（2026-12-10・max が 40 秒待った）
+    return (res + note + "\n" + pub + f"\n[報告の1行] 「{title}」を直して公開に出しました（裏で送っています）{took}。"
+            "\n[完了] この 1 行を写して報告を終える。commit の番号は待たない・確かめに行かない"
+            "（公開が止まったときだけ、次の道具の返事に [注] が出る）。")
 
 
 def py_inspect(targets: list | str, max_chars: int = 7500) -> str:
