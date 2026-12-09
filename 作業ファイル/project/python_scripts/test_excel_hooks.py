@@ -43,6 +43,18 @@ def test_install_skips_broken_json(tmp_path):
     assert not (tmp_path / "settings.json.bak").exists()
 
 
+def test_install_reports_unwritable(tmp_path):
+    p = tmp_path / "settings.json"
+    p.write_text("{}", encoding="utf-8")
+    p.chmod(0o444)  # 読み取り専用
+    try:
+        out = eh.install(p)
+    finally:
+        p.chmod(0o666)
+    assert "settings.json に書けませんでした" in out
+    assert p.read_text(encoding="utf-8") == "{}"
+
+
 def test_install_skips_wrong_shape(tmp_path):
     p = tmp_path / "settings.json"
     for text in ("[]", '{"hooks": []}'):

@@ -100,7 +100,7 @@ def build(prompt, paths=None):
 
 def install(path=None, remove=False):
     path = Path(path) if path else Path.home() / ".claude" / "settings.json"
-    data = {}
+    data, old = {}, None
     if path.exists():
         old = path.read_text(encoding="utf-8-sig")
         try:
@@ -109,7 +109,6 @@ def install(path=None, remove=False):
             return f"settings.json が読めないので書きませんでした: {path}"
         if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
             return f"settings.json の形が違うので書きませんでした: {path}"
-        path.with_name(path.name + ".bak").write_text(old, encoding="utf-8")
     hooks = data.setdefault("hooks", {})
     base = f'"{sys.executable}" "{Path(__file__).resolve()}"'
     # 頼みの始まり（UserPromptSubmit）と終わり（Stop・done）の印は、py_fix が頼みからの秒数を数える元（2026-12-10）
@@ -122,8 +121,13 @@ def install(path=None, remove=False):
             hooks[event] = lst
         else:
             hooks.pop(event, None)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        if old is not None:
+            path.with_name(path.name + ".bak").write_text(old, encoding="utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except OSError:  # 読み取り専用など（2026-12-10）
+        return f"settings.json に書けませんでした: {path}"
     return f"{'外しました' if remove else '登録しました'}: {path}（次の会話から効きます）"
 
 
