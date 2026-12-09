@@ -107,6 +107,8 @@ def install(path=None, remove=False):
             data = json.loads(old or "{}")
         except json.JSONDecodeError:
             return f"settings.json が読めないので書きませんでした: {path}"
+        if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
+            return f"settings.json の形が違うので書きませんでした: {path}"
         path.with_name(path.name + ".bak").write_text(old, encoding="utf-8")
     hooks = data.setdefault("hooks", {})
     base = f'"{sys.executable}" "{Path(__file__).resolve()}"'

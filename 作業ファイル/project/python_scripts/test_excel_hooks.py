@@ -41,3 +41,13 @@ def test_install_skips_broken_json(tmp_path):
     assert "settings.json が読めないので書きませんでした" in out
     assert p.read_text(encoding="utf-8") == "{broken"
     assert not (tmp_path / "settings.json.bak").exists()
+
+
+def test_install_skips_wrong_shape(tmp_path):
+    p = tmp_path / "settings.json"
+    for text in ("[]", '{"hooks": []}'):
+        p.write_text(text, encoding="utf-8")
+        out = eh.install(p)
+        assert "settings.json の形が違うので書きませんでした" in out
+        assert p.read_text(encoding="utf-8") == text
+        assert not (tmp_path / "settings.json.bak").exists()
