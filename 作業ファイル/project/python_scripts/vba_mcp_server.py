@@ -1139,8 +1139,17 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False) -> str:
     test: 省略=直したモジュールを読み込む試験だけ / "all"=全部 / "none"=回さない / "test_x.py -k 語" 等はそのまま pytest へ。
     undo=True で直前の py_fix を戻す。直した後の確かめは vba(...) を撃つ（読み直しは済んでいる）。
     """
-    return vba_manager.py_fix_core(edits, test=test, undo=undo, root=os.path.dirname(os.path.abspath(__file__)),
-                                   reload_fn=reload_tools, run_tests=vba_manager.run_tool_tests)
+    import re as _re
+    res = vba_manager.py_fix_core(edits, test=test, undo=undo, root=os.path.dirname(os.path.abspath(__file__)),
+                                  reload_fn=reload_tools, run_tests=vba_manager.run_tool_tests)
+    # 番頭が報告を考えずに写せる 1 行を道具が作る（2026-12-10）
+    if "[NG]" in res or _re.search(r"\b\d+ failed\b|\b\d+ errors?\b", res):
+        return res
+    if undo:
+        return res + "\n[報告の1行] 直前の直しを戻しました（push はしていません）。"
+    t = _re.search(r"全体 ([\d.]+) 秒", res)
+    took = f"・{t.group(1)} 秒" if t else ""
+    return res + f"\n[報告の1行] 直しました（push はしていません）{took}。"
 
 
 # py_fix は道具の .py を書き換えて読み直す＝任意のコードを動かせる手なので、既定では出さない（2026-12-04）。
