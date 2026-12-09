@@ -1143,7 +1143,7 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False) -> str:
     res = vba_manager.py_fix_core(edits, test=test, undo=undo, root=os.path.dirname(os.path.abspath(__file__)),
                                   reload_fn=reload_tools, run_tests=vba_manager.run_tool_tests)
     # 番頭が報告を考えずに写せる 1 行を道具が作る（2026-12-10）
-    if "[NG]" in res or _re.search(r"\b\d+ failed\b|\b\d+ errors?\b", res):
+    if not res.startswith("[OK]") or "[NG]" in res or _re.search(r"\b\d+ failed\b|\b\d+ errors?\b", res):
         return res
     if undo:
         return res + "\n[報告の1行] 直前の直しを戻しました（push はしていません）。"
