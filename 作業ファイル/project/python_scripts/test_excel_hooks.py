@@ -32,3 +32,12 @@ def test_install_is_idempotent_and_keeps_others(tmp_path):
     assert len(d["hooks"]["UserPromptSubmit"]) == 2
     eh.install(p, remove=True)
     assert json.loads(p.read_text(encoding="utf-8"))["hooks"]["UserPromptSubmit"] == [other]
+
+
+def test_install_skips_broken_json(tmp_path):
+    p = tmp_path / "settings.json"
+    p.write_text("{broken", encoding="utf-8")
+    out = eh.install(p)
+    assert "settings.json が読めないので書きませんでした" in out
+    assert p.read_text(encoding="utf-8") == "{broken"
+    assert not (tmp_path / "settings.json.bak").exists()

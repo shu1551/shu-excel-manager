@@ -100,7 +100,10 @@ def install(path=None, remove=False):
     data = {}
     if path.exists():
         old = path.read_text(encoding="utf-8-sig")
-        data = json.loads(old or "{}")
+        try:
+            data = json.loads(old or "{}")
+        except json.JSONDecodeError:
+            return f"settings.json が読めないので書きませんでした: {path}"
         path.with_name(path.name + ".bak").write_text(old, encoding="utf-8")
     hooks = data.setdefault("hooks", {})
     lst = [g for g in hooks.get("UserPromptSubmit", [])
