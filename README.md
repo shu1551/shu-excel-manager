@@ -234,6 +234,13 @@ Antigravity（`%USERPROFILE%\.gemini\antigravity-ide\mcp_config.json`）:
   New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude\skills" | Out-Null
   Copy-Item -Recurse -Force "<このフォルダの絶対パス>\.claude\skills\*" "$env:USERPROFILE\.claude\skills\"
   ```
+- **Claude Code のフックも 1 回入れてください。** 頼みの文に「表」「シート」「マクロ」などが出たときだけ、手順書の
+  「手の型（要点）」（10 行ほど）を会話に差し込みます。AI が 1 手目から型どおりに道具を撃つので、往復が減ります。
+  `~/.claude/settings.json` に足すだけで、何度撃っても 1 つしか入りません（外すのは `--uninstall`）
+
+  ```powershell
+  py "<このフォルダの絶対パス>\作業ファイル\project\python_scripts\excel_hooks.py" --install
+  ```
 - **Antigravity（Gemini）で使うとき**は、**このフォルダをワークスペースとして開いてください。** Antigravity は、ワークスペースの
   `.agents\AGENTS.md` を会話のたびに読みます。そこに、表の修正は先撃ち（`seiri` を 1 回）で済ませる・`vba` をシェルで撃たない、
   という決まりを入れてあります。
