@@ -19,6 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 LOG = HERE / ".py_turns.jsonl"
 BG = Path(tempfile.gettempdir()) / "excel_manager_publish_bg.json"
+CI = Path(tempfile.gettempdir()) / "excel_manager_ci_bg.json"   # push した版の CI の結果（裏の見張りが書く）
 LIMIT = 3000          # 先回りの定義の上限
 SAMPLE_LIMIT = 1200   # 当たる試験の 1 本の上限
 MAX_DEF_LINES = 60
@@ -323,7 +324,8 @@ def publish_steps(msg: str, files, root: Path = HERE):
         paths = [str((root / f).resolve()) for f in files if f]
         return [["git", "-C", top, "add", "--"] + paths if paths else ["git", "-C", top, "add", "-u"],
                 ["git", "-C", top, "commit", "-q", "-m", title] + tail,
-                ["git", "-C", top, "push", "-q"]]
+                ["git", "-C", top, "push", "-q"],
+                ["git", "-C", top, "log", "-1", f"--format=push 先: {top} @ %H"]]
     return None
 
 
@@ -368,7 +370,77 @@ def publish_now(msg: str, files, root: Path = HERE, timeout: int = 600) -> str:
         tail = (r.stdout + r.stderr).strip().splitlines()
         if r.returncode != 0:
             return f"[NG] 公開が止まりました（{step}）。公開していません:\n" + "\n".join(tail[-12:])
-    return f"[OK] 全部の試験を通して公開しました（{time.time() - t0:.0f} 秒）:\n" + "\n".join(tail[-4:])
+    m = re.search(r"push 先: (.+?) @ ([0-9a-f]{40})", "\n".join(tail))
+    ci = ("\nCI は裏で見張っています（前で待たずに報告する。落ちたら次の py_fix の返事に [注] が出る）。"
+          if m and start_ci_watch(m.group(1).strip(), m.group(2)) else "")
+    shown = [ln for ln in tail if not ln.startswith("push 先:")][-4:]
+    return f"[OK] 全部の試験を通して公開しました（{time.time() - t0:.0f} 秒）:\n" + "\n".join(shown) + ci
+
+
+def start_ci_watch(repo, sha: str, path: Path = CI) -> bool:
+    """push した版の CI（GitHub Actions）を裏で見張る（前で待たない・2026-12-10 GAS マネージャーと同じ形）。
+    gh が無い・リポに CI の設定が無い・試験の中なら見張らず False。"""
+    import shutil
+    repo = Path(repo)
+    if (not sha or "PYTEST_CURRENT_TEST" in os.environ or not shutil.which("gh")
+            or not (repo / ".github" / "workflows").is_dir()):
+        return False
+    flags = 0
+    if os.name == "nt":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--watch-ci", str(repo), sha, str(path)],
+                         cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=flags)
+        return True
+    except OSError:
+        return False
+
+
+def _watch_ci(repo: str, sha: str, path: str) -> int:
+    """裏の見張りの本体: sha の CI の実行を探して終わるまで待ち、結果（落ちた試験の行）を path に書く。"""
+    kw = dict(capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=repo,
+              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def put(d):
+        Path(path).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+
+    d = {"sha": sha[:7], "ci": None}
+    put(d)
+    rid = ""
+    for _ in range(40):
+        rid = (subprocess.run(["gh", "run", "list", "--commit", sha, "-L", "1", "--json", "databaseId",
+                               "-q", ".[0].databaseId"], **kw).stdout or "").strip()
+        if rid:
+            break
+        time.sleep(3)
+    if not rid:
+        d["ci"] = "none"
+    else:
+        d["run"] = rid
+        w = subprocess.run(["gh", "run", "watch", rid, "--exit-status"], **kw)
+        d["ci"] = "success" if w.returncode == 0 else "failure"
+        if w.returncode:
+            lg = subprocess.run(["gh", "run", "view", rid, "--log-failed"], **kw).stdout or ""
+            d["tail"] = [x.split("Z ", 1)[-1].strip() for x in lg.splitlines()
+                         if "FAILED " in x or " failed" in x][:8]
+    put(d)
+    return 0
+
+
+def ci_note(path: Path = CI) -> str:
+    """裏で見張った CI が落ちていたら [注] の一言（通った・まだ走っている・試験の中なら ""）。"""
+    if path == CI and "PYTEST_CURRENT_TEST" in os.environ:
+        return ""
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(d, dict) or d.get("ci") != "failure":
+        return ""
+    tail = " / ".join(str(x) for x in (d.get("tail") or [])[:6])
+    return (f"\n[注] {d.get('sha', '')} の CI（GitHub Actions）が落ちています: {tail}。"
+            f"gh run view {d.get('run', '')} --log-failed で読んで直し、公開し直してください。")
 
 
 def publish_note(path: Path = BG) -> str:
@@ -402,3 +474,5 @@ def _run(steps) -> int:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--run"]:
         sys.exit(_run(json.loads(sys.argv[2])))
+    if sys.argv[1:2] == ["--watch-ci"]:
+        sys.exit(_watch_ci(*sys.argv[2:5]))

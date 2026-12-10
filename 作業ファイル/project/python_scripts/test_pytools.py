@@ -89,3 +89,25 @@ def test_publish_steps_local_and_note_once(tmp_path, monkeypatch):
     bg.write_text(json.dumps({"title": "題", "rc": 1, "step": "publish_all.py", "tail": ["止まった"]}), encoding="utf-8")
     assert "止まった" in pt.publish_note(bg)
     assert pt.publish_note(bg) == ""                     # 1 度だけ
+
+
+def test_publish_watches_ci_in_background(tmp_path, monkeypatch):
+    """push の後の CI は前で待たず裏で見張り、落ちたときだけ [注] を出す（2026-12-10）。"""
+    import sys
+    started = []
+    monkeypatch.setattr(pt, "start_ci_watch", lambda repo, sha, path=pt.CI: started.append((repo, sha)) or True)
+    sha = "a" * 40
+    line = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(('push \u5148: C:/repo @ ' + 'a' * 40 + '\\n').encode('utf-8'))"]
+    monkeypatch.setattr(pt, "publish_steps", lambda *a, **k: [line])
+    out = pt.publish_now("題", [], root=tmp_path)
+    assert started == [("C:/repo", sha)] and "CI は裏で見張っています" in out and "push 先" not in out, out
+    p = tmp_path / "ci.json"
+    p.write_text(json.dumps({"sha": "abc", "ci": "success", "run": "9"}), encoding="utf-8")
+    assert pt.ci_note(p) == ""
+    p.write_text(json.dumps({"sha": "abc", "ci": "failure", "run": "9", "tail": ["FAILED test_x.py::test_y"]}),
+                 encoding="utf-8")
+    note = pt.ci_note(p)
+    assert "FAILED test_x.py::test_y" in note and "gh run view 9 --log-failed" in note, note
+    assert pt.ci_note(tmp_path / "none.json") == ""
+    monkeypatch.undo()
+    assert pt.start_ci_watch(tmp_path, sha) is False  # 試験の中では裏を起こさない

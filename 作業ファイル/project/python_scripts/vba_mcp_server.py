@@ -1154,7 +1154,7 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
         vbam_pytools.mark("fix")
     except OSError:
         pass
-    note = vbam_pytools.publish_note()
+    note = vbam_pytools.publish_note() + vbam_pytools.ci_note()
     if publish.strip() and not undo and not (edits.strip() if isinstance(edits, str) else edits):
         # 見直した後の公開だけ（直しは前の py_fix で書いてある）
         return note + vbam_pytools.publish_now(publish.replace('"', ""), [])
