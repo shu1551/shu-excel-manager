@@ -242,7 +242,14 @@ def inspect(targets, root: Path = HERE, max_chars: int = 7500) -> str:
             targets = [t for t in re.split(r"[,\n]", targets) if t.strip()]
     srcs, tests = _files(root)
     secs = []
-    for t in [str(t).strip() for t in targets if str(t).strip()]:
+    tl = [str(t).strip() for t in targets if str(t).strip()]
+    for t in tl:
+        p_ol = (root / t).resolve() if t.endswith(".py") and ":" not in t else None
+        if p_ol is not None and p_ol.is_file() and root.resolve() in p_ol.parents:
+            # ファイル名だけ → 見取り図（クラス・関数と行の範囲。Serena の get_symbols_overview に学んだ・2026-12-10）
+            import py_symbols
+            secs.append(py_symbols.outline(_read(p_ol), t, max_chars=max(600, max_chars // len(tl))))
+            continue
         m = re.match(r"^([\w.-]+\.py):L?(\d+)(?:-L?(\d+))?$", t)
         if m:
             p = root / m.group(1)
@@ -336,42 +343,12 @@ def publish_start(msg: str, files, root: Path = HERE) -> str:
 
 
 def review_note(res: str, root: Path = HERE) -> str:
-    """直した関数と、その呼び元の行を挙げる。公開の前に AI が「この直しで呼び元が困らないか」を見直す材料（2026-12-10）。"""
-    names = []
-    for m in re.finditer(r"^- (\S+\.py): ([\d, \-]+) 行目", res, re.M):
-        try:
-            tree = ast.parse((root / m.group(1)).read_text(encoding="utf-8-sig"))
-        except (OSError, SyntaxError, ValueError):
-            continue
-        hit = set()
-        for part in m.group(2).split(","):
-            a, _, b = part.strip().partition("-")
-            if a.isdigit():
-                hit.update(range(int(a), int(b or a) + 1))
-        for n in ast.walk(tree):
-            if (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("test_")
-                    and any(n.lineno <= x <= (n.end_lineno or n.lineno) for x in hit)
-                    and (n.name, m.group(1)) not in names):
-                names.append((n.name, m.group(1)))
-    if not names:
-        return ""
-    pats = [re.compile(rf"\b{re.escape(nm)}\(") for nm, _ in names]
-    calls = []
-    for p in sorted(root.glob("*.py")):
-        try:
-            text = p.read_text(encoding="utf-8-sig", errors="replace")
-        except OSError:
-            continue
-        for i, ln in enumerate(text.splitlines(), 1):
-            s = ln.strip()
-            if not s.startswith(("def ", "async def ", "#")) and any(rx.search(ln) for rx in pats):
-                calls.append(f"{p.name}:L{i} {s[:80]}")
-    head = "・".join(f"{nm}（{f}）" for nm, f in names[:8])
-    if not calls:
-        return f"\n[見直し] 直した関数: {head}。ほかの所からの呼び元は見つかりませんでした。"
-    more = f"\n  …ほか {len(calls) - 12} 件（py_inspect で読める）" if len(calls) > 12 else ""
-    return (f"\n[見直し] 直した関数: {head}。呼び元 {len(calls)} 件。この直しで呼び元が困らないか確かめる:\n  "
-            + "\n  ".join(calls[:12]) + more)
+    """直した関数と、その呼び元の行を挙げる。公開の前に AI が「この直しで呼び元が困らないか」を見直す材料（2026-12-10）。
+
+    呼び元は ast で引く（同じ名前の別物や文字列の中の名前と分け、どの関数の中かも添える）。中身は py_symbols.review_note（GAS マネージャーと共通）。
+    """
+    import py_symbols
+    return py_symbols.review_note(res, root)
 
 
 def publish_now(msg: str, files, root: Path = HERE, timeout: int = 600) -> str:

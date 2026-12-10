@@ -54,6 +54,17 @@ def test_review_note_lists_callers_of_fixed_funcs(tmp_path):
     assert pt.review_note("[OK] 直しました", root=root) == ""
 
 
+def test_inspect_outline_for_bare_file_target(tmp_path):
+    """ファイル名だけを渡すと見取り図（クラス・関数と行の範囲。2026-12-10 Serena の get_symbols_overview に学んだ）。"""
+    (tmp_path / "m.py").write_text(
+        'def f(x):\n    """足す。"""\n    return x\n\n\nclass A:\n    def g(self):\n        return 1\n', encoding="utf-8")
+    out = pt.inspect(["m.py"], root=tmp_path)
+    assert "## m.py の見取り図（全 8 行・関数 2・クラス 1）" in out and "L1-3 f — 足す。" in out and "  L7-8 A.g" in out, out
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    assert "見取り図" not in pt.inspect(["../m.py"], root=sub)  # 道具のフォルダの外は読まない
+
+
 def test_publish_now_stops_at_failed_step(tmp_path, monkeypatch):
     import sys
     ok = [sys.executable, "-c", "print('ok')"]

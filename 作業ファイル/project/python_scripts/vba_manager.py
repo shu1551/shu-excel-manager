@@ -2162,8 +2162,12 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
     """直す・構文の確かめ・読み直し・当たる試験までを 1 回で回す（2026-12-04）。
 
     edits: [{"file": 道具のフォルダからの相対パス, "old": 直す前の文, "new": 直した後の文}, ...]（JSON 文字列でも可）。
-      old は 1 か所に決まる長さで。old を "" にして無いファイルを名指しすると新しく作る。
-      どれか 1 本でも当たらない・構文が壊れるなら、1 文字も書かずに理由を返す。
+      old は 1 か所に決まる長さで（"count": N なら N か所とも直す。数が違えば書かない。"func": 名前 で関数の中に絞る）。
+      old を "" にして無いファイルを名指しすると新しく作る。
+      .py は名前でも直せる（py_symbols.apply_symbol_edit・GAS マネージャーと共通）: {"file", "symbol": "Cls.meth", "body": def の全文}
+      ＝丸ごと差し替え / {"file", "symbol", "delete": true}＝消す / {"file", "after" か "before": 名前, "body": 足す本文}。
+      どれか 1 本でも当たらない・構文が壊れる・知らない名前を使う・呼び元と合わなくなるなら、1 文字も書かずに理由を返す
+      （呼び元の止めは、どれか 1 本に "force": true で外せる）。
     test: ""=直したモジュールを読み込む試験だけ回す / "all"=全部 / "none"=回さない / それ以外=pytest に渡す引数。
     undo: True で直前の py_fix を元に戻す（読み直しまでする）。
     """
@@ -2176,6 +2180,8 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
     import os as _os
     import re as _re
     from pathlib import Path as _P
+
+    import py_symbols as _pysym
 
     root = _P(root).resolve()
     text_ext = {".py", ".json", ".md", ".js", ".gs", ".html", ".txt", ".yml", ".yaml", ".ini", ".toml", ".css", ".tsv"}
@@ -2218,12 +2224,23 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
 
     plan = {}     # path -> {"orig", "cur", "nl", "bom", "created"}
     errs = []
+    sym_notes = []
+
+    def _where(cur, seg, scope_s, o):
+        """直す前の文が出てくる行（L12・L40 …。12 か所まで）。"""
+        at, k0 = [], seg.find(o)
+        while k0 >= 0 and len(at) < 12:
+            at.append("L" + str(cur.count("\n", 0, scope_s + k0) + 1))
+            k0 = seg.find(o, k0 + len(o))
+        return "（" + "・".join(at) + "）" if at else ""
+
     for i, e in enumerate(edits, 1):
         f = e.get("file") or e.get("path")
+        sym = _pysym.is_symbol_edit(e)
         old = e.get("old", e.get("target"))
         new = e.get("new", e.get("replacement"))
-        if not f or old is None or new is None:
-            errs.append(f"{i} 本目: file・old・new が要ります")
+        if not f or (not sym and (old is None or new is None)):
+            errs.append(f"{i} 本目: file・old・new が要ります（名前で直すなら file・symbol・body）")
             continue
         p = _P(f) if _os.path.isabs(f) else (root / f)
         p = p.resolve()
@@ -2232,6 +2249,9 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
             continue
         if p.suffix.lower() not in text_ext:
             errs.append(f"{i} 本目: {p.suffix} は直しません（.bas 等の CP932 のファイルは VBA の手で）: {f}")
+            continue
+        if sym and p.suffix.lower() != ".py":
+            errs.append(f"{i} 本目 {f}: 名前で直せるのは .py だけです（ほかは old/new で）")
             continue
         if p not in plan:
             if p.exists():
@@ -2243,13 +2263,21 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
                     errs.append(f"{i} 本目: UTF-8 で読めないので直しません: {f}")
                     continue
                 plan[p] = {"orig": txt, "cur": txt, "nl": "\r\n" if "\r\n" in txt else "\n", "bom": bom, "created": False}
-            elif old == "":
+            elif old == "" and not sym:
                 plan[p] = {"orig": "", "cur": "", "nl": "\n", "bom": False, "created": True}
             else:
                 errs.append(f"{i} 本目: ファイルがありません: {f}")
                 continue
         st = plan[p]
         nl = st["nl"]
+        if sym:
+            # 名前で直す（Serena に学んだ・2026-12-10）: 直す前の文を写さず、関数・クラスを名前で指して差し替え・足し・消す
+            try:
+                st["cur"], s_note = _pysym.apply_symbol_edit(st["cur"], e, nl=nl)
+                sym_notes.append(s_note)
+            except _pysym.SymbolEditError as s_err:
+                errs.append(f"{i} 本目 {f}: {s_err}")
+            continue
         o = old.replace("\r\n", "\n").replace("\n", nl)
         n = new.replace("\r\n", "\n").replace("\n", nl)
         if o == "":
@@ -2258,7 +2286,36 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
             else:
                 st["cur"] = n
             continue
-        c = st["cur"].count(o)
+        scope_s, scope_e = 0, len(st["cur"])
+        func_scope = str(e.get("func") or e.get("function") or "").strip()
+        if func_scope and p.suffix.lower() == ".py":
+            try:
+                scope_s, scope_e = _pysym.def_char_span(st["cur"], func_scope)
+            except _pysym.SymbolEditError as fs_err:
+                errs.append(f"{i} 本目 {f}（func={func_scope}）: {fs_err}")
+                continue
+        seg = st["cur"][scope_s:scope_e]
+        c = seg.count(o)
+        want_n = e.get("count")
+        if want_n not in (None, "", False):
+            # 同じ文を全部直す（Serena の expected_count に学んだ）: 数が合うときだけ全部置き換え、合わなければ場所を返して書かない
+            try:
+                want_n = int(want_n)
+            except (TypeError, ValueError):
+                errs.append(f'{i} 本目 {f}: count は数で書いてください（例 "count": 3）')
+                continue
+            if want_n >= 1 and c == want_n:
+                st["cur"] = st["cur"][:scope_s] + seg.replace(o, n) + st["cur"][scope_e:]
+                continue
+            where = _where(st["cur"], seg, scope_s, o)
+            errs.append(f"{i} 本目 {f}: 直す前の文が {c} か所{where}あり、count の {want_n} と合いません。"
+                        "数を合わせるか、func で関数の中に絞ってください")
+            continue
+        if c > 1:
+            where = _where(st["cur"], seg, scope_s, o)
+            errs.append(f"{i} 本目 {f}: 直す前の文が {c} か所{where}。1 か所に決まるよう前後を足すか、"
+                        f'全部直すなら "count": {c}、関数の中だけなら "func": "関数の名前"')
+            continue
         if c != 1:
             hint = ""
             if c == 0:
@@ -2267,7 +2324,7 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
                 hint = f"（1 行目「{key[:40]}」は {', '.join(hits)} 行目にある）" if hits else "（1 行目も見つからない）"
             errs.append(f"{i} 本目 {f}: 直す前の文が {c} か所{hint}。1 か所に決まるよう前後を足してください")
             continue
-        st["cur"] = st["cur"].replace(o, n, 1)
+        st["cur"] = st["cur"][:scope_s] + seg.replace(o, n, 1) + st["cur"][scope_e:]
     if errs:
         return "[NG] 1 文字も書いていません\n" + "\n".join(f"- {x}" for x in errs)
 
@@ -2279,12 +2336,36 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
                 ln = (st["cur"].split(st["nl"]) + [""])[max(0, (se.lineno or 1) - 1)]
                 return (f"[NG] 1 文字も書いていません（構文が壊れる）\n- {p.relative_to(root)}:{se.lineno}: {se.msg}\n"
                         f"    {ln.strip()[:160]}")
+            if not st["created"]:
+                undef = _pysym.undefined_names(st["orig"], st["cur"])
+                if undef:
+                    # 確かめの往復を省くため、そのファイルの頭の import を添える（GAS マネージャーと同じ）
+                    imps = [ln.strip() for ln in st["cur"].splitlines()[:60] if ln.startswith(("import ", "from "))][:12]
+                    return ("[NG] 1 文字も書いていません（未定義変数の疑い・NameError 防止）\n"
+                            + "\n".join(f"- {p.relative_to(root)}: {u}" for u in undef[:8])
+                            + (("\n[このファイルの import]\n  " + "\n  ".join(imps)) if imps else ""))
         elif p.suffix == ".json":
             try:
                 _json.loads(st["cur"])
             except ValueError as je:
                 return f"[NG] 1 文字も書いていません（JSON が壊れる）\n- {p.relative_to(root)}: {je}"
 
+    # 引数を変えた・消した関数の呼び元がまだ合うかを、書く前に確かめる（Serena の参照探しに学んだ・2026-12-10）
+    caller_notes = []
+    py_changes = [(p.relative_to(root).as_posix(), st["orig"], st["cur"])
+                  for p, st in plan.items() if p.suffix == ".py" and not st["created"] and st["orig"] != st["cur"]]
+    if py_changes:
+        try:
+            cc_over = {p.relative_to(root).as_posix(): st["cur"] for p, st in plan.items() if p.suffix == ".py"}
+            cc_hard, caller_notes = _pysym.check_callers(root, py_changes, overrides=cc_over)
+        except Exception as cc_err:
+            cc_hard, caller_notes = [], [f"呼び元の確かめは飛ばしました（{type(cc_err).__name__}: {cc_err}）"]
+        if cc_hard and not any(isinstance(x, dict) and x.get("force") for x in edits):
+            return ("[NG] 1 文字も書いていません（呼び元と合わなくなる）\n" + "\n".join(f"- {x}" for x in cc_hard)
+                    + "\n直し方: 呼び元も同じ回の edits で直すか、足した引数に既定値を付けて前の呼び方も通す。"
+                      'わかって進めるなら、どれか 1 本に "force": true')
+        if cc_hard:
+            caller_notes = ["force で進めた（合わない呼び元が残る）: " + " / ".join(cc_hard[:4])] + caller_notes
     bak_dir = bak_base / _time.strftime("%Y%m%d_%H%M%S")
     bak_dir.mkdir(parents=True, exist_ok=True)
     rec = []
@@ -2305,12 +2386,18 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
         minus = sum(i2 - i1 for tag, i1, i2, j1, j2 in ops if tag != "equal")
         rows = []
         for tag, i1, i2, j1, j2 in ops:
-            if tag != "equal":
+            if tag == "delete":
+                # 消しただけの所（この行の前で消えた行の数。[見直し] はここから先の関数を直した関数に数えない）
+                rows.append(f"{j1 + 1}(−{i2 - i1})")
+            elif tag != "equal":
                 rows.append(f"{j1 + 1}" if j2 - j1 <= 1 else f"{j1 + 1}-{j2}")
         report.append(f"- {p.relative_to(root)}: {', '.join(rows[:8]) or '-'} 行目（+{plus} −{minus}）" + ("（新しく作った）" if st["created"] else ""))
     last_file.write_text(_json.dumps({"files": rec}, ensure_ascii=False), encoding="utf-8")
 
     out = [f"[OK] 直しました（{len(plan)} ファイル・{len(edits)} か所）"] + report
+    if sym_notes:
+        out.append("名前で: " + " / ".join(sym_notes[:6]))
+    out.extend("[呼び元] " + x for x in caller_notes[:4])
     if any(p.suffix == ".py" for p in plan):
         out.append(_reload())
 

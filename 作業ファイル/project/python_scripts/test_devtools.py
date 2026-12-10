@@ -1056,6 +1056,46 @@ def test_py_fix_miss_or_syntax_error_writes_nothing(tmp_path, monkeypatch):
     assert calls["reload"] == 0 and calls["tests"] == []
 
 
+def test_py_fix_symbol_edits_count_and_func_scope(tmp_path, monkeypatch):
+    """名前で直す（差し替え・足す）・count（数が合えば全部・違えば場所を返して書かない）・func で関数の中に絞る（2026-12-10 Serena に学んだ）。"""
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "m.py").write_text(
+        "def f(x):\n    return x\n\n\ndef g():\n    a = 1\n    b = 1\n    return f(a) + f(b)\n", encoding="utf-8")
+    ok = vm.py_fix_core([{"file": "m.py", "symbol": "f", "body": "def f(x):\n    return x * 2\n"},
+                         {"file": "m.py", "after": "g", "body": "def h():\n    return g() + 1\n"},
+                         {"file": "m.py", "old": "= 1", "new": "= 2", "count": 2, "func": "g"}], test="none", root=tmp_path)
+    assert ok.startswith("[OK]") and "名前で: f を差し替えた" in ok, ok
+    txt = (tmp_path / "m.py").read_text(encoding="utf-8")
+    assert "    return x * 2\n" in txt and "    a = 2\n    b = 2\n" in txt and "\n\n\ndef h():\n    return g() + 1\n" in txt, txt
+    ng = vm.py_fix_core([{"file": "m.py", "old": "= 2", "new": "= 3", "count": 3}], test="none", root=tmp_path)
+    assert ng.startswith("[NG]") and "2 か所（L6・L7）" in ng and "count の 3" in ng, ng
+    ng2 = vm.py_fix_core([{"file": "m.py", "old": "= 2", "new": "= 3"}], test="none", root=tmp_path)
+    assert ng2.startswith("[NG]") and "2 か所（L6・L7）" in ng2 and '"count": 2' in ng2, ng2
+    assert "    a = 2\n" in (tmp_path / "m.py").read_text(encoding="utf-8")
+
+
+def test_py_fix_stops_on_unknown_names_and_callers_that_no_longer_fit(tmp_path, monkeypatch):
+    """知らない名前を使う・引数を足した/消した関数の呼び元が合わなくなるなら書かない（同じ回で呼び元も直せば通る・force で外せる）。"""
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "m.py").write_text("def f(x):\n    return x\n", encoding="utf-8")
+    (tmp_path / "n.py").write_text("import m\n\n\ndef use():\n    return m.f(1)\n", encoding="utf-8")
+    ng = vm.py_fix_core([{"file": "m.py", "symbol": "f", "body": "def f(x, y):\n    return x + y\n"}], test="none", root=tmp_path)
+    assert ng.startswith("[NG]") and "呼び元と合わなくなる" in ng and "n.py:L5（use）" in ng and "y が渡っていない" in ng, ng
+    assert (tmp_path / "m.py").read_text(encoding="utf-8") == "def f(x):\n    return x\n"
+    ok = vm.py_fix_core([{"file": "m.py", "symbol": "f", "body": "def f(x, y):\n    return x + y\n"},
+                         {"file": "n.py", "old": "m.f(1)", "new": "m.f(1, 2)"}], test="none", root=tmp_path)
+    assert ok.startswith("[OK]"), ok
+    ok2 = vm.py_fix_core([{"file": "m.py", "symbol": "f", "body": "def f(x, y, z=0):\n    return x + y + z\n"}],
+                         test="none", root=tmp_path)
+    assert ok2.startswith("[OK]") and "[呼び元] 引数が変わった" in ok2 and "呼び元 1 件はそのまま合う" in ok2, ok2
+    undef = vm.py_fix_core([{"file": "n.py", "old": "m.f(1, 2)", "new": "m.f(1, zz)"}], test="none", root=tmp_path)
+    assert undef.startswith("[NG]") and "zz" in undef and "import m" in undef, undef
+    gone = vm.py_fix_core([{"file": "m.py", "symbol": "f", "delete": True}], test="none", root=tmp_path)
+    assert gone.startswith("[NG]") and "「f」はもう無い" in gone, gone
+    forced = vm.py_fix_core([{"file": "m.py", "symbol": "f", "delete": True, "force": True}], test="none", root=tmp_path)
+    assert forced.startswith("[OK]") and "force で進めた" in forced, forced
+
+
 def test_py_fix_refuses_outside_root_and_bas(tmp_path, monkeypatch):
     monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
     sub = tmp_path / "root"

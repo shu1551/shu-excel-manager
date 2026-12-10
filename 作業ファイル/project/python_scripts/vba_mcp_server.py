@@ -357,7 +357,8 @@ def _run_deferred_saves():
             pass
 
 
-_RELOAD_ORDER = ['vbam_core', 'vbam_view', 'vbam_edit', 'vbam_vba', 'vbam_form2vba', 'vbam_build',
+_RELOAD_ORDER = ['py_symbols',   # 2026-12-10 名前で直す・呼び元の確かめ（vba_manager・vbam_pytools が関数の中で import する）
+                 'vbam_core', 'vbam_view', 'vbam_edit', 'vbam_vba', 'vbam_form2vba', 'vbam_build',
                  'vbam_recipes', 'vbam_heavy',
                  # 2026-09-11 の分割: 下の層から順に（from X import * で結んでいるので、依存の順でないと古い物が残る）
                  'vbam_keys', 'vbam_ai', 'vbam_hands', 'vbam_inv', 'vbam_ledger', 'vbam_undo', 'vbam_grade', 'vbam_view_ai',
@@ -1136,6 +1137,10 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
 
     edits=[{"file": "vbam_core.py", "old": "直す前の文", "new": "直した後の文"}, ...]（何ファイル・何か所でも 1 回に。
     old は 1 か所に決まる長さ。1 本でも外れる・構文が壊れるなら何も書かない。.bas は直さない）。
+    同じ文を全部なら "count": N（数が違えば書かない）、関数の中だけなら "func": "関数名" を足す。
+    .py は名前でも直せる: {"file", "symbol": "Cls.meth", "body": "def の全文"}＝丸ごと差し替え / {"file", "symbol", "delete": true}＝消す /
+    {"file", "after" か "before": "名前", "body": "足す本文"}＝足す（長い関数の数行の直しは old/new の方が送る量が少ない）。
+    引数を変えた・消した関数の呼び元が合わなくなるなら書かない（呼び元も同じ回で直す。わかって進めるなら "force": true）。
     test: 省略=直したモジュールを読み込む試験だけ / "all"=全部 / "none"=回さない / "test_x.py -k 語" 等はそのまま pytest へ。
     返事の [見直し] に直した関数の呼び元が出る。呼び元が困らないか確かめてから公開する。
     publish="題" で、当たる試験と全部の試験が通ったときだけ公開する（止まったら公開しない。2 行目からは本文）。
@@ -1177,8 +1182,8 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
 
 def py_inspect(targets: list | str, max_chars: int = 7500) -> str:
     """道具の読む所を並べて 1 回で取る（定義・呼び元・関連テスト）。読む頼みも 1 手目はこれ（2026-12-10）。
-    targets=["関数名", "Class.method", "vbam_core.py:L10-L40", "vba_manager.py:関数名"]
-    （足りなければ max_chars を上げるか、続けて読む）。直す前に、直す関数の呼び元と試験まで読んでから直し方を決める。
+    targets=["関数名", "Class.method", "vbam_core.py:L10-L40", "vba_manager.py:関数名", "vbam_core.py"]
+    （ファイル名だけなら見取り図＝クラス・関数と行の範囲。足りなければ max_chars を上げるか、続けて読む）。直す前に、直す関数の呼び元と試験まで読んでから直し方を決める。
     """
     import vbam_pytools
     try:
