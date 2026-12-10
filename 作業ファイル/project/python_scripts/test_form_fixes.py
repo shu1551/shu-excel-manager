@@ -27,6 +27,13 @@ class _FakeComponents:
     def __iter__(self):
         return iter(self._comps)
 
+    def __call__(self, name):
+        """本物の VBComponents(名前) と同じく名前で引く（無ければ例外）。"""
+        for c in self._comps:
+            if c.Name == name:
+                return c
+        raise KeyError(name)
+
     def Add(self, typ):
         c = _FakeComp(f"Comp{len(self._comps)+1}", comp_type=typ)
         self._comps.append(c)
@@ -244,6 +251,8 @@ def test_form_click_with_target_file_and_missing_control_suggestion(monkeypatch,
     fake_wb = _FakeWb("捨てフォーム.xlsm", comps=[comp])
     monkeypatch.setattr(vbam_edit, "get_workbook", lambda t: (None, fake_wb))
     monkeypatch.setattr(vbam_edit, "_list_form_windows", lambda: [])
+    # 手元の位置の控え（_form_geometry_*.json）に頼らず、自動の learn を通す（CI には控えが無い・2026-12-10）
+    monkeypatch.setattr(vbam_edit, "_form_geometry_path", lambda n: str(tmp_path / f"_form_geometry_{n}.json"))
 
     # 1. ブック名を先に書いて存在しないコントロール（btn実行）を指定
     args = argparse.Namespace(posargs=["捨てフォーム.xlsm", "列選び直しフォーム", "btn実行"])

@@ -116,6 +116,7 @@ def test_shelf_aim_headers_match_aim_rows():
             os.path.join(here, '..', '..', 'publish', 'addin', 'macros'),
             os.path.join(here, '..', '..', '..', 'publish', 'addin', 'macros'),
             os.path.join(here, 'publish', 'addin', 'macros'),
+            os.path.join(here, '..', 'macros'),          # 公開リポでは 作業ファイル\project\macros に配る（make_public）
         ]:
             c = os.path.abspath(rel)
             if os.path.exists(c):

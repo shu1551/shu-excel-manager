@@ -2293,7 +2293,7 @@ def test_job_clock_roundtrip(monkeypatch, tmp_path):
     assert sec is not None and 0 <= sec < 5
     assert vc.job_clock_note().startswith("経過: materials から")
     # 1時間より古い時計は無視（前の仕事の時計を今の仕事に足さない）
-    assert vc.job_clock_elapsed(max_age=0) is None
+    assert vc.job_clock_elapsed(max_age=-1) is None   # max_age=0 は速い機械で 0.0 秒が収まってしまう（CI）
 
 
 # ---- Excel未起動の早期検知（2026-09-03・agent --fire が止まる穴を塞ぐ）----
@@ -4521,7 +4521,7 @@ def test_reload_order_puts_every_top_level_import_first():
     """reload_tools の順は、行頭の import で依存される側が先（手の並びで vbam_view が vbam_vba より前だった・2026-09-24）。"""
     order = _srv._reload_order()
     pos = {n: i for i, n in enumerate(order)}
-    assert pos['vbam_vba'] < pos['vbam_view'] and pos['vbam_core'] == 0
+    assert pos['vbam_vba'] < pos['vbam_view'] and pos['vbam_core'] < pos['vbam_vba'] and order[-1] == 'vba_manager'
     import re as _re
     here = os.path.dirname(os.path.abspath(_srv.__file__))
     pat = _re.compile(r"^(?:from\s+(\w+)\s+import|import\s+(\w+))", _re.M)
