@@ -47,6 +47,24 @@ def test_since_ask_counts_from_first_ask_after_done(tmp_path):
     assert pt.since_ask(log, mine="c", now=230) is None
 
 
+def test_review_note_lists_callers_of_fixed_funcs(tmp_path):
+    root = _tree(tmp_path)
+    note = pt.review_note("[OK] 直しました\n- vbam_mod.py: 6 行目（+1 −1）", root=root)
+    assert "inner_one（vbam_mod.py）" in note and "vbam_mod.py:L2 return inner_one(x)" in note, note
+    assert pt.review_note("[OK] 直しました", root=root) == ""
+
+
+def test_publish_now_stops_at_failed_step(tmp_path, monkeypatch):
+    import sys
+    ok = [sys.executable, "-c", "print('ok')"]
+    ng = [sys.executable, "-c", "import sys; print('1 failed'); sys.exit(1)"]
+    monkeypatch.setattr(pt, "publish_steps", lambda *a, **k: [ok, ng, ok])
+    out = pt.publish_now("題", [], root=tmp_path)
+    assert out.startswith("[NG]") and "1 failed" in out and "公開していません" in out
+    monkeypatch.setattr(pt, "publish_steps", lambda *a, **k: [ok, ok])
+    assert pt.publish_now("題", [], root=tmp_path).startswith("[OK] 全部の試験を通して公開")
+
+
 def test_publish_steps_local_and_note_once(tmp_path, monkeypatch):
     root = tmp_path / "python_scripts"
     root.mkdir()

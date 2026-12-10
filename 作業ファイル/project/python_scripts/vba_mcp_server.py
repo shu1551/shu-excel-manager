@@ -1137,8 +1137,10 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
     edits=[{"file": "vbam_core.py", "old": "直す前の文", "new": "直した後の文"}, ...]（何ファイル・何か所でも 1 回に。
     old は 1 か所に決まる長さ。1 本でも外れる・構文が壊れるなら何も書かない。.bas は直さない）。
     test: 省略=直したモジュールを読み込む試験だけ / "all"=全部 / "none"=回さない / "test_x.py -k 語" 等はそのまま pytest へ。
-    publish="題" で、当たる試験が通れば公開まで 1 回で済ませる（公開は裏で。止まったら次の返事で知らせる。
-    2 行目からは本文）。undo=True で直前の py_fix を戻す。直した後の確かめは vba(...) を撃つ（読み直しは済んでいる）。
+    返事の [見直し] に直した関数の呼び元が出る。呼び元が困らないか確かめてから公開する。
+    publish="題" で、当たる試験と全部の試験が通ったときだけ公開する（止まったら公開しない。2 行目からは本文）。
+    見直してから公開するときは edits を空にして publish="題" だけで撃つ。undo=True で直前の py_fix を戻す。
+    直した後の確かめは vba(...) を撃つ（読み直しは済んでいる）。
     """
     import json as _json
     import re as _re
@@ -1148,35 +1150,35 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
     except OSError:
         pass
     note = vbam_pytools.publish_note()
+    if publish.strip() and not undo and not (edits.strip() if isinstance(edits, str) else edits):
+        # 見直した後の公開だけ（直しは前の py_fix で書いてある）
+        return note + vbam_pytools.publish_now(publish.replace('"', ""), [])
     res = vba_manager.py_fix_core(edits, test=test, undo=undo, root=os.path.dirname(os.path.abspath(__file__)),
                                   reload_fn=reload_tools, run_tests=vba_manager.run_tool_tests)
-    # 番頭が報告を考えずに写せる 1 行を道具が作る（2026-12-10）
     if not res.startswith("[OK]") or "[NG]" in res or _re.search(r"\b\d+ failed\b|\b\d+ errors?\b", res):
         return res + note + ("\n[公開せず] 直しか試験が通っていないので止めました。" if publish.strip() else "")
-    took = vbam_pytools.took_text()
     if undo:
-        return res + note + f"\n[報告の1行] 直前の直しを戻しました（公開はしていません）{took}。"
+        return res + note + "\n[結果] 直前の直しを戻しました（公開はしていません）。"
+    review = vbam_pytools.review_note(res)
     if not publish.strip():
-        return res + note + f"\n[報告の1行] 直しました（公開はしていません）{took}。"
+        return (res + note + review + "\n[結果] 直しました（公開はしていません）。"
+                "見直してよければ py_fix(publish=\"題\") を edits なしで撃つと、全部の試験を通してから公開します。")
     try:
         lst = _json.loads(edits) if isinstance(edits, str) else edits
         files = [e.get("file", "") for e in lst if isinstance(e, dict)]
     except ValueError:
         files = []
-    pub = vbam_pytools.publish_start(publish.replace('"', ""), files)
+    pub = vbam_pytools.publish_now(publish.replace('"', ""), files)
     title = publish.strip().splitlines()[0].strip()
     if not pub.startswith("[OK]"):
-        return res + note + "\n" + pub
-    # 公開は裏なので commit の番号はここに無い。待ちに行く寄り道を消すため、待たずに終えると言い切る（2026-12-10・max が 40 秒待った）
-    return (res + note + "\n" + pub + f"\n[報告の1行] 「{title}」を直して公開に出しました（裏で送っています）{took}。"
-            "\n[完了] この 1 行を写して報告を終える。commit の番号は待たない・確かめに行かない"
-            "（公開が止まったときだけ、次の道具の返事に [注] が出る）。")
+        return res + note + review + "\n" + pub + "\n[公開せず] 直しは書いたままです。"
+    return res + note + review + "\n" + pub + f"\n[結果] 「{title}」を直して、全部の試験を通して公開しました。"
 
 
 def py_inspect(targets: list | str, max_chars: int = 7500) -> str:
     """道具の読む所を並べて 1 回で取る（定義・呼び元・関連テスト）。読む頼みも 1 手目はこれ（2026-12-10）。
     targets=["関数名", "Class.method", "vbam_core.py:L10-L40", "vba_manager.py:関数名"]
-    （Bash・Grep・Read で小分けに読まない。足りなければ max_chars を上げる）。読んだら次の手は py_fix(publish=題)。
+    （足りなければ max_chars を上げるか、続けて読む）。直す前に、直す関数の呼び元と試験まで読んでから直し方を決める。
     """
     import vbam_pytools
     try:

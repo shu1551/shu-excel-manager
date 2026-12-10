@@ -1,9 +1,10 @@
-"""道具の直しを速くする部品（2026-12-10・GAS マネージャーの同じ仕掛けを Excel マネージャーに移した物）。
+"""道具の直しを助ける部品（2026-12-10・GAS マネージャーの同じ仕掛けを Excel マネージャーに移した物）。
 
 - inspect: 読む所（関数名・file.py:L10-L40）を並べて 1 回で取る（定義・呼び元・関連テスト）。py_inspect の中身。
 - prefetch: 頼みの文に出た関数の定義・中で呼ぶ関数・当たる試験の 1 本を先に差し込む（excel_hooks から呼ぶ）。
 - mark / since_ask: 頼みの印（.py_turns.jsonl）と、頼みからの秒数。
-- publish_start / publish_note: 直した後の公開を裏で走らせ、止まったら次の返事で知らせる。
+- review_note: 直した関数の呼び元を挙げる（公開の前の見直しの材料）。
+- publish_now: 全部の試験を通してから公開する（止まったら公開しない）。publish_start / publish_note は前の裏の公開の名残り。
 """
 import ast
 import json
@@ -203,10 +204,7 @@ def prefetch(prompt: str, root: Path = HERE) -> str:
     if not picked:
         return ""
     out = ("[先回り] 頼みの文に出た関数の定義（py_inspect と同じ中身）。"
-           "これで足りれば読まずに py_fix(publish=題) を撃つ。足りない所だけ py_inspect。\n"
-           # 撃ち損じが安いと先に言い、深く考える会話でも撃つ前に考える時間を縮める（2026-12-10・max は 139 秒考えていた）
-           "撃ち損じても安い: 当たる試験が落ちれば公開されず、py_fix(undo=True) で戻せる。"
-           "案を比べたり頼みに無い場合まで考えたりせず、頼みどおりの最小の直しで 1 回撃つ。落ちたら返事を見て直す。\n")
+           "直す前に、足りない所（呼び元・試験）は py_inspect で読む。\n")
     skipped = []
     for rel, lines, node, cap in picked:
         block = _render(rel, lines, node, cap) + "\n"
@@ -316,7 +314,7 @@ def publish_steps(msg: str, files, root: Path = HERE):
     top = _git_top(root)
     if top:
         paths = [str((root / f).resolve()) for f in files if f]
-        return [["git", "-C", top, "add", "--"] + paths,
+        return [["git", "-C", top, "add", "--"] + paths if paths else ["git", "-C", top, "add", "-u"],
                 ["git", "-C", top, "commit", "-q", "-m", title] + tail,
                 ["git", "-C", top, "push", "-q"]]
     return None
@@ -335,6 +333,65 @@ def publish_start(msg: str, files, root: Path = HERE) -> str:
                      cwd=str(root), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, creationflags=flags)
     return "[OK] 公開は裏で送っています（止まったら次の返事で知らせる）"
+
+
+def review_note(res: str, root: Path = HERE) -> str:
+    """直した関数と、その呼び元の行を挙げる。公開の前に AI が「この直しで呼び元が困らないか」を見直す材料（2026-12-10）。"""
+    names = []
+    for m in re.finditer(r"^- (\S+\.py): ([\d, \-]+) 行目", res, re.M):
+        try:
+            tree = ast.parse((root / m.group(1)).read_text(encoding="utf-8-sig"))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        hit = set()
+        for part in m.group(2).split(","):
+            a, _, b = part.strip().partition("-")
+            if a.isdigit():
+                hit.update(range(int(a), int(b or a) + 1))
+        for n in ast.walk(tree):
+            if (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("test_")
+                    and any(n.lineno <= x <= (n.end_lineno or n.lineno) for x in hit)
+                    and (n.name, m.group(1)) not in names):
+                names.append((n.name, m.group(1)))
+    if not names:
+        return ""
+    pats = [re.compile(rf"\b{re.escape(nm)}\(") for nm, _ in names]
+    calls = []
+    for p in sorted(root.glob("*.py")):
+        try:
+            text = p.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        for i, ln in enumerate(text.splitlines(), 1):
+            s = ln.strip()
+            if not s.startswith(("def ", "async def ", "#")) and any(rx.search(ln) for rx in pats):
+                calls.append(f"{p.name}:L{i} {s[:80]}")
+    head = "・".join(f"{nm}（{f}）" for nm, f in names[:8])
+    if not calls:
+        return f"\n[見直し] 直した関数: {head}。ほかの所からの呼び元は見つかりませんでした。"
+    more = f"\n  …ほか {len(calls) - 12} 件（py_inspect で読める）" if len(calls) > 12 else ""
+    return (f"\n[見直し] 直した関数: {head}。呼び元 {len(calls)} 件。この直しで呼び元が困らないか確かめる:\n  "
+            + "\n  ".join(calls[:12]) + more)
+
+
+def publish_now(msg: str, files, root: Path = HERE, timeout: int = 600) -> str:
+    """公開の手順をその場で順に撃つ（手元の写しは同期と両側の全部の試験→公開）。
+    どこかで止まったらそこでやめ、公開はしない（2026-12-10 速さより質）。"""
+    steps = publish_steps(msg, files, root)
+    if not steps:
+        return "[公開せず] この道具のフォルダは git の作業コピーではないので、公開の手がありません。"
+    t0, tail = time.time(), []
+    for cmd in steps:
+        step = " ".join(Path(c).name if os.sep in c else c for c in cmd[:3])
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=timeout, cwd=str(root))
+        except (OSError, subprocess.SubprocessError) as e:
+            return f"[NG] 公開が止まりました（{step}）。公開していません: {e}"
+        tail = (r.stdout + r.stderr).strip().splitlines()
+        if r.returncode != 0:
+            return f"[NG] 公開が止まりました（{step}）。公開していません:\n" + "\n".join(tail[-12:])
+    return f"[OK] 全部の試験を通して公開しました（{time.time() - t0:.0f} 秒）:\n" + "\n".join(tail[-4:])
 
 
 def publish_note(path: Path = BG) -> str:
