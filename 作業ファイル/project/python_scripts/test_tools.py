@@ -1693,23 +1693,29 @@ def _answer_when_asked(log, verdict, encoding="utf-8", capture=None):
     """フォーム側ポーリングの代役。ask が置かれたら answer を書く。
 
     capture に dict を渡すと、ask に書かれた本文を capture['body'] に残す。
+    本文が読めるまで返事をしない（Windows では置いた直後のファイルが一瞬開けないことがあり、
+    読み損ねたまま返事をすると本文が空の試験がたまに落ちた・2026-12-11 CI）。
+    返事も書き終えてから名前を付ける（書きかけの空の返事を読ませない）。
     """
     d = os.path.dirname(str(log)) or "."
     ask = os.path.join(d, "ai_win_ask.txt")
     ans = os.path.join(d, "ai_win_answer.txt")
 
     def _poll():
-        deadline = _time.time() + 5
+        deadline = _time.time() + 20
         while _time.time() < deadline:
             if os.path.exists(ask):
+                try:
+                    with open(ask, encoding="utf-8") as f:
+                        body = f.read()
+                except OSError:
+                    _time.sleep(0.01)
+                    continue
                 if capture is not None:
-                    try:
-                        with open(ask, encoding="utf-8") as f:
-                            capture["body"] = f.read()
-                    except OSError:
-                        pass
-                with open(ans, "w", encoding=encoding) as f:
+                    capture["body"] = body
+                with open(ans + ".tmp", "w", encoding=encoding) as f:
                     f.write(verdict)
+                os.replace(ans + ".tmp", ans)
                 return
             _time.sleep(0.01)
 
