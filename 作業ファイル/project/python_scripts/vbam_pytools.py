@@ -476,7 +476,7 @@ def review_note(res: str, root: Path = HERE) -> str:
 
 
 def publish_now(msg: str, files, root: Path = HERE, timeout: int = 600) -> str:
-    """公開の手順をその場で順に撃つ（手元の写しは同期と両側の全部の試験→公開）。
+    """公開の手順をその場で順に撃つ（手元の写しは同期→公開の写しで試験→commit。push は裏で送る）。
     どこかで止まったらそこでやめ、公開はしない（2026-12-10 速さより質）。"""
     steps = publish_steps(msg, files, root)
     if not steps:
