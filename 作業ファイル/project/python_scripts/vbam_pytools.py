@@ -424,8 +424,10 @@ def publish_steps(msg: str, files, root: Path = HERE):
     tail = ["-m", body] if body else []
     local = root.parent / "publish" / "publish_all.py"
     if local.exists() and (root / "sync_tools.py").exists():
-        return [[sys.executable, str(root / "sync_tools.py"), "--from", "proj"],
-                [sys.executable, str(local), "-m", title] + tail]
+        # 試験は公開の写し（make_public）が写した先で回すので、同期の側では回さない（同じ試験の二度手間・2026-12-11）。
+        # push は裏で送る（失敗は次の py の道具の返事の [注] で知らせる）
+        return [[sys.executable, str(root / "sync_tools.py"), "--no-test", "--from", "proj"],
+                [sys.executable, str(local), "--bg-push", "-m", title] + tail]
     top = _git_top(root)
     if top:
         paths = [str((root / f).resolve()) for f in files if f]
@@ -449,6 +451,19 @@ def publish_start(msg: str, files, root: Path = HERE) -> str:
                      cwd=str(root), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, creationflags=flags)
     return "[OK] 公開は裏で送っています（止まったら次の返事で知らせる）"
+
+
+def push_start(repo: str, title: str) -> None:
+    """commit 済みの repo を裏で push する。結末は BG に残り、失敗なら publish_note が 1 度知らせる（2026-12-11）。"""
+    BG.write_text(json.dumps({"title": title, "running": True, "ts": time.time()}, ensure_ascii=False),
+                  encoding="utf-8")
+    flags = 0
+    if os.name == "nt":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--run",
+                      json.dumps([["git", "-C", repo, "push", "-q"]])],
+                     cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, creationflags=flags)
 
 
 def review_note(res: str, root: Path = HERE) -> str:

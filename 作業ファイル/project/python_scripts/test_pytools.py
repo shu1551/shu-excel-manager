@@ -98,7 +98,8 @@ def test_publish_steps_local_and_note_once(tmp_path, monkeypatch):
     (tmp_path / "publish").mkdir()
     (tmp_path / "publish" / "publish_all.py").write_text("", encoding="utf-8")
     steps = pt.publish_steps("題の行\nCo-Authored-By: A <a@b.c>", ["x.py"], root)
-    assert steps[0][-2:] == ["--from", "proj"]
+    assert steps[0][-3:] == ["--no-test", "--from", "proj"]
+    assert "--bg-push" in steps[1]
     assert steps[1][-4:] == ["-m", "題の行", "-m", "Co-Authored-By: A <a@b.c>"]
     bg = tmp_path / "bg.json"
     bg.write_text(json.dumps({"title": "題", "rc": 1, "step": "publish_all.py", "tail": ["止まった"]}), encoding="utf-8")
