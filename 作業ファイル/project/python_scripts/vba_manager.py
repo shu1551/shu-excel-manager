@@ -2163,7 +2163,7 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
 
     edits: [{"file": 道具のフォルダからの相対パス, "old": 直す前の文, "new": 直した後の文}, ...]（JSON 文字列でも可）。
       old は 1 か所に決まる長さで（"count": N なら N か所とも直す。数が違えば書かない。"func": 名前 で関数の中に絞る）。
-      old を "" にして無いファイルを名指しすると新しく作る。
+      old を "" にして無いファイルを名指しするか、{"file", "content": 全文} で新しく作る。
       .py は名前でも直せる（py_symbols.apply_symbol_edit・GAS マネージャーと共通）: {"file", "symbol": "Cls.meth", "body": def の全文}
       ＝丸ごと差し替え / {"file", "symbol", "delete": true}＝消す / {"file", "after" か "before": 名前, "body": 足す本文}。
       どれか 1 本でも当たらない・構文が壊れる・知らない名前を使う・呼び元と合わなくなるなら、1 文字も書かずに理由を返す
@@ -2237,6 +2237,12 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
     for i, e in enumerate(edits, 1):
         f = e.get("file") or e.get("path")
         sym = _pysym.is_symbol_edit(e)
+        if "content" in e and "old" not in e and not sym:
+            # {"file", "content"} は新しいファイルを丸ごと作る（あるファイルは上書きしない）
+            if f and (root / f).exists():
+                errs.append(f"{i} 本目 {f}: もうあるファイルです。content は新しく作るときだけ（直すなら old/new か symbol）")
+                continue
+            e = {**e, "old": "", "new": e["content"]}
         old = e.get("old", e.get("target"))
         new = e.get("new", e.get("replacement"))
         if not f or (not sym and (old is None or new is None)):
@@ -2247,7 +2253,7 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
         if root not in p.parents:
             errs.append(f"{i} 本目: 道具のフォルダの外は直しません: {f}")
             continue
-        if p.suffix.lower() not in text_ext:
+        if p.suffix.lower() not in text_ext and p.name not in (".gitignore", ".gitattributes", "LICENSE"):
             errs.append(f"{i} 本目: {p.suffix} は直しません（.bas 等の CP932 のファイルは VBA の手で）: {f}")
             continue
         if sym and p.suffix.lower() != ".py":

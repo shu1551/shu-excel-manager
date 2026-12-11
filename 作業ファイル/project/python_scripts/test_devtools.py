@@ -1118,3 +1118,24 @@ def test_py_fix_undo_restores_and_removes_created(tmp_path, monkeypatch):
     assert out.startswith("[OK]")
     assert (tmp_path / "other.py").read_text(encoding="utf-8") == "x = 1\n"
     assert not (tmp_path / "new_mod.py").exists()
+
+
+def test_py_fix_content_creates_only_new_files(tmp_path, monkeypatch):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
+    calls, rf, rt = _pyfix_setup(tmp_path)
+    out = vm.py_fix_core([{"file": "fresh.py", "content": "y = 1\n"}, {"file": ".gitignore", "content": "*.log\n"}],
+                         test="none", root=tmp_path, reload_fn=rf, run_tests=rt)
+    assert out.startswith("[OK]") and (tmp_path / "fresh.py").exists() and (tmp_path / ".gitignore").exists()
+    out = vm.py_fix_core([{"file": "other.py", "content": "z = 1\n"}], test="none", root=tmp_path, reload_fn=rf)
+    assert out.startswith("[NG]") and (tmp_path / "other.py").read_text(encoding="utf-8") == "x = 1\n"
+
+
+def test_py_inspect_searches_regex_unknown_word_and_module_name(tmp_path):
+    import vbam_pytools
+    (tmp_path / "mod.py").write_text("def alpha():\n    return 'needle_word'\n", encoding="utf-8")
+    for target in ("/needle_[a-z]+/", "needle_word"):
+        out = vbam_pytools.inspect([target], root=tmp_path)
+        assert "1 件" in out and "alpha" in out and "L2>" in out
+    assert "### mod.py:L1-L2 (alpha)" in vbam_pytools.inspect("mod.alpha", root=tmp_path)
+    cut = vbam_pytools.inspect(["mod.py:L1-L2"], root=tmp_path, max_chars=40)
+    assert "## mod.py:L1-L2" in cut and "上限 40 字" in cut

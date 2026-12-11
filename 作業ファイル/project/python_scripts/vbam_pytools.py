@@ -23,6 +23,9 @@ CI = Path(tempfile.gettempdir()) / "excel_manager_ci_bg.json"   # push した版
 LIMIT = 3000          # 先回りの定義の上限
 SAMPLE_LIMIT = 1200   # 当たる試験の 1 本の上限
 MAX_DEF_LINES = 60
+INSPECT_CHARS = 16000  # py_inspect の返事の既定の字数（7500 では途中で切れて読み足しになった・2026-12-11）
+RANGE_CHARS = 30000    # 行の範囲を名指しされたら、ここまでは切らずに返す
+WHOLE_DEF = 30         # 探して当たった関数がこの行数までなら丸ごと返す
 
 
 # ---- 頼みの印と秒数 ----
@@ -233,10 +236,81 @@ def prefetch(prompt: str, root: Path = HERE) -> str:
     return out + _test_sample(hits, picked[0][0], picked[0][2].name)
 
 
+def _regex(target: str):
+    """「/正規表現/」（後ろに i で大文字小文字を問わない）なら compile して返す。その形でなければ None。"""
+    m = re.fullmatch(r"/(.+)/(i?)", target)
+    if not m:
+        return None
+    flags = re.IGNORECASE if m.group(2) else 0
+    try:
+        return re.compile(m.group(1), flags)
+    except re.error:
+        return re.compile(re.escape(m.group(1)), flags)
+
+
+def _search(rx, pool, budget: int):
+    """コードを探して、当たりを「どの関数の中か」ごとに前後の行つきで返す（探してから読み直す往復を消す・2026-12-11）。
+
+    短い関数は丸ごと出し、budget の字数に入らない当たりは番地だけ並べる。
+    返すのは (当たった行の数, 文)。当たった行は「L12>」、前後の行は「L12:」。
+    """
+    import py_symbols
+    total, used, blocks, rest = 0, 0, [], []
+    for p in pool:
+        text = _read(p)
+        lines = text.splitlines()
+        hits = [i for i, ln in enumerate(lines, 1) if rx.search(ln)]
+        if not hits:
+            continue
+        total += len(hits)
+        try:
+            defs = py_symbols.all_defs(ast.parse(text))
+        except SyntaxError:
+            defs = []
+        groups = {}  # 関数の始まりの行（関数の外は 0）→ (関数, 当たった行)
+        for h in hits:
+            owner = None
+            for d in defs:  # 上から順なので、後で当たるほど内側
+                if d.start <= h <= d.end:
+                    owner = d
+            groups.setdefault(owner.start if owner else 0, (owner, []))[1].append(h)
+        for owner, found in groups.values():
+            lo, hi = (owner.start, owner.end) if owner else (1, len(lines))
+            if owner and hi - lo < WHOLE_DEF:
+                spans = [(lo, hi)]
+            else:
+                spans = []
+                for h in found:
+                    s, e = max(lo, h - 2), min(hi, h + 2)
+                    if spans and s <= spans[-1][1] + 1:
+                        spans[-1] = (spans[-1][0], e)
+                    else:
+                        spans.append((s, e))
+            mark_lines = set(found)
+            where = f" — {owner.qual}（L{lo}-L{hi}）" if owner else ""
+            block = f"### {p.name}{where}\n" + "\n---\n".join(
+                "\n".join(f"L{n}{'>' if n in mark_lines else ':'} {lines[n - 1][:200]}" for n in range(s, e + 1))
+                for s, e in spans)
+            if used + len(block) > budget:
+                if blocks:
+                    rest.extend(f"{p.name}:L{h}" + (f"（{owner.qual}）" if owner else "") for h in found)
+                    continue
+                block = block[:budget].rsplit("\n", 1)[0] + "\n…（字数の上限。続きは行の範囲で読めます）"
+            blocks.append(block)
+            used += len(block) + 1
+    if rest:
+        more = f" ほか {len(rest) - 30} 件" if len(rest) > 30 else ""
+        blocks.append("字数に入らなかった当たり: " + "、".join(rest[:30]) + more)
+    return total, "\n".join(blocks)
+
+
 # ---- py_inspect ----
-def inspect(targets, root: Path = HERE, max_chars: int = 7500) -> str:
-    """読む所を並べて 1 回で取る。targets: ["関数名", "Class.method", "file.py:L10-L40", "file.py:関数名"]"""
-    if isinstance(targets, str):
+def inspect(targets, root: Path = HERE, max_chars: int = INSPECT_CHARS) -> str:
+    """読む所を並べて 1 回で取る。targets: ["関数名", "Class.method", "モジュール.関数名", "file.py:L10-L40",
+    "file.py:関数名", "/正規表現/"]。定義の無い語はコードを探して返す。"""
+    if isinstance(targets, str) and _regex(targets.strip()):
+        targets = [targets]
+    elif isinstance(targets, str):
         try:
             targets = json.loads(targets)
         except ValueError:
@@ -244,7 +318,14 @@ def inspect(targets, root: Path = HERE, max_chars: int = 7500) -> str:
     srcs, tests = _files(root)
     secs = []
     tl = [str(t).strip() for t in targets if str(t).strip()]
+    per = max(600, max_chars // max(1, len(tl)))
+    asked = 0  # 名指しされた行の範囲の字数（既定の上限では切らない。切ると読み足しになる）
     for t in tl:
+        rx = _regex(t)
+        if rx is not None:
+            n_hit, found = _search(rx, srcs + tests, per)
+            secs.append(f"## 検索: {t}（{n_hit} 件）\n{found}".rstrip())
+            continue
         p_ol = (root / t).resolve() if t.endswith(".py") and ":" not in t else None
         if p_ol is not None and p_ol.is_file() and root.resolve() in p_ol.parents:
             # ファイル名だけ → 見取り図（クラス・関数と行の範囲。Serena の get_symbols_overview に学んだ・2026-12-10）
@@ -259,8 +340,13 @@ def inspect(targets, root: Path = HERE, max_chars: int = 7500) -> str:
             b = min(len(lines), int(m.group(3) or a))
             secs.append(f"## {m.group(1)}:L{a}-L{b}（全 {len(lines)} 行）\n"
                         + "\n".join(f"L{i}: {lines[i - 1]}" for i in range(a, b + 1)))
+            if m.group(3):
+                asked += len(secs[-1])
             continue
         fname, _, name = t.rpartition(":") if ":" in t else ("", "", t)
+        head, _, tail = name.partition(".")
+        if not fname and tail and (root / f"{head}.py").is_file():
+            fname, name = f"{head}.py", tail
         cls, _, meth = name.rpartition(".")
         hit = None
         for p in ([root / fname] if fname else srcs + tests):
@@ -273,11 +359,16 @@ def inspect(targets, root: Path = HERE, max_chars: int = 7500) -> str:
                 hit = (p, text, node)
                 break
         if not hit:
-            secs.append(f"## {t}\n（見つかりません。file.py:L10-L40 の形でも読めます）")
+            # 定義の無い語は、そのまま本文を探して返す（「見つかりません」だけ返すと Grep で探し直しになる）
+            pool = [root / fname] if fname and (root / fname).is_file() else srcs + tests
+            n_hit, found = _search(re.compile(re.escape(name), re.IGNORECASE), pool, per)
+            if not n_hit and re.search(r"[|*+?\[\]()^$\\]", name):
+                n_hit, found = _search(_regex(f"/{name}/"), pool, per)
+            secs.append(f"## {t}\n（定義なし。本文を探しました: {n_hit} 件）\n{found}".rstrip())
             continue
         p, text, node = hit
         lines = text.splitlines()
-        sec = _render(p.name, lines, node, cap=160, short_doc=False)
+        sec = _render(p.name, lines, node, cap=max(160, (per - 400) // 50), short_doc=False)
         callers = []
         pat = re.compile(r"\b" + re.escape(meth) + r"\(")
         for q in srcs:
@@ -290,10 +381,15 @@ def inspect(targets, root: Path = HERE, max_chars: int = 7500) -> str:
         if th:
             sec += "\n関連テスト: " + ", ".join(f"{h[0].name}:{h[2].group(1)}" for h in th[:8])
         secs.append(sec)
+    if max_chars == INSPECT_CHARS:
+        max_chars = max(max_chars, min(RANGE_CHARS, asked + 2000))
     out, total = [], 0
     for s in secs:
         if total + len(s) > max_chars:
-            out.append(f"... (上限 {max_chars} 字。残りは max_chars を上げて読む)")
+            part = s[:max(0, max_chars - total)].rsplit("\n", 1)[0]   # 丸ごと落とさず、入る所まで出す
+            if part:
+                out.append(part)
+            out.append(f"... (上限 {max_chars} 字。残りは行の範囲で読むか max_chars を上げる)")
             break
         out.append(s)
         total += len(s)

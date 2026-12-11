@@ -34,7 +34,7 @@ def test_inspect_name_method_and_range(tmp_path):
     assert "関連テスト: test_mod.py:test_wrap" in out
     assert "### vbam_mod.py:L10-L11 (open_it)" in out
     assert "## vbam_mod.py:L5-L6" in out and "L6:     return x + 1" in out
-    assert "## no_such" in out and "見つかりません" in out
+    assert "## no_such" in out and "定義なし" in out
 
 
 def test_since_ask_counts_from_first_ask_after_done(tmp_path):

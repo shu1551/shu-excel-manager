@@ -1140,6 +1140,7 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
     同じ文を全部なら "count": N（数が違えば書かない）、関数の中だけなら "func": "関数名" を足す。
     .py は名前でも直せる: {"file", "symbol": "Cls.meth", "body": "def の全文"}＝丸ごと差し替え / {"file", "symbol", "delete": true}＝消す /
     {"file", "after" か "before": "名前", "body": "足す本文"}＝足す（長い関数の数行の直しは old/new の方が送る量が少ない）。
+    新しいファイルは {"file": "x.py", "content": "全文"} で作る。
     引数を変えた・消した関数の呼び元が合わなくなるなら書かない（呼び元も同じ回で直す。わかって進めるなら "force": true）。
     test: 省略=直したモジュールを読み込む試験だけ / "all"=全部 / "none"=回さない / "test_x.py -k 語" 等はそのまま pytest へ。
     返事の [見直し] に直した関数の呼び元が出る。呼び元が困らないか確かめてから公開する。
@@ -1180,9 +1181,10 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
     return res + note + review + "\n" + pub + f"\n[結果] 「{title}」を直して、全部の試験を通して公開しました。"
 
 
-def py_inspect(targets: list | str, max_chars: int = 7500) -> str:
+def py_inspect(targets: list | str, max_chars: int = 16000) -> str:
     """道具の読む所を並べて 1 回で取る（定義・呼び元・関連テスト）。読む頼みも 1 手目はこれ（2026-12-10）。
-    targets=["関数名", "Class.method", "vbam_core.py:L10-L40", "vba_manager.py:関数名", "vbam_core.py"]
+    targets=["関数名", "Class.method", "vbam_core.py:L10-L40", "vba_manager.py:関数名", "vbam_core.py", "/正規表現/"]
+    /正規表現/ と定義の無い語はコード全部から探し、どの関数の中かと前後の行を返すので Grep に分けなくてよい。
     （ファイル名だけなら見取り図＝クラス・関数と行の範囲。足りなければ max_chars を上げるか、続けて読む）。直す前に、直す関数の呼び元と試験まで読んでから直し方を決める。
     """
     import vbam_pytools
