@@ -312,7 +312,8 @@ def inspect(targets, root: Path = HERE, max_chars: int = INSPECT_CHARS) -> str:
         targets = [targets]
     elif isinstance(targets, str):
         try:
-            targets = json.loads(targets)
+            parsed = json.loads(targets)
+            targets = parsed if isinstance(parsed, list) else [parsed]   # "123" や '"名前"' は 1 件
         except ValueError:
             targets = [t for t in re.split(r"[,\n]", targets) if t.strip()]
     srcs, tests = _files(root)
@@ -341,6 +342,9 @@ def inspect(targets, root: Path = HERE, max_chars: int = INSPECT_CHARS) -> str:
             lines = _read(p).splitlines()
             a = max(1, int(m.group(2)))
             b = min(len(lines), int(m.group(3) or a))
+            if a > b:
+                secs.append(f"## {t}\n（その行はありません: {m.group(1)} は全 {len(lines)} 行）")
+                continue
             secs.append(f"## {m.group(1)}:L{a}-L{b}（全 {len(lines)} 行）\n"
                         + "\n".join(f"L{i}: {lines[i - 1]}" for i in range(a, b + 1)))
             if m.group(3):
@@ -350,6 +354,10 @@ def inspect(targets, root: Path = HERE, max_chars: int = INSPECT_CHARS) -> str:
         head, _, tail = name.partition(".")
         if not fname and tail and (root / f"{head}.py").is_file():
             fname, name = f"{head}.py", tail
+        if fname and not (root / fname).is_file():
+            # 黙ってほかのファイルを探すと、名前の間違いに気づかないまま別の中身を直す
+            secs.append(f"## {t}\n（ファイルがありません: {fname}）")
+            continue
         cls, _, meth = name.rpartition(".")
         hit = None
         for p in ([root / fname] if fname else srcs + tests):
@@ -363,7 +371,7 @@ def inspect(targets, root: Path = HERE, max_chars: int = INSPECT_CHARS) -> str:
                 break
         if not hit:
             # 定義の無い語は、そのまま本文を探して返す（「見つかりません」だけ返すと Grep で探し直しになる）
-            pool = [root / fname] if fname and (root / fname).is_file() else srcs + tests
+            pool = [root / fname] if fname else srcs + tests
             n_hit, found = _search(re.compile(re.escape(name), re.IGNORECASE), pool, per)
             if not n_hit and re.search(r"[|*+?\[\]()^$\\]", name):
                 n_hit, found = _search(_regex(f"/{name}/"), pool, per)

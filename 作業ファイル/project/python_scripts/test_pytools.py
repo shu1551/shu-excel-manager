@@ -42,6 +42,16 @@ def test_inspect_range_of_missing_file_says_so(tmp_path):
     assert "ファイルがありません: no_file.py" in out
 
 
+def test_inspect_bad_targets_say_what_is_wrong(tmp_path):
+    root = _tree(tmp_path)
+    out = pt.inspect(["no_file.py:wrap_it"], root=root)
+    assert "ファイルがありません: no_file.py" in out and "def wrap_it" not in out
+    for rng in ("vbam_mod.py:L50-L60", "vbam_mod.py:L5-L2"):
+        assert "その行はありません" in pt.inspect([rng], root=root)
+    assert "## 123" in pt.inspect("123", root=root)
+    assert "(wrap_it)" in pt.inspect('"wrap_it"', root=root)
+
+
 def test_since_ask_counts_from_first_ask_after_done(tmp_path):
     log = tmp_path / "t.jsonl"
     rows = [{"ts": 100, "kind": "ask", "sid": "a"}, {"ts": 110, "kind": "done", "sid": "a"},
