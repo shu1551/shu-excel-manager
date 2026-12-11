@@ -37,6 +37,11 @@ def test_inspect_name_method_and_range(tmp_path):
     assert "## no_such" in out and "定義なし" in out
 
 
+def test_inspect_range_of_missing_file_says_so(tmp_path):
+    out = pt.inspect(["no_file.py:L1-L5"], root=_tree(tmp_path))
+    assert "ファイルがありません: no_file.py" in out
+
+
 def test_since_ask_counts_from_first_ask_after_done(tmp_path):
     log = tmp_path / "t.jsonl"
     rows = [{"ts": 100, "kind": "ask", "sid": "a"}, {"ts": 110, "kind": "done", "sid": "a"},

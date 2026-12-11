@@ -335,6 +335,9 @@ def inspect(targets, root: Path = HERE, max_chars: int = INSPECT_CHARS) -> str:
         m = re.match(r"^([\w.-]+\.py):L?(\d+)(?:-L?(\d+))?$", t)
         if m:
             p = root / m.group(1)
+            if not p.is_file():
+                secs.append(f"## {t}\n（ファイルがありません: {m.group(1)}）")
+                continue
             lines = _read(p).splitlines()
             a = max(1, int(m.group(2)))
             b = min(len(lines), int(m.group(3) or a))
