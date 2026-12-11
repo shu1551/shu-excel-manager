@@ -1030,7 +1030,7 @@ def cmd_form_from_table(args):
     # 設計図の生成（--list のときは一覧・検索フォーム）
     if getattr(args, 'list_flag', False):
         if not getattr(args, 'name', None):
-            form_name = f"F_{table_title}一覧"
+            form_name = f"{form_name}一覧"
         spec = build_list_form_spec(form_name, title, ws.Name, table_name, cols_spec, extra_meta=extra_meta)
     else:
         spec = build_form_spec_from_columns(form_name, title, ws.Name, table_name, cols_spec, text_columns, extra_meta=extra_meta)

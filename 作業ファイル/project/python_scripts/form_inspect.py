@@ -676,49 +676,6 @@ def print_lint(form_name, info, controls, echo=print, code=None):
         echo("  問題なし（重なり・はみ出し・不揃い・タブ順のずれは検出されず）")
     for s in findings:
         echo(f"  [!] {s}")
-    
-    # 8. 画面サイズ（1366x768以内）
-    fw = info.get("width")
-    fh = info.get("height")
-    if fw and fw > 1366:
-        findings.append(f"画面幅超過: フォーム幅 {fw:g}pt が 1366pt を超えています")
-    if fh and fh > 768:
-        findings.append(f"画面高さ超過: フォーム高さ {fh:g}pt が 768pt を超えています")
-
-    # 9. 字の切れ（caption がコントロール幅を超えていないか）
-    for c in ok_items:
-        cap = c.get("caption")
-        w = c.get("width")
-        fs = c.get("font_size") or 11
-        if cap and w and c.get("type", "").startswith(("Label", "CommandButton", "CheckBox", "OptionButton")):
-            # 概算幅計算
-            approx_w = 0.0
-            import unicodedata
-            for ch in cap:
-                approx_w += fs if unicodedata.east_asian_width(ch) in ('F', 'W', 'A') else fs * 0.55
-            # パディング考慮
-            pad = 16 if c.get("type", "").startswith("CommandButton") else 6
-            if approx_w + pad > w + 2.0:
-                findings.append(f"字の切れ: {c['name']} (字幅約{int(approx_w+pad)}pt > 部品幅{int(w)}pt: '{cap}')")
-
-    # 10. ボタンの大きさの違い（同じ button_bar / 水平帯で幅・高さがバラバラ）
-    if len(btns) >= 2:
-        for band, bs in bands.items():
-            if len(bs) >= 2:
-                ws = sorted({round(c["width"]) for c in bs})
-                if len(ws) > 1 and max(ws) - min(ws) >= 4:
-                    findings.append(f"ボタン幅不揃い: 幅{ws}pt ({', '.join(c['name'] for c in bs)})")
-
-    # 11. 明るさの比（コントラスト比 4.5 以上）
-    for c in ok_items:
-        fg = c.get("forecolor") if "forecolor" in c else c.get("ForeColor")
-        bg = c.get("backcolor") if "backcolor" in c else c.get("BackColor")
-        if fg is not None and bg is not None:
-            cr = contrast_ratio(bg, fg)
-            if cr < 4.5:
-                findings.append(f"コントラスト比不足: {c['name']} (比率 {cr:.2f} < 4.5)")
-
-    return findings
 
 
 # ================================================================

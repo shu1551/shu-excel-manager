@@ -24,6 +24,26 @@ import vbam_inv as vi
 # rename-procedure（純 Python の計画）
 # ================================================================
 
+def test_no_undefined_names_in_tools():
+    """道具の .py に定義されていない名前・構文の壊れが無い（呼ぶまで落ちないので全部まとめて見る・2026-12-11）。"""
+    import subprocess
+    if importlib.util.find_spec("ruff") is None:
+        pytest.skip("ruff なし")
+    here = os.path.dirname(os.path.abspath(__file__))
+    files = sorted(f for f in os.listdir(here) if f.endswith(".py") and not f.startswith("_"))
+    r = subprocess.run([sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--select", "F821,E9",
+                        "--output-format", "concise", *files],
+                       cwd=here, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_print_lint_runs_to_the_end():
+    import form_inspect
+    out = []
+    form_inspect.print_lint("F_x", {"width": 100, "height": 100}, [], echo=out.append)
+    assert any("lint" in s for s in out)
+
+
 def test_rename_plan_word_boundary_and_case():
     code = ("Sub 集計()\n"
             "    Call 集計A\n"
