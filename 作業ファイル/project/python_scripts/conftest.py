@@ -46,7 +46,8 @@ import sys
 import threading
 import time
 
-_LIMIT_SEC = int(os.environ.get("VBAM_PYTEST_LIMIT", "45"))
+# 2026-12-11: 全コマンドを通す試験（test_smoke_commands.py）はコアの少ない PC や CI だと数十秒かかるので 45 → 180
+_LIMIT_SEC = int(os.environ.get("VBAM_PYTEST_LIMIT", "180"))
 _HANG_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_pytest_hang.log")
 _NOW = {"test": "（収集中）", "t0": time.time()}
 
