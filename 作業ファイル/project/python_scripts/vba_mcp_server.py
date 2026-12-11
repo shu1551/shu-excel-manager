@@ -1178,7 +1178,7 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
     title = publish.strip().splitlines()[0].strip()
     if not pub.startswith("[OK]"):
         return res + note + review + "\n" + pub + "\n[公開せず] 直しは書いたままです。"
-    return res + note + review + "\n" + pub + f"\n[結果] 「{title}」を直して、全部の試験を通して公開しました。"
+    return res + note + review + "\n" + pub + f"\n[結果] 「{title}」を直して、試験を通して公開しました（push は裏で送っています）。"
 
 
 def py_inspect(targets: list | str, max_chars: int = 16000) -> str:
