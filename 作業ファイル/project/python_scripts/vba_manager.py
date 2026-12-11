@@ -2122,15 +2122,22 @@ def _book_head(name, err_buf, book, cmds=("get", "patch-procedure", "replace-pro
 
 def run_tool_tests(extra=None):
     """道具そのものの試験を、この .py のフォルダで pytest に回し、要点の文字列を返す（Excel には触らない・2026-12-04）。
-    ファイルを名指ししない・3 本以上名指しするときは、ファイル単位で並べて回す（--dist loadfile。1 ファイルの中は
-    同じ手で順に回るので、同じ物を触る試験どうしがぶつからない）。"""
+    ファイルを名指ししない・3 本以上名指しする・名指しの試験が多いときは並べて回す。分け方は worksteal
+    （手の空いた者が残りを引き取る。ファイル単位だと大きい 1 本を待って 11 秒→ 5 秒・2026-12-11）。"""
     import subprocess
     here = os.path.dirname(os.path.abspath(__file__))
     extra = [a for a in (extra or []) if a != "--"]
     cmd = [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "--tb=short", "-W", "ignore"]
     n_files = sum(1 for a in extra if a.endswith(".py") or "::" in a)
-    if n_files == 0 or n_files >= 3:
-        cmd += ["-n", str(max(1, min(8, (os.cpu_count() or 2), n_files or 8))), "--dist", "loadfile"]
+    n_tests = 0
+    for a in extra:
+        p = os.path.join(here, a)
+        if a.endswith(".py") and os.path.isfile(p):
+            with open(p, encoding="utf-8", errors="replace") as f:
+                n_tests += len(re.findall(r"^def test_", f.read(), re.M))
+    # 少ない試験は並べる手を起こす分だけ遅くなるので、1 本の手で回す
+    if n_files == 0 or n_files >= 3 or n_tests >= 150:
+        cmd += ["-n", str(max(1, min(8, os.cpu_count() or 2))), "--dist", "worksteal"]
     cmd += extra
     t0 = time.perf_counter()
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")

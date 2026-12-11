@@ -112,6 +112,17 @@ _STATE_MODULES = ("vbam_core", "vbam_agent", "vbam_keys", "vbam_ai", "vbam_hands
 
 
 @pytest.fixture(autouse=True)
+def _no_leftover_approval(monkeypatch):
+    """前の試験が置いた承認の言葉を持ち越さない（並べて回す順が変わると「承認が無ければ止まる」試験が落ちた・2026-12-11）。"""
+    try:
+        agent = importlib.import_module("vbam_agent")
+    except Exception:
+        return
+    monkeypatch.setitem(agent._APPROVAL_CTX, "text", "")
+    monkeypatch.setitem(agent._APPROVAL_CTX, "answer", "")
+
+
+@pytest.fixture(autouse=True)
 def _agent_progress_to_tmp(tmp_path, monkeypatch):
     """道具が自分で書く状態ファイルは、テストから本物を汚さない（2026-09-05／2026-09-06 に台帳を追加）。
 
