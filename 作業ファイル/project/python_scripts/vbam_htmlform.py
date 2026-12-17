@@ -31,7 +31,7 @@ from urllib.parse import quote, urlencode
 from vbam_core import BACKUP_DIR, SCRIPT_DIR, call_log_write, check_vba_identifier, get_workbook
 
 MODULE_NAME = 'HtmlForm'
-MODULE_VERSION = '2026-12-18f'
+MODULE_VERSION = '2026-12-18h'
 TEMPLATE_FILE = 'htmlform_template.html'
 SHOT_FILE = os.path.join(SCRIPT_DIR, '_last_html_form.png')
 # --app の窓の枠（窓の大きさから中の大きさを出す。Windows 11 で resizeTo(460, 480) の中が 452×449・12/18 実測）
@@ -50,7 +50,7 @@ _VBA_MODULE = r'''Attribute VB_Name = "HtmlForm"
 Option Explicit
 
 ' ============================================================
-'  HTMLフォーム（部品）  版: 2026-12-18f
+'  HTMLフォーム（部品）  版: 2026-12-18h
 '  HTML 1 ファイルを Edge の小さな窓で開き、入力された値を受け取る。
 '  Excel マネージャーの html-form-module が入れ、新しくする部品（ここは書き換えない）。
 '
@@ -72,6 +72,10 @@ Option Explicit
 '    マクロは Public Function 名前(ByVal 頼み As String, ByVal 値 As Object) As Object で、答えの
 '    Dictionary を返す（名前→値で欄に入る。__message は知らせ、__error は困ったこと、__clear="1" で画面を空に、
 '    __focus で次の欄、名前_list で選択肢）。答えは HTML と同じフォルダの _htmlform_<目印>.js に書き、閉じたら消す。
+'  ・常駐（モードレス）: HTMLフォームを常駐で開く(パス, 辞書, "閉じたらのマクロ名") は窓を開いてすぐ戻る。
+'    窓を開いたまま Excel も使え、頼みは "__応答" のマクロ、閉じたら 閉じたらのマクロ(結果 As Object) が呼ばれる
+'    （キャンセル・× は Nothing）。見張りは Excel が手すきのときに 0.25 秒ごとにクリップボードの番号だけを見る
+'    （Application.OnTime・外とは通信しない）。常駐の窓が無くなれば止まる。ブックを閉じる前は HTMLフォームの常駐を止める。
 '  ・セルに書くのは HTMLフォームの値を書く（"日付"・"日時"・"時刻"・"数"・"割合"・"文字"）。
 '  ・HTML の側は htmlform_template.html の「部品」の script を使う。
 '  ・受け渡しにクリップボードを使う（受け取った後は空にする）。
@@ -103,6 +107,7 @@ Public HTMLフォームの結末 As String
 
 Private 使用中 As Boolean
 Private 応答マクロ As String, 答えの置き場 As String
+Private 常駐 As Object, 見張りの時刻 As Date, 見張りの前の番号 As Long
 
 Public Function HTMLフォームを開く(ByVal HTMLのパス As String, ParamArray 渡すもの() As Variant) As Object
     Dim 組 As Variant, 試し As String
@@ -139,11 +144,194 @@ Public Function HTMLフォームを辞書で開く(ByVal HTMLのパス As String
     If Len(試し) > 0 Then SaveSetting "HtmlForm", "Test", "Result", HTMLフォームの結末
 End Function
 
+' 常駐（モードレス）で開く: 窓を開いてすぐ戻る（開けなければ False。理由は HTMLフォームの結末）。
+' 頼みは 渡すものの "__応答" のマクロに、窓が閉じたら 閉じたら のマクロ(結果 As Object) に来る（キャンセル・× は Nothing）
+Public Function HTMLフォームを常駐で開く(ByVal HTMLのパス As String, Optional ByVal 渡すもの As Object = Nothing, _
+                                     Optional ByVal 閉じたら As String = "") As Boolean
+    Dim 組 As Variant, 試し As String, 目印 As String, 題 As String, 項 As Object
+
+    試し = GetSetting("HtmlForm", "Test", "Fill", "")
+    If Len(試し) > 0 Then DeleteSetting "HtmlForm", "Test", "Fill"
+    組 = 辞書を組に(渡すもの)
+    If Not 窓を開く(HTMLのパス, 組, 試し, 目印, 題) Then
+        If Len(試し) > 0 Then SaveSetting "HtmlForm", "Test", "Result", HTMLフォームの結末
+        Exit Function
+    End If
+    If 常駐 Is Nothing Then Set 常駐 = CreateObject("Scripting.Dictionary")
+    If 常駐.Count = 0 Then 見張りの前の番号 = GetClipboardSequenceNumber()
+    Set 項 = CreateObject("Scripting.Dictionary")
+    項("題") = 題
+    項("応答") = 応答マクロ
+    項("置き場") = 答えの置き場
+    項("閉じたら") = 閉じたら
+    項("窓") = 0
+    項("消えて") = 0
+    項("始め") = Timer
+    項("試し") = (Len(試し) > 0)
+    常駐.Add 目印, 項
+    If Len(試し) > 0 Then SaveSetting "HtmlForm", "Test", "Resident", "1"
+    HTMLフォームの結末 = "開いています"
+    見張りを掛ける
+    HTMLフォームを常駐で開く = True
+End Function
+
+' 常駐の窓の見張り（Application.OnTime から呼ばれる。引数があるのでマクロの一覧には出ない）。
+' クリップボードの番号が変わったときだけ読む。窓が消えたら終える。常駐が無くなれば次を掛けない
+Public Sub HTMLフォームの常駐を見張る(Optional ByVal 内向き As Boolean)
+    Dim 番号 As Long, 中身 As String, 読めた As Boolean, 鍵 As Variant, 項 As Object
+    Dim 頭 As String, 題 As String, 窓 As LongPtr
+
+    見張りの時刻 = 0
+    If 常駐 Is Nothing Then Exit Sub
+    On Error GoTo 次へ
+    番号 = GetClipboardSequenceNumber()
+    If 番号 <> 見張りの前の番号 Then
+        中身 = クリップボードの文字(読めた)
+        If 読めた Then
+            見張りの前の番号 = 番号
+            For Each 鍵 In 常駐.Keys
+                頭 = "HTMLFORM:" & 鍵 & ":"
+                If Left$(中身, Len(頭)) = 頭 Then
+                    クリップボードを空にする
+                    Set 項 = 常駐(鍵)
+                    応答マクロ = 項("応答")
+                    答えの置き場 = 項("置き場")
+                    If Mid$(中身, Len(頭) + 1, 4) = "ASK:" Then
+                        頼みに答える Mid$(中身, Len(頭) + 5)
+                    Else
+                        常駐を終える CStr(鍵), Mid$(中身, Len(頭) + 1)
+                    End If
+                    見張りの前の番号 = GetClipboardSequenceNumber()
+                    Exit For
+                End If
+            Next 鍵
+        End If
+    End If
+
+    For Each 鍵 In 常駐.Keys
+        Set 項 = 常駐(鍵)
+        If 項("窓") = 0 Then
+            題 = 項("題")
+            窓 = Edgeの窓(題)
+            If 窓 <> 0 Then
+                項("窓") = 窓
+                SetForegroundWindow 窓
+            ElseIf 経過秒(項("始め")) > 窓を待つ秒 Then
+                HTMLフォームの結末 = "窓が開きませんでした"
+                常駐を終える CStr(鍵), ""
+            End If
+        ElseIf IsWindow(項("窓")) = 0 Then
+            ' 閉じた直後に書き込みが届くことがあるので、少し待ってから諦める
+            項("消えて") = 項("消えて") + 1
+            If 項("消えて") > 4 Then
+                HTMLフォームの結末 = "閉じました"
+                常駐を終える CStr(鍵), ""
+            End If
+        ElseIf 項("試し") Then
+            If 経過秒(項("始め")) > 試しを待つ秒 * 2 Then PostMessageW 項("窓"), WM_CLOSE, 0, 0
+        End If
+    Next 鍵
+次へ:
+    見張りを掛ける
+End Sub
+
+' 常駐の窓を全部閉じて見張りを止める（ブックを閉じる前などに）
+Public Sub HTMLフォームの常駐を止める(Optional ByVal 内向き As Boolean)
+    Dim 鍵 As Variant, 項 As Object
+
+    On Error Resume Next
+    If 見張りの時刻 <> 0 Then
+        Application.OnTime 見張りの時刻, "'" & ThisWorkbook.Name & "'!HTMLフォームの常駐を見張る", , False
+    End If
+    見張りの時刻 = 0
+    If 常駐 Is Nothing Then Exit Sub
+    For Each 鍵 In 常駐.Keys
+        Set 項 = 常駐(鍵)
+        If 項("窓") <> 0 Then PostMessageW 項("窓"), WM_CLOSE, 0, 0
+        答えの置き場 = 項("置き場")
+        答えを片付ける
+    Next 鍵
+    常駐.RemoveAll
+End Sub
+
+Private Sub 見張りを掛ける()
+    If 常駐 Is Nothing Then Exit Sub
+    If 常駐.Count = 0 Then Exit Sub
+    If 見張りの時刻 <> 0 Then Exit Sub
+    見張りの時刻 = Date + (Timer + 0.25) / 86400
+    Application.OnTime 見張りの時刻, "'" & ThisWorkbook.Name & "'!HTMLフォームの常駐を見張る"
+End Sub
+
+' 常駐の窓が終わった: 答えのファイルを消し、閉じたらのマクロを呼ぶ（決定なら結果の Dictionary、ほかは Nothing）
+Private Sub 常駐を終える(ByVal 鍵 As String, ByVal 受け取り As String)
+    Dim 項 As Object, 結果 As Object, 先 As String, 結末 As String
+
+    Set 項 = 常駐(鍵)
+    常駐.Remove 鍵
+    答えの置き場 = 項("置き場")
+    答えを片付ける
+    If Len(受け取り) > 0 Then Set 結果 = 受け取りを分ける(受け取り)
+    結末 = HTMLフォームの結末
+    先 = 項("閉じたら")
+    If Len(先) > 0 Then
+        On Error Resume Next
+        Application.Run 先, 結果
+        On Error GoTo 0
+    End If
+    HTMLフォームの結末 = 結末
+    If 項("試し") Then SaveSetting "HtmlForm", "Test", "Result", 結末
+End Sub
+
+' 題で Edge の窓だけを探す（同じ題の UserForm やほかのアプリの窓を取り違えない。12/18 実機で「Excelコンボ」がぶつかった）
+Private Function Edgeの窓(ByVal 題 As String) As LongPtr
+    Dim 類 As String
+    類 = "Chrome_WidgetWin_1"
+    Edgeの窓 = FindWindowW(StrPtr(類), StrPtr(題))
+End Function
+
+Private Function 辞書を組に(ByVal 渡すもの As Object) As Variant
+    Dim 組 As Variant, 鍵 As Variant, i As Long
+
+    辞書を組に = Array()
+    If 渡すもの Is Nothing Then Exit Function
+    If 渡すもの.Count = 0 Then Exit Function
+    ReDim 組(0 To 渡すもの.Count * 2 - 1)
+    For Each 鍵 In 渡すもの.Keys
+        組(i) = CStr(鍵)
+        If IsObject(渡すもの(鍵)) Then Set 組(i + 1) = 渡すもの(鍵) Else 組(i + 1) = 渡すもの(鍵)
+        i = i + 2
+    Next 鍵
+    辞書を組に = 組
+End Function
+
 Private Function 窓で受け取る(ByVal HTMLのパス As String, ByVal 組 As Variant, ByVal 試し As String) As Object
-    Dim 題 As String, 目印 As String, アドレス As String, edge As String, 受け取り As String
-    Dim 既に As LongPtr, i As Long, 待つ秒 As Double
-    Dim 試しの口 As String, 試しの置き場 As String, 起こし方 As String
+    Dim 題 As String, 目印 As String, 受け取り As String, 待つ秒 As Double
     Dim 誤りの番号 As Long, 誤りの源 As String, 誤りの文 As String
+
+    If Not 窓を開く(HTMLのパス, 組, 試し, 目印, 題) Then Exit Function
+    待つ秒 = 入力を待つ秒
+    If Len(試し) > 0 Then 待つ秒 = 試しを待つ秒
+    使用中 = True
+    On Error GoTo 失敗
+    受け取り = 結果を待つ("HTMLFORM:" & 目印 & ":", 題, 待つ秒)
+    使用中 = False
+    答えを片付ける
+    SetForegroundWindow Application.hWnd
+    If 受け取り <> "" Then Set 窓で受け取る = 受け取りを分ける(受け取り)
+    Exit Function
+
+失敗:
+    使用中 = False
+    誤りの番号 = Err.Number: 誤りの源 = Err.Source: 誤りの文 = Err.Description
+    答えを片付ける
+    Err.Raise 誤りの番号, 誤りの源, 誤りの文
+End Function
+
+' 窓を開く（開けなければ False で、理由は結末に）。目印と題を返し、応答マクロと答えの置き場を決める
+Private Function 窓を開く(ByVal HTMLのパス As String, ByVal 組 As Variant, ByVal 試し As String, _
+                        ByRef 目印 As String, ByRef 題 As String) As Boolean
+    Dim アドレス As String, edge As String, 既に As LongPtr, i As Long
+    Dim 試しの口 As String, 試しの置き場 As String, 起こし方 As String
 
     HTMLフォームの結末 = ""
     If (UBound(組) - LBound(組) + 1) Mod 2 <> 0 Then
@@ -156,7 +344,7 @@ Private Function 窓で受け取る(ByVal HTMLのパス As String, ByVal 組 As 
     If 題 = "" Then Err.Raise 5, "HTMLフォーム", "HTML に <title> がありません: " & HTMLのパス
 
     ' 同じフォームが開いたままなら、それを前に出して終わる
-    既に = FindWindowW(0, StrPtr(題))
+    既に = Edgeの窓(題)
     If 使用中 Or 既に <> 0 Then
         If 既に <> 0 Then SetForegroundWindow 既に
         HTMLフォームの結末 = "既に開いています"
@@ -183,11 +371,9 @@ Private Function 窓で受け取る(ByVal HTMLのパス As String, ByVal 組 As 
     With CreateObject("Scripting.FileSystemObject")
         答えの置き場 = .BuildPath(.GetParentFolderName(.GetAbsolutePathName(HTMLのパス)), "_htmlform_" & 目印 & ".js")
     End With
-    待つ秒 = 入力を待つ秒
     起こし方 = """" & edge & """"
     If Len(試し) > 0 Then
         アドレス = アドレス & "&__test=" & 符号化(試し)
-        待つ秒 = 試しを待つ秒
         ' 道具は Edge を別の置き場とこの口で開かせ、口（CDP）から Ctrl+Enter を送る（人がキーで決定するのと同じ通り道）
         試しの口 = GetSetting("HtmlForm", "Test", "Port", "")
         試しの置き場 = GetSetting("HtmlForm", "Test", "Profile", "")
@@ -197,21 +383,8 @@ Private Function 窓で受け取る(ByVal HTMLのパス As String, ByVal 組 As 
         End If
     End If
 
-    使用中 = True
-    On Error GoTo 失敗
     Shell 起こし方 & " --app=""" & アドレス & """", vbNormalFocus
-    受け取り = 結果を待つ("HTMLFORM:" & 目印 & ":", 題, 待つ秒)
-    使用中 = False
-    答えを片付ける
-    SetForegroundWindow Application.hWnd
-    If 受け取り <> "" Then Set 窓で受け取る = 受け取りを分ける(受け取り)
-    Exit Function
-
-失敗:
-    使用中 = False
-    誤りの番号 = Err.Number: 誤りの源 = Err.Source: 誤りの文 = Err.Description
-    答えを片付ける
-    Err.Raise 誤りの番号, 誤りの源, 誤りの文
+    窓を開く = True
 End Function
 
 ' 開いたままの頼み（ASK:番号 の後に「名前<TAB>値」。__ask が頼みの名）を応答のマクロに渡し、答えをファイルに書く
@@ -323,7 +496,7 @@ Private Function 結果を待つ(ByVal 頭 As String, ByVal 題 As String, ByVal
         End If
 
         If 窓 = 0 Then
-            窓 = FindWindowW(0, StrPtr(題))
+            窓 = Edgeの窓(題)
             If 窓 <> 0 Then
                 SetForegroundWindow 窓
             ElseIf 経過秒(始め) > 窓を待つ秒 Then
@@ -650,7 +823,7 @@ PART_SCRIPT = r'''<script>
    ・data-ask="頼み" のボタンは、窓を閉じずに Excel に頼む（入力を添えて送り、答えで欄が埋まる・知らせが出る）。
      data-check を付けると送る前に入力を確かめる。自分の script からは window.htmlFormAsk(頼み, {名前: 値})。
      答えを受けたときに何かしたければ window.htmlFormOnAnswer = 答え => { ... }
-   ・この script は Excel マネージャーの html-form-module --html で新しい版に入れ替えられる（版: 2026-12-18f） */
+   ・この script は Excel マネージャーの html-form-module --html で新しい版に入れ替えられる（版: 2026-12-18h） */
 (() => {
   const SEP = '\u001f';
   const params = new URLSearchParams(location.hash.slice(1));
@@ -1384,6 +1557,16 @@ def _test_clear():
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, _TEST_KEY)
     except OSError:
         pass
+
+
+def _test_value(name):
+    """試しの口の値を消さずに読む（無ければ None）"""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _TEST_KEY) as k:
+            return winreg.QueryValueEx(k, name)[0]
+    except OSError:
+        return None
 
 
 def _test_set(fill, port=None, profile=None):
@@ -2183,7 +2366,7 @@ def _commented(lines, pad, head, limit=40):
     return body
 
 
-def userform_macro(module, macro, answer, html_file, form, book, controls, asks=(), events=None):
+def userform_macro(module, macro, answer, html_file, form, book, controls, asks=(), events=None, closed=None):
     """開くマクロの VBA。初めの値は Dictionary で渡し（欄が多くても行の継続に当たらない）、押したボタンごとに
     元の _Click の中身をコメントで添える。asks のボタンは開いたまま答える関数へ"""
     q, events = _vb, events or {}
@@ -2221,8 +2404,21 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         lines.append(f'    値({q(g)}) = {q(on)}')
     if asked:
         lines.append(f'    値("__応答") = "\'" & ThisWorkbook.Name & "\'!{module}.{answer}"')
-    lines += [f'    Set 結果 = HTMLフォームを辞書で開く(ThisWorkbook.Path & "\\{html_file}", 値)',
-              "    If 結果 Is Nothing Then Exit Sub   ' キャンセル・窓を閉じた（理由は HTMLフォームの結末）", '']
+    if closed:
+        # 常駐: 開いてすぐ戻る。ボタンは応答の関数へ、窓が閉じたら closed へ
+        lines += [f'    If Not HTMLフォームを常駐で開く(ThisWorkbook.Path & "\\{html_file}", 値, "\'" & ThisWorkbook.Name & "\'!{module}.{closed}") Then',
+                  '        If HTMLフォームの結末 <> "既に開いています" Then MsgBox HTMLフォームの結末, vbExclamation',
+                  '    End If',
+                  "    ' 窓は開いたまま（Excel も使える）。ボタンは下の応答の関数に、窓が閉じたらその下の Sub に来る",
+                  'End Sub', '',
+                  "' 窓が閉じたとき（閉じる・キャンセル・窓の × は 結果 が Nothing）",
+                  f'Public Sub {closed}(ByVal 結果 As Object)']
+        lines += _commented(events.get('UserForm_QueryClose') or events.get('UserForm_Terminate'), '    ',
+                            '元の UserForm_QueryClose / Terminate')
+        submits = []
+    else:
+        lines += [f'    Set 結果 = HTMLフォームを辞書で開く(ThisWorkbook.Path & "\\{html_file}", 値)',
+                  "    If 結果 Is Nothing Then Exit Sub   ' キャンセル・窓を閉じた（理由は HTMLフォームの結末）", '']
     if submits:
         lines.append(f'    Select Case 結果("{_PRESSED}")')
         for c in submits:
@@ -2304,6 +2500,10 @@ def cmd_html_form_from_userform(args):
 
     names = {c['name'] for c in controls}
     asks = list(getattr(args, 'ask', None) or [])
+    resident = bool(getattr(args, 'resident', False))
+    if resident:   # 常駐: 閉じる・キャンセルでないボタンは全部、開いたまま Excel に頼む
+        asks = list(dict.fromkeys(asks + [c['name'] for c in controls
+                                          if uf_kind(c) == 'CommandButton' and button_role(c) != 'cancel']))
     bad = [a for a in asks if a not in names]
     if bad:
         print(f"エラー: --ask のボタンがありません: {'・'.join(bad)}（ボタンは {'・'.join(c['name'] for c in controls if uf_kind(c) == 'CommandButton')}）")
@@ -2311,6 +2511,7 @@ def cmd_html_form_from_userform(args):
     base = getattr(args, 'name', None) or comp.Name
     ident = vba_ident(base, 'フォーム')
     macro, answer, module = f'{ident}をHTMLで開く', f'{ident}の応答', f'HF_{ident}'[:31]
+    closed = f'{ident}を閉じた' if resident else None
     for n in (macro, module):
         why = check_vba_identifier(n)
         if why:
@@ -2327,7 +2528,7 @@ def cmd_html_form_from_userform(args):
 
     doc, skipped = userform_html(title, info, controls, asks)
     vba = userform_macro(module, macro, answer, html_file, comp.Name, owner.Name if owner else wb.Name,
-                         controls, asks, events)
+                         controls, asks, events, closed)
     try:
         vba.encode('cp932')
     except UnicodeEncodeError as e:
@@ -2362,6 +2563,8 @@ def cmd_html_form_from_userform(args):
     others = sorted(n for n in events if n != 'UserForm_Initialize' and not n.endswith('_Click'))
     if others:
         print(f"移していないイベント: {'・'.join(others[:12])}{' ほか' if len(others) > 12 else ''}（Change などは HTML の script か、開いたままの頼みで）")
+    if resident:
+        print("常駐: 窓を開いたまま Excel も使えます（ボタンは応答の関数へ・窓が閉じたら " + str(closed) + " へ）")
     print(f"マクロ: {module}.{macro}" + (f"・{module}.{answer}（開いたままの頼み）" if asks else '')
           + f"／部品 {MODULE_NAME}: {_MODULE_WORDS[st]}")
     print(f"次の手: html-form-shot {_quote_arg(html_path)} で見る／html-form-test {macro} で通す")
@@ -2510,6 +2713,11 @@ def _run_test(macro, pairs, cancel, keep, steps=()):
     presser.start()
     try:
         cmd_run_macro(SimpleNamespace(posargs=[macro], timeout=120))
+        # 常駐の窓はマクロがすぐ戻る。Excel が手すきの間に見張りが結末を書くまで待つ
+        if _test_value('Resident') == '1':
+            end = time.time() + 90
+            while time.time() < end and not _test_value('Result'):
+                time.sleep(0.3)
     finally:
         stop.set()
         presser.join(5)

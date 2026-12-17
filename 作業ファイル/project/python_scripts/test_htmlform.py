@@ -132,6 +132,17 @@ def test_userform_to_html_keeps_layout_names_and_roles():
     assert 'Case "btn保存"' in vba and 'Case "btn閉じる"' not in vba
     assert 'Public Function 登録の応答(' in vba and 'HTMLフォームを辞書で開く(ThisWorkbook.Path & "\\登録.html", 値)' in vba
     assert 'Public Function HTMLフォームを辞書で開く(' in hf._VBA_MODULE
+    res = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
+                            _uf_controls(), ['btn引く', 'btn保存'], events, '登録を閉じた')
+    res.encode('cp932')
+    assert 'If Not HTMLフォームを常駐で開く(ThisWorkbook.Path & "\\登録.html", 値, "\'" & ThisWorkbook.Name & "\'!HF_登録.登録を閉じた") Then' in res
+    assert 'Public Sub 登録を閉じた(ByVal 結果 As Object)' in res and 'Select Case 結果(' not in res
+    assert res.count('End Sub') == 2 and 'Case "btn保存"' in res
+    vba = hf._VBA_MODULE
+    assert 'Public Function HTMLフォームを常駐で開く(' in vba and 'Public Sub HTMLフォームの常駐を見張る(Optional' in vba
+    assert 'Application.OnTime 見張りの時刻,' in vba and 'Public Sub HTMLフォームの常駐を止める(' in vba
+    assert 'FindWindowW(0, StrPtr' not in vba and vba.count('Edgeの窓(題)') == 3
+    assert vba.count('Private Function 窓を開く(') == 1 and '待つ秒 = 入力を待つ秒' in vba
 
 
 def test_table_macro_plain_range():

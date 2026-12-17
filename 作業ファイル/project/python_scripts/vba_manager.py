@@ -1070,6 +1070,7 @@ def build_parser():
     p.add_argument("posargs", nargs="*", help="<フォーム名>")
     p.add_argument("--name", default=None, help="名前（既定はフォーム名）")
     p.add_argument("--ask", action="append", default=[], help="開いたまま Excel に頼むボタンの名前（何度でも）")
+    p.add_argument("--resident", action="store_true", help="常駐（モードレス）: 窓を開いたまま Excel も使える。閉じる以外のボタンは全部開いたまま頼む")
     p.add_argument("--overwrite", action="store_true", help="同じ名前の HTML を作り直す（控えを取る）")
     p.add_argument("--png", action="store_true", help="作った画面を写真に")
     p.add_argument("--test", dest="test_flag", action="store_true", help="続けて html-form-test で決定まで通す")

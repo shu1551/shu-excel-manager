@@ -80,6 +80,11 @@ py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...
   Cancel か「閉じる・キャンセル」の字のボタンはキャンセル、`--ask` のボタンは開いたまま頼む、ほかは決定。初めの値は
   `HTMLフォームを辞書で開く(パス, 辞書)` に元の値で並べ、元の UserForm_Initialize と各 _Click の中身をコメントで移す場所に添える。
   TabStrip・Image・スピン等と Change などのイベントは写さず、返事に並べる（手で足す）。
+- 常駐（モードレス）: `--resident` を付けると、閉じる以外のボタンは全部「開いたまま頼む」になり、マクロは
+  `HTMLフォームを常駐で開く(パス, 辞書, "'ブック'!モジュール.名前を閉じた")` で窓を開いてすぐ戻る（窓を開いたまま Excel も使える）。
+  見張りは Excel が手すきのとき 0.25 秒ごとにクリップボードの番号だけを見る（Application.OnTime・外と通信しない・窓が無くなれば止まる）。
+  閉じたら `名前を閉じた(結果)`（閉じる・× は Nothing）。全部閉じて止めるのは `HTMLフォームの常駐を止める`。窓は題と Edge の窓の種類
+  （Chrome_WidgetWin_1）で探す（同じ題の UserForm を取り違えない）。
 - 開いたまま Excel に頼む（引く・登録して続ける）: HTML に `<button type="button" data-ask="頼み">`（`data-check` で送る前に入力を確かめる）、
   VBA は `HTMLフォームを開く` に `"__応答", "'ブック'!モジュール.関数"` を足し、`Public Function 名前(ByVal 頼み As String, ByVal 値 As Object) As Object`
   で答えの Dictionary を返す（名前→値で欄に入る・`名前_list` で選択肢・`__message` 知らせ・`__error` 困ったこと・`__clear="1"` 空に・`__focus`）。
