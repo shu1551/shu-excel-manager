@@ -683,7 +683,8 @@ def analyze_table_columns(ws, table_range, is_list_object=False):
         # 2. 入力規則のチェック（リスト）
         v_items = None
         try:
-            val_obj = ws.Cells(2, col_cell.Column).Validation if data_rows_count > 0 else col_cell.Validation
+            # 表の 1 行目のデータ（シートの 2 行目ではない。見出しが 3 行目の台帳で注の行を読んでいた・2026-12-18）
+            val_obj = table_range.Cells(2, c_idx + 1).Validation if data_rows_count > 0 else col_cell.Validation
             if val_obj.Type == 3: # xlValidateList
                 f1 = str(val_obj.Formula1 or "")
                 if f1.startswith("="):
@@ -718,7 +719,7 @@ def analyze_table_columns(ws, table_range, is_list_object=False):
         # 4. 書式のチェック
         num_fmt = ""
         try:
-            sample_cell = ws.Cells(2, col_cell.Column) if data_rows_count > 0 else col_cell
+            sample_cell = table_range.Cells(2, c_idx + 1) if data_rows_count > 0 else col_cell
             num_fmt = str(sample_cell.NumberFormatLocal or "")
         except Exception:
             pass

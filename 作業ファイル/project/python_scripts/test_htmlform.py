@@ -104,11 +104,12 @@ def test_table_macro_plain_range():
     vba.encode('cp932')
     assert 'Public Sub 日報をHTMLで入力()' in vba
     assert '"日付", Date, _' in vba
-    assert '"担当<者>_list", 入力規則の選択肢(sh.Cells(2, 2)))' in vba
+    assert '"担当<者>_list", 入力規則の選択肢(表のシート.Cells(2, 2)))' in vba
     assert 'HTMLフォームの値を書く 行.Cells(1, 4), 結果("件数"), "数"' in vba
     assert 'IIf(結果("済") = "1", "○", "")' in vba
-    assert '.Copy sh.Range(' in vba and 'ListRows' not in vba
-    assert 'Const 見出しの行 As Long = 1, 左の列 As Long = 1, 右の列 As Long = 6' in vba
+    assert '.Copy 行の範囲(' in vba and 'ListRows' not in vba
+    assert 'Private Const 見出しの行 As Long = 1, 左の列 As Long = 1, 右の列 As Long = 6' in vba
+    assert 'Private Const 入力の列 As String = "1,2,3,4,5,6"' in vba and '次の番号' not in vba
 
 
 def test_table_macro_list_object_and_boolean():
@@ -117,9 +118,60 @@ def test_table_macro_list_object_and_boolean():
     fields = hf.build_fields(cols, {})
     vba = hf.table_macro('HF_T', 'TをHTMLで入力', 'Tの入力', 'T_入力.html', 'S', 'B2:G9', fields,
                          list_object='テーブル1')
-    assert 'sh.ListObjects("テーブル1")' in vba and 'ListRows.Add.Range' in vba
+    assert '表のシート.ListObjects("テーブル1")' in vba and 'ListRows.Add.Range' in vba
     assert '行.Cells(1, 5).Value = (結果("済") = "1")' in vba
     assert '_list' not in vba
+
+
+def _col(header, i, control='txt', type_meta='text'):
+    return {'header': header, 'col_index': i, 'control': control, 'type_meta': type_meta, 'items': None,
+            'required': False, 'multiline': False, 'is_date': False}
+
+
+def test_fmt_kind_reads_number_formats():
+    got = [hf.fmt_kind(f) for f in ('General', '@', 'm/d', 'yyyy/m/d h:mm', 'h:mm', '[h]:mm', '0%', '#,##0',
+                                    '[$-ja-JP]ggge"年"m"月"d"日"', '0.00E+00', '"第"0"回"', '¥#,##0;[Red]-¥#,##0', 'G/標準')]
+    assert got[-1] is None and got[:-1] == [None, 'text', 'date', 'datetime', 'time', 'time', 'percent', 'number', 'date', 'number', 'number', 'number']
+
+
+def test_header_and_body_skip_title_rows_and_stop_at_total():
+    assert hf.header_offset([['会員名簿', None, None], ['※ 注', None, None], ['No', '氏名', '区分'], [None] * 3]) == 2
+    assert hf.header_offset([['日付', '担当', '件数'], ['x', 'y', 1]]) == 0
+    # 式だけの用意した行は表の中、合計の字か縦に足す式で止まる
+    vals = [[None, '', ''], [None, '', ''], ['合計', None, 0]]
+    fs = [[None, '', '=IF(RC[-1]="","",RC[-1])'], [None, '', '=IF(RC[-1]="","",RC[-1])'], ['合計', None, '=SUM(R[-2]C:R[-1]C)']]
+    assert hf.scan_body(vals, fs) == (2, 2, (1, '合計'))
+    assert hf.scan_body([['a', 1], [None, 1]], [['a', '1'], [None, '=SUM(R[-1]C:R[-1]C)']]) == (1, 1, None)
+    # 行ごとの横の合計（年計）は合計の行ではない。何も無い行で止まる
+    assert hf.scan_body([['x', 3], [None, None]], [['x', '=SUM(RC[-12]:RC[-1])'], [None, None]]) == (1, None, None)
+
+
+def test_build_fields_uses_formats_values_and_numbers():
+    cols = [_col('No', 1, type_meta='number'), _col('日付', 2, type_meta='number'), _col('時刻', 3, type_meta='number'),
+            _col('税率', 4, type_meta='number'), _col('品名', 5), _col('メモ', 6, 'combo', {'type': 'combo'}),
+            _col('入会日', 7), _col('数量', 8)]
+    vals = {1: [1.0, 2.0], 5: ['りんご', 'みかん', 'りんご'], 6: ['a', 'b']}
+    fields = hf.build_fields(cols, {}, {2: 'date', 3: 'time', 4: 'percent'}, vals)
+    assert [f['control'] for f in fields] == ['auto', 'date', 'time', 'percent', 'datalist', 'text', 'date', 'number']
+    assert fields[4]['items'] == ['みかん', 'りんご'] and fields[5]['items'] == []
+    assert [k for k, _v in hf.sample_pairs(fields)][:2] == ['日付', '時刻']          # 番号の列は試しの値にも出ない
+    page = hf.form_html('売上の入力', fields)
+    assert 'name="No"' not in page and 'type="time"' in page and '税率（%）' in page
+    vba = hf.table_macro('HF_S', 'SをHTMLで入力', 'Sの入力', 'S_入力.html', 'S', 'A3:H24', fields,
+                         header_row=3, first_col=1, last_col=8, total=(1, '合計'))
+    vba.encode('cp932')
+    assert 'If IsEmpty(行.Cells(1, 1).Value) Then 行.Cells(1, 1).Value = 次の番号(行.Cells(1, 1), 見出しの行)' in vba
+    assert 'HTMLフォームの値を書く 行.Cells(1, 4), 結果("税率"), "割合"' in vba
+    assert 'Private Const 合計の見出し As String = "合計", 合計の見出しの列 As Long = 1' in vba
+    assert 'Private Const 入力の列 As String = "2,3,4,5,6,7,8"' in vba
+
+
+def test_many_fields_go_two_columns():
+    fields = hf.build_fields([_col(f'項目{i}', i) for i in range(1, 10)] + [_col('備考', 10)], {})
+    fields[-1]['control'] = 'textarea'
+    page = hf.form_html('多い', fields)
+    assert '<div class="cols">' in page and 'data-width="760"' in page and '<div class="wide">' in page
+    assert 'data-width="460"' in hf.form_html('少ない', fields[:8])
 
 
 def test_vba_ident_makes_valid_names():

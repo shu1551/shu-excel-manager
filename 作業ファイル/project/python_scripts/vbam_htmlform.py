@@ -30,7 +30,7 @@ from urllib.parse import quote, urlencode
 from vbam_core import BACKUP_DIR, SCRIPT_DIR, call_log_write, check_vba_identifier, get_workbook
 
 MODULE_NAME = 'HtmlForm'
-MODULE_VERSION = '2026-12-18c'
+MODULE_VERSION = '2026-12-18d'
 TEMPLATE_FILE = 'htmlform_template.html'
 SHOT_FILE = os.path.join(SCRIPT_DIR, '_last_html_form.png')
 # --app の窓の枠（窓の大きさから中の大きさを出す。Windows 11 で resizeTo(460, 480) の中が 452×449・12/18 実測）
@@ -49,7 +49,7 @@ _VBA_MODULE = r'''Attribute VB_Name = "HtmlForm"
 Option Explicit
 
 ' ============================================================
-'  HTMLフォーム（部品）  版: 2026-12-18c
+'  HTMLフォーム（部品）  版: 2026-12-18d
 '  HTML 1 ファイルを Edge の小さな窓で開き、入力された値を受け取る。
 '  Excel マネージャーの html-form-module が入れ、新しくする部品（ここは書き換えない）。
 '
@@ -67,7 +67,7 @@ Option Explicit
 '  ・日付は yyyy-mm-dd、True/False は 1/0 にして渡す。
 '  ・返るのは name → 文字列 の Dictionary（チェックは "1" / "0"、改行は vbLf）。
 '    キャンセル・窓を閉じたときは Nothing。
-'  ・セルに書くのは HTMLフォームの値を書く（"日付"・"数"・"文字"）。
+'  ・セルに書くのは HTMLフォームの値を書く（"日付"・"日時"・"時刻"・"数"・"割合"・"文字"）。
 '  ・HTML の側は htmlform_template.html の「部品」の script を使う。
 '  ・受け渡しにクリップボードを使う（受け取った後は空にする）。
 ' ============================================================
@@ -255,18 +255,25 @@ Private Function 受け取りを分ける(ByVal 受け取り As String) As Objec
     Set 受け取りを分ける = 対
 End Function
 
-' 受け取った文字をセルに書く。種類は "日付"・"数"・"文字"（"" は Excel に任せる）。空なら中身を消す
+' 受け取った文字をセルに書く。種類は "日付"・"日時"・"時刻"・"数"・"割合"・"文字"（"" は Excel に任せる）。空なら中身を消す
 Public Sub HTMLフォームの値を書く(ByVal セル As Range, ByVal 値 As String, Optional ByVal 種類 As String = "文字")
     If Len(値) = 0 Then
         セル.ClearContents
         Exit Sub
     End If
     Select Case 種類
-        Case "日付"
-            If セル.NumberFormat = "General" Then セル.NumberFormat = "yyyy/m/d"
+        Case "日付", "日時"
+            If セル.NumberFormat = "General" Then セル.NumberFormat = IIf(種類 = "日付", "yyyy/m/d", "yyyy/m/d h:mm")
             セル.Value = CDate(Replace(値, "T", " "))
+        Case "時刻"
+            If セル.NumberFormat = "General" Then セル.NumberFormat = "h:mm"
+            セル.Value = TimeValue(値)
         Case "数"
             セル.Value = CDbl(値)
+        Case "割合"
+            ' 画面では 8（%）と入れ、セルには 0.08 を書く
+            If セル.NumberFormat = "General" Then セル.NumberFormat = "0%"
+            セル.Value = CDbl(値) / 100
         Case "文字"
             ' 「=」で始まる入力や 001 が式・数にならないように、文字列の書式にしてから書く
             セル.NumberFormat = "@"
@@ -490,6 +497,8 @@ _STYLE = '''<style>
   button[type="submit"] { background: #2563eb; border-color: #2563eb; color: #fff; }
   .hint { font-size: 12px; color: #64748b; text-align: right; margin-top: 6px; }
   [data-message] { color: #b91c1c; font-size: 13px; min-height: 20px; margin-top: 2px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; column-gap: 18px; }
+  .cols .wide { grid-column: 1 / -1; }
 </style>'''
 
 _BUTTONS = '''  <div data-message></div>
@@ -509,7 +518,7 @@ PART_SCRIPT = r'''<script>
    ・Excel から開かずに HTML を直接開くと見本の表示になり、決定しても何も送らない
    ・Excel マネージャーの html-form-test は __test で値を渡し、試しの Edge の口から Ctrl+Enter を送る。
      そのときは決定の前に入力を確かめ、だめなら理由を Excel に返す（人のキーと同じ通り道で試す）
-   ・この script は Excel マネージャーの html-form-module --html で新しい版に入れ替えられる（版: 2026-12-18c） */
+   ・この script は Excel マネージャーの html-form-module --html で新しい版に入れ替えられる（版: 2026-12-18d） */
 (() => {
   const SEP = '\u001f';
   const params = new URLSearchParams(location.hash.slice(1));
@@ -638,7 +647,7 @@ PART_SCRIPT = r'''<script>
   function fit() {
     document.body.style.zoom = 1;
     const need = document.documentElement.scrollHeight;
-    if (need > innerHeight) document.body.style.zoom = innerHeight / need;
+    if (need > innerHeight) document.body.style.zoom = Math.max(0.8, innerHeight / need);   // 読めないほどは縮めない（残りは送りで見る）
   }
   addEventListener('resize', fit);
   if (nonce) {
@@ -738,21 +747,115 @@ def unique_names(headers):
     return out
 
 
-def build_fields(cols_spec, list_cells):
+_SEQ_HEADERS = {'no', '番号', '連番', '通し番号', '#'}
+_FMT_CONTROLS = {'date': ('date', '日付'), 'datetime': ('datetime', '日時'), 'time': ('time', '時刻'),
+                 'percent': ('percent', '割合'), 'number': ('number', '数')}
+_R1C1_TOTAL = re.compile(r':R\[-1\]C[),]')     # 真上の行までを縦に足す式（=SUM(R[-20]C:R[-1]C) など）
+
+
+def fmt_kind(fmt):
+    """表示形式（英語の NumberFormat）→ 'date' 'datetime' 'time' 'percent' 'number' 'text'、標準なら None"""
+    f = str(fmt or '')
+    if f in ('', 'General') or f.startswith('G/'):                 # G/標準（日本語の Excel が返すことがある）
+        return None
+    if f == '@':
+        return 'text'
+    s = re.sub(r'"[^"]*"|\\.|[_*].', '', f)                       # 字の飾り（"円"・\-・_)）を除く
+    s = re.sub(r'\[(?![hms]+\])[^\]]*\]', '', s).lower().split(';')[0]   # [$-ja-JP]・[Red] を除く（[h] は残す）
+    if '%' in s:
+        return 'percent'
+    if re.search(r'e[+-]', s):
+        return 'number'
+    has_date = bool(re.search(r'[ydge]|aaa', s))
+    has_time = bool(re.search(r'h|s|am/pm', s))
+    if has_date and has_time:
+        return 'datetime'
+    if has_time:
+        return 'time'
+    if has_date or 'm' in s:
+        return 'date'
+    return 'number' if re.search(r'[0#?]', s) else None
+
+
+def _is_sequence(header, vals):
+    import unicodedata
+    h = unicodedata.normalize('NFKC', str(header or '')).strip().lower().rstrip('.')
+    return h in _SEQ_HEADERS and all(isinstance(v, (int, float)) and not isinstance(v, bool) and float(v).is_integer()
+                                     for v in vals)
+
+
+def _refine_field(f, kind, vals):
+    """表示形式・今の値・見出しの字で欄を決め直す（HTML だけ。UserForm の見立ては変えない）"""
+    if _is_sequence(f['header'], vals or []):
+        f.update(control='auto', kind='番号', required=False, default_today=False)
+        return
+    if kind is None and not vals and f['control'] == 'text':        # 空の台帳で書式も無い列は見出しの字から
+        h = f['header']
+        if '日付' in h or (h.endswith('日') and h not in ('曜日', '休日', '祝日')):
+            kind = 'date'
+        elif h.endswith(('数', '数量', '額', '単価', '価格', '円')):
+            kind = 'number'
+    if kind in _FMT_CONTROLS and f['control'] != 'textarea':
+        control, word = _FMT_CONTROLS[kind]
+        f.update(control=control, kind=word, default_today=(control == 'date'))
+    if vals is not None and f['control'] in ('text', 'datalist'):
+        texts = [str(v) for v in vals]
+        uniq = sorted(set(texts))
+        if len(texts) > len(uniq) and len(uniq) <= 50:              # 同じ値が繰り返し出る列だけ候補を付ける
+            f.update(control='datalist', items=uniq)
+        else:
+            f.update(control='text', items=[])
+
+
+def header_offset(grid):
+    """表の値の格子 → 見出しの行の位置（0 始まり）。上の表題・注の行（字の入ったセルが少ない行）を飛ばす"""
+    counts = [sum(1 for v in row if v is not None and str(v).strip()) for row in grid[:15]]
+    if not counts:
+        return 0
+    need = max(2, -(-max(counts) * 6 // 10))
+    return next((i for i, n in enumerate(counts) if n >= need), 0)
+
+
+def scan_body(values, formulas):
+    """見出しの下の行（値と R1C1 の式）を上から見る → (データの行数, 合計の行の位置 or None, 合計の見出し or None)。
+    合計の行（合計・小計などの字か、真上までを縦に足す式）か、何も無い行で止まる。
+    式だけの用意した行は表の中に数える。合計の見出しは (表の中の列の位置 1 始まり, 字)"""
+    from vbam_audit import _is_total_label
+    for i, (vals, fs) in enumerate(zip(values, formulas)):
+        label = next(((j, str(v).strip()) for j, v in enumerate(vals, 1) if isinstance(v, str) and _is_total_label(v)), None)
+        if label or any(_R1C1_TOTAL.search(str(f or '')) for f in fs):
+            return i, i, label
+        if all((v is None or v == '') and not str(f or '').startswith('=') for v, f in zip(vals, fs)):
+            return i, None, None
+    return len(values), None, None
+
+
+def _rows2d(v):
+    """COM の Value2 / Formula を行のリストに（1 セルは素の値で来る）"""
+    if not isinstance(v, (tuple, list)):
+        return [[v]]
+    return [list(r) if isinstance(r, (tuple, list)) else [r] for r in v]
+
+
+def build_fields(cols_spec, list_cells, fmt_kinds=None, values=None):
     """analyze_table_columns の列の見立てを、HTML の欄と書き方の種類にする。
-    list_cells: {表の中の列番号: (行, 列)} 入力規則（リスト）が付いたセル（select にして選択肢を Excel から渡す）"""
+    list_cells: {表の中の列番号: (行, 列)} 入力規則（リスト）が付いたセル（select にして選択肢を Excel から渡す）
+    fmt_kinds: {列番号: fmt_kind の答え} 1 行目のデータの表示形式（m/d の日付・h:mm の時刻・0% を数にしない）
+    values: {列番号: [空でない値]} 今のデータ。重なる値がある文字の列だけ候補（datalist）を付ける。
+            No・番号・連番の列（整数か空）は画面に出さず、マクロが上の最大＋1 を書く"""
     names = unique_names([c.get('header') for c in cols_spec])
     fields = []
     for c, name in zip(cols_spec, names):
         tm = c.get('type_meta')
-        f = {'header': str(c.get('header') or name), 'name': name, 'offset': int(c['col_index']),
+        col = int(c['col_index'])
+        f = {'header': str(c.get('header') or name), 'name': name, 'offset': col,
              'required': bool(c.get('required')), 'items': [str(v) for v in (c.get('items') or [])],
              'list_cell': None, 'default_today': False, 'true': '', 'false': ''}
         if c.get('control') == 'chk' and isinstance(tm, dict):
             f.update(control='checkbox', kind='真偽', required=False,
                      true=str(tm.get('true_val', 'True')), false=str(tm.get('false_val', 'False')))
-        elif c.get('control') == 'combo' and c['col_index'] in list_cells:
-            f.update(control='select', kind='文字', list_cell=tuple(list_cells[c['col_index']]))
+        elif c.get('control') == 'combo' and col in list_cells:
+            f.update(control='select', kind='文字', list_cell=tuple(list_cells[col]))
         elif c.get('control') == 'combo':
             f.update(control='datalist', kind='文字')
         elif c.get('is_date'):
@@ -763,46 +866,158 @@ def build_fields(cols_spec, list_cells):
             f.update(control='textarea', kind='文字')
         else:
             f.update(control='text', kind='文字')
+        if f['control'] not in ('checkbox', 'select'):
+            _refine_field(f, (fmt_kinds or {}).get(col), None if values is None else values.get(col, []))
         fields.append(f)
     return fields
 
 
+_CONTROL_TYPES = {'date': 'date', 'number': 'number', 'percent': 'number', 'time': 'time', 'datetime': 'datetime-local'}
+
+
 def form_html(title, fields):
+    """欄の並び → HTML 1 枚。番号の列（auto）は出さない。欄が 9 つ以上なら 2 列に並べる（長い文字は横いっぱい）"""
+    shown = [(i, f) for i, f in enumerate(fields, 1) if f['control'] != 'auto']
+    two = len(shown) > 8
     rows = [f'  <h1>{_esc(title, False)}</h1>', '']
-    height = 40 + 24 + 34 + 92
-    for i, f in enumerate(fields, 1):
+    if two:
+        rows.append('  <div class="cols">')
+    cells = []
+    for i, f in shown:
         fid, name, label = f'f{i}', _esc(f['name']), _esc(f['header'], False)
         req = ' required' if f['required'] else ''
         if f['control'] == 'checkbox':
             rows.append(f'  <label class="check"><input type="checkbox" id="{fid}" name="{name}"> {label}</label>')
-            height += 32
+            cells.append((32, False))
             continue
         star = ' <span class="req">*</span>' if f['required'] else ''
-        rows.append(f'  <label for="{fid}">{label}{star}</label>')
+        unit = '（%）' if f['control'] == 'percent' else ''
         if f['control'] == 'select':
             opts = ''.join(f'<option>{_esc(v, False)}</option>' for v in f['items'])
-            rows.append(f'  <select id="{fid}" name="{name}"{req}>{opts}</select>')
+            ctl = f'<select id="{fid}" name="{name}"{req}>{opts}</select>'
         elif f['control'] == 'datalist':
             opts = ''.join(f'<option value="{_esc(v)}">' for v in f['items'])
-            rows.append(f'  <input id="{fid}" name="{name}" list="{fid}_list"{req}><datalist id="{fid}_list">{opts}</datalist>')
+            ctl = f'<input id="{fid}" name="{name}" list="{fid}_list"{req}><datalist id="{fid}_list">{opts}</datalist>'
         elif f['control'] == 'textarea':
-            rows.append(f'  <textarea id="{fid}" name="{name}"{req}></textarea>')
-            height += 36
+            ctl = f'<textarea id="{fid}" name="{name}"{req}></textarea>'
         else:
-            typ = {'date': 'date', 'number': 'number'}.get(f['control'], 'text')
+            typ = _CONTROL_TYPES.get(f['control'], 'text')
             extra = ' step="any"' if typ == 'number' else ''
-            rows.append(f'  <input type="{typ}" id="{fid}" name="{name}"{extra}{req}>')
-        height += 58
-    return page(title, '\n'.join(rows) + '\n', 460, max(320, min(900, height)))
+            ctl = f'<input type="{typ}" id="{fid}" name="{name}"{extra}{req}>'
+        wide = f['control'] == 'textarea'
+        cls = ' class="wide"' if wide and two else ''
+        rows.append(f'  <div{cls}><label for="{fid}">{label}{unit}{star}</label>')
+        rows.append(f'    {ctl}</div>')
+        cells.append((94 if wide else 58, wide))
+    if two:
+        rows.append('  </div>')
+        narrow = [h for h, w in cells if not w]
+        body_h = sum(max(narrow[k:k + 2]) for k in range(0, len(narrow), 2)) + sum(h for h, w in cells if w)
+    else:
+        body_h = sum(h for h, _w in cells)
+    return page(title, '\n'.join(rows) + '\n', 760 if two else 460, max(320, min(900, 190 + body_h)))
 
 
 def _vb(text):
     return '"' + str(text).replace('"', '""') + '"'
 
 
+_ROW_HELPERS = [
+    "' 空いた行か（フォームの欄の列が全部空。式だけの用意した行も空いた行）",
+    'Private Function 入力が空か(ByVal 行 As Range) As Boolean',
+    '    Dim 列 As Variant',
+    '    入力が空か = True',
+    '    For Each 列 In Split(入力の列, ",")',
+    '        If Not IsEmpty(行.Cells(1, CLng(列)).Value) Then',
+    '            入力が空か = False', '            Exit Function', '        End If',
+    '    Next 列',
+    'End Function', '',
+    "' 写した行の、フォームで書く列を空にする（上の行の値が残らないように。式の列はそのまま）",
+    'Private Sub 入力を消す(ByVal 行 As Range)',
+    '    Dim 列 As Variant',
+    '    For Each 列 In Split(書く列, ",")',
+    '        行.Cells(1, CLng(列)).ClearContents',
+    '    Next 列',
+    'End Sub', '',
+]
+
+_NEXT_NUMBER = [
+    "' 番号の列: 見出しの下から上の行までの一番大きい番号 + 1",
+    'Private Function 次の番号(ByVal セル As Range, ByVal 見出し As Long) As Double',
+    '    If セル.Row - 1 <= 見出し Then',
+    '        次の番号 = 1',
+    '    Else',
+    '        次の番号 = Application.WorksheetFunction.Max(セル.Worksheet.Range(セル.Worksheet.Cells(見出し + 1, セル.Column), セル.Offset(-1, 0))) + 1',
+    '    End If',
+    'End Function', '',
+]
+
+_PLAIN_NEXT = [
+    "' 表の空いた行: 見出しの下を見ていき、合計の行か、何も無い行で止まる。最後に値のある行の次に書く。",
+    "' 用意した行が尽きて合計の行に当たったら、最後の行の所に差し込み（合計の式の範囲が広がる）、上の行を写してその下に書く",
+    'Private Function 表の次の行(ByVal 表のシート As Worksheet) As Range',
+    '    Dim 行番号 As Long, 最後 As Long, 合計 As Long',
+    '',
+    '    最後 = 見出しの行',
+    '    For 行番号 = 見出しの行 + 1 To 表のシート.Rows.Count - 1',
+    '        If 合計の行か(行の範囲(表のシート, 行番号)) Then',
+    '            合計 = 行番号', '            Exit For', '        End If',
+    '        If Not 入力が空か(行の範囲(表のシート, 行番号)) Then',
+    '            最後 = 行番号',
+    '        ElseIf Application.WorksheetFunction.CountA(行の範囲(表のシート, 行番号)) = 0 Then',
+    '            Exit For',
+    '        End If',
+    '    Next 行番号',
+    '',
+    '    行番号 = 最後 + 1',
+    '    If 行番号 = 合計 Then',
+    '        If 最後 > 見出しの行 Then',
+    '            行を差し込む 表のシート, 最後',
+    '            行の範囲(表のシート, 最後 + 1).Copy 行の範囲(表のシート, 最後)',
+    '        Else',
+    '            行を差し込む 表のシート, 行番号',
+    '        End If',
+    '        入力を消す 行の範囲(表のシート, 行番号)',
+    '    ElseIf 最後 > 見出しの行 And Application.WorksheetFunction.CountA(行の範囲(表のシート, 行番号)) = 0 Then',
+    "        ' 表の下に足す: 上の行の書式・式・入力規則を写してから、書く列を空にする",
+    '        行の範囲(表のシート, 最後).Copy 行の範囲(表のシート, 行番号)',
+    '        入力を消す 行の範囲(表のシート, 行番号)',
+    '    End If',
+    '    Set 表の次の行 = 行の範囲(表のシート, 行番号)',
+    'End Function', '',
+    'Private Function 行の範囲(ByVal 表のシート As Worksheet, ByVal 行番号 As Long) As Range',
+    '    Set 行の範囲 = 表のシート.Range(表のシート.Cells(行番号, 左の列), 表のシート.Cells(行番号, 右の列))',
+    'End Function', '',
+    "' 合計の行か: 真上までを縦に足す式（SUM(E4:E23) など）があるか、表を作ったときの合計の見出しの字か",
+    'Private Function 合計の行か(ByVal 行 As Range) As Boolean',
+    '    Dim セル As Range, 値 As Variant',
+    '    For Each セル In 行.Cells',
+    '        If セル.HasFormula Then',
+    '            If セル.FormulaR1C1 Like "*:R[[]-1]C[),]*" Then',
+    '                合計の行か = True', '                Exit Function', '            End If',
+    '        End If',
+    '    Next セル',
+    '    If 合計の見出しの列 > 0 Then',
+    '        値 = 行.Cells(1, 合計の見出しの列).Value',
+    '        If Not IsError(値) Then 合計の行か = (Trim$(CStr(値)) = 合計の見出し)',
+    '    End If',
+    'End Function', '',
+    "' 表の列だけ 1 行差し込む（右や左の別の表を崩さない）。結合などで差し込めなければ行ごと",
+    'Private Sub 行を差し込む(ByVal 表のシート As Worksheet, ByVal 行番号 As Long)',
+    '    On Error Resume Next',
+    '    行の範囲(表のシート, 行番号).Insert Shift:=xlDown, CopyOrigin:=xlFormatFromLeftOrAbove',
+    '    If Err.Number = 0 Then Exit Sub',
+    '    On Error GoTo 0',
+    '    表のシート.Rows(行番号).Insert Shift:=xlDown, CopyOrigin:=xlFormatFromLeftOrAbove',
+    'End Sub',
+]
+
+
 def table_macro(module, macro, title, html_file, sheet, addr, fields, *, list_object=None,
-                header_row=1, first_col=1, last_col=1):
-    """HTML フォームを開いて、表に 1 行足す標準モジュール（.bas の中身・CRLF）"""
+                header_row=1, first_col=1, last_col=1, total=None):
+    """HTML フォームを開いて、表の空いた行に 1 行書く標準モジュール（.bas の中身・CRLF）。
+    空いた行＝フォームの欄の列が全部空の行（式だけの用意した行も使う）。合計の行は total（表の中の列の位置, 字）か
+    真上までを縦に足す式で見分け、用意した行が尽きたら合計の上に差し込む（合計の式の範囲が広がる）"""
     q = _vb
     passes = []
     for f in fields:
@@ -810,13 +1025,31 @@ def table_macro(module, macro, title, html_file, sheet, addr, fields, *, list_ob
             passes.append(f'{q(f["name"])}, Date')
         if f['list_cell']:
             r, c = f['list_cell']
-            passes.append(f'{q(f["name"] + "_list")}, 入力規則の選択肢(sh.Cells({r}, {c}))')
+            passes.append(f'{q(f["name"] + "_list")}, 入力規則の選択肢(表のシート.Cells({r}, {c}))')
+    inputs = ','.join(str(f['offset']) for f in fields if f['control'] != 'auto')
+    written = ','.join(str(f['offset']) for f in fields)
+    where = f'テーブル {list_object}' if list_object else f'表 {sheet}!{addr}'
     lines = [
         f'Attribute VB_Name = {q(module)}', 'Option Explicit', '',
         f"' html-form-from-table が作った入力マクロ（{date.today():%Y-%m-%d}）。画面は同じフォルダの {html_file}",
-        f"' 表 {sheet}!{addr} の下に 1 行足す。欄の並びと見た目は HTML を、セルへの書き方はこのマクロを直す",
-        '', f'Public Sub {macro}()', '    Dim sh As Worksheet, 結果 As Object, 行 As Range', '',
-        f'    Set sh = ThisWorkbook.Worksheets({q(sheet)})',
+        f"' {where} の空いた行に 1 行書く。欄の並びと見た目は HTML を、セルへの書き方はこのマクロを直す",
+        '',
+        f"Private Const 入力の列 As String = {q(inputs)}   ' 空いた行かを見る列（表の左から何列目か）",
+        f"Private Const 書く列 As String = {q(written)}",
+    ]
+    if not list_object:
+        lab_col, lab = (int(total[0]), str(total[1])) if total else (0, '')
+        lines += [
+            f'Private Const 見出しの行 As Long = {int(header_row)}, 左の列 As Long = {int(first_col)}, 右の列 As Long = {int(last_col)}',
+            f'Private Const 合計の見出し As String = {q(lab)}, 合計の見出しの列 As Long = {lab_col}',
+        ]
+    head_expr = f'表のシート.ListObjects({q(list_object)}).HeaderRowRange.Row' if list_object else '見出しの行'
+    lines += [
+        '', f'Public Sub {macro}()', '    Dim 表のシート As Worksheet, 結果 As Object, 行 As Range', '',
+        f'    Set 表のシート = ThisWorkbook.Worksheets({q(sheet)})',
+        '    If 表のシート.ProtectContents Then',
+        f'        MsgBox "シート「" & 表のシート.Name & "」が保護されているので書けません。保護を外してから開いてください。", vbExclamation, {q(title)}',
+        '        Exit Sub', '    End If',
     ]
     head = f'    Set 結果 = HTMLフォームを開く(ThisWorkbook.Path & {q(chr(92) + html_file)}'
     if passes:
@@ -828,63 +1061,50 @@ def table_macro(module, macro, title, html_file, sheet, addr, fields, *, list_ob
         '    If 結果 Is Nothing Then',
         '        If HTMLフォームの結末 <> "キャンセル" And HTMLフォームの結末 <> "閉じました" Then',
         f'            MsgBox "書いていません（" & HTMLフォームの結末 & "）。", vbExclamation, {q(title)}',
-        '        End If', '        Exit Sub', '    End If', '', '    Set 行 = 表の次の行(sh)',
+        '        End If', '        Exit Sub', '    End If', '', '    Set 行 = 表の次の行(表のシート)',
     ]
     for f in fields:
         cell, key = f'行.Cells(1, {f["offset"]})', f'結果({q(f["name"])})'
-        if f['kind'] == '真偽' and f['true'] == 'True':
+        if f['control'] == 'auto':
+            lines.append(f'    If IsEmpty({cell}.Value) Then {cell}.Value = 次の番号({cell}, {head_expr})')
+        elif f['kind'] == '真偽' and f['true'] == 'True':
             lines.append(f'    {cell}.Value = ({key} = "1")')
         elif f['kind'] == '真偽':
             lines.append(f'    HTMLフォームの値を書く {cell}, IIf({key} = "1", {q(f["true"])}, {q(f["false"])}), "文字"')
         else:
             lines.append(f'    HTMLフォームの値を書く {cell}, {key}, {q(f["kind"])}')
-    lines += ['End Sub', '']
+    lines += ['End Sub', ''] + _ROW_HELPERS
+    if any(f['control'] == 'auto' for f in fields):
+        lines += _NEXT_NUMBER
     if list_object:
         lines += [
-            "' テーブルの最後に 1 行足す（式の列と書式はテーブルが引き継ぐ）",
-            'Private Function 表の次の行(ByVal sh As Worksheet) As Range',
-            '    Dim lo As ListObject',
-            f'    Set lo = sh.ListObjects({q(list_object)})',
-            '    If lo.ListRows.Count = 1 Then',
-            '        If Application.WorksheetFunction.CountA(lo.ListRows(1).Range) = 0 Then',
-            '            Set 表の次の行 = lo.ListRows(1).Range',
-            '            Exit Function',
-            '        End If',
-            '    End If',
-            '    Set 表の次の行 = lo.ListRows.Add.Range',
+            "' テーブルの空いた行（最後に値のある行の次）。無ければ 1 行足す（式の列と書式はテーブルが引き継ぐ）",
+            'Private Function 表の次の行(ByVal 表のシート As Worksheet) As Range',
+            '    Dim テーブル As ListObject, 番号 As Long, 最後 As Long',
+            f'    Set テーブル = 表のシート.ListObjects({q(list_object)})',
+            '    For 番号 = テーブル.ListRows.Count To 1 Step -1',
+            '        If Not 入力が空か(テーブル.ListRows(番号).Range) Then',
+            '            最後 = 番号', '            Exit For', '        End If', '    Next 番号',
+            '    If 最後 < テーブル.ListRows.Count Then',
+            '        Set 表の次の行 = テーブル.ListRows(最後 + 1).Range',
+            '    Else', '        Set 表の次の行 = テーブル.ListRows.Add.Range', '    End If',
             'End Function',
         ]
     else:
-        lines += [
-            "' 表の最後の行の下に 1 行足す（上の行の書式・式・入力規則を写してから、入れた値で上書きする）",
-            'Private Function 表の次の行(ByVal sh As Worksheet) As Range',
-            f'    Const 見出しの行 As Long = {int(header_row)}, 左の列 As Long = {int(first_col)}, 右の列 As Long = {int(last_col)}',
-            '    Dim 下 As Long, 列 As Long, 最後 As Long',
-            '',
-            '    下 = 見出しの行',
-            '    For 列 = 左の列 To 右の列',
-            '        最後 = sh.Cells(sh.Rows.Count, 列).End(xlUp).Row',
-            '        If 最後 > 下 Then 下 = 最後',
-            '    Next 列',
-            '    If 下 > 見出しの行 Then',
-            '        sh.Range(sh.Cells(下, 左の列), sh.Cells(下, 右の列)).Copy sh.Range(sh.Cells(下 + 1, 左の列), sh.Cells(下 + 1, 右の列))',
-            '    End If',
-            '    Set 表の次の行 = sh.Range(sh.Cells(下 + 1, 左の列), sh.Cells(下 + 1, 右の列))',
-            'End Function',
-        ]
+        lines += _PLAIN_NEXT
     return '\r\n'.join(lines) + '\r\n'
 
 
 def sample_pairs(fields):
-    """html-form-from-table --test で入れる値（必須の欄が埋まる・選択肢は今の先頭）"""
+    """html-form-from-table --test で入れる値（必須の欄が埋まる・選択肢は今の先頭・番号の列は画面に無い）"""
+    today = date.today().isoformat()
+    fixed = {'date': today, 'datetime': today + 'T09:30', 'time': '09:30', 'number': '1', 'percent': '8', 'checkbox': '1'}
     out = []
     for f in fields:
-        if f['control'] == 'date':
-            out.append((f['name'], date.today().isoformat()))
-        elif f['control'] == 'number':
-            out.append((f['name'], '1'))
-        elif f['control'] == 'checkbox':
-            out.append((f['name'], '1'))
+        if f['control'] == 'auto':
+            continue
+        if f['control'] in fixed:
+            out.append((f['name'], fixed[f['control']]))
         elif f['control'] == 'select':
             if f['items']:
                 out.append((f['name'], f['items'][0]))
@@ -1310,58 +1530,100 @@ def cmd_html_form_module(args):
     return ok
 
 
-def _find_table(xl, ws, target):
-    """(範囲, テーブル名) テーブル名・番地・選んでいるセルのテーブル・その周りの表の順に探す"""
+def _find_table(xl, wb, ws, target):
+    """(範囲, テーブル名, シート) テーブル名（どのシートでも）・「シート!番地」・番地・選んでいるセルのテーブル・
+    その周りの表の順に探す。テーブルの中の番地はテーブルとして扱う"""
     if target:
-        for lo in ws.ListObjects:
-            if lo.Name.lower() == target.lower():
-                return lo.Range, lo.Name
+        t = str(target).strip()
+        for sh in wb.Worksheets:
+            for lo in sh.ListObjects:
+                if lo.Name.lower() == t.lower():
+                    return lo.Range, lo.Name, sh
+        if '!' in t:
+            name, t = t.rsplit('!', 1)
+            try:
+                ws = wb.Worksheets(name.strip().strip("'").replace("''", "'"))
+            except Exception:
+                return None, None, ws
         try:
-            return ws.Range(target), None
+            rng = ws.Range(t)
+            if rng.Cells.Count == 1:                    # 1 セルならその周りの表
+                rng = rng.CurrentRegion
         except Exception:
-            return None, None
+            return None, None, ws
+        for lo in ws.ListObjects:
+            if xl.Intersect(rng.Cells(1, 1), lo.Range) is not None:
+                return lo.Range, lo.Name, ws
+        return rng, None, ws
     ac = xl.ActiveCell
     for lo in ws.ListObjects:
         if xl.Intersect(ac, lo.Range) is not None:
-            return lo.Range, lo.Name
+            return lo.Range, lo.Name, ws
     rng = ac.CurrentRegion
     if rng.Cells.Count < 2:
         rng = ws.UsedRange
-    return rng, None
+    return rng, None, ws
 
 
 def cmd_html_form_from_table(args):
-    """表から HTML の入力フォームを作る: html-form-from-table [テーブル名|範囲] [--name 名前] [--overwrite] [--png] [--test]"""
+    """表から HTML の入力フォームを作る: html-form-from-table [テーブル名|範囲|シート!範囲] [--name 名前] [--overwrite] [--png] [--test]"""
     t0 = time.time()
     xl, wb = get_workbook(None)
-    ws = wb.ActiveSheet
     if not wb.Path:
         print("エラー: ブックを一度保存してください（HTML はブックと同じフォルダに置き、マクロは ThisWorkbook.Path から開きます）")
         return False
     pos = list(args.posargs or [])
-    rng, lo_name = _find_table(xl, ws, pos[0] if pos else None)
+    rng, lo_name, ws = _find_table(xl, wb, wb.ActiveSheet, pos[0] if pos else None)
     if rng is None or rng.Rows.Count < 1 or rng.Cells.Count < 2:
-        print("エラー: 表の範囲が見つかりません（表の中のセルを選ぶか、テーブル名・番地を渡してください）")
+        print("エラー: 表の範囲が見つかりません（表の中のセルを選ぶか、テーブル名・番地・「シート!番地」を渡してください）")
         return False
 
+    total_at, label = None, None
+    if lo_name:
+        lo = ws.ListObjects(lo_name)
+        header_row, first_col = int(lo.HeaderRowRange.Row), int(lo.Range.Column)
+        last_col = first_col + int(lo.Range.Columns.Count) - 1
+        data_n = int(lo.ListRows.Count)
+        body = _rows2d(lo.DataBodyRange.Value2) if data_n else []
+        ana_n = max(1, data_n)
+    else:
+        # 表題・注の行を飛ばして見出しを決め、下は合計の行か何も無い行まで（用意した空の行は表の中）
+        grid = _rows2d(rng.Value2)
+        h = header_offset(grid)
+        filled = [j for j, v in enumerate(grid[h]) if v is not None and str(v).strip()]
+        c0, c1 = (filled[0], filled[-1]) if filled else (0, len(grid[h]) - 1)
+        header_row, first_col, last_col = int(rng.Row) + h, int(rng.Column) + c0, int(rng.Column) + c1
+        bottom = int(rng.Row) + int(rng.Rows.Count) - 1
+        body, formulas = [], []
+        if bottom > header_row:
+            below = ws.Range(ws.Cells(header_row + 1, first_col), ws.Cells(bottom, last_col))
+            body, formulas = _rows2d(below.Value2), _rows2d(below.FormulaR1C1)
+        data_n, total_at, label = scan_body(body, formulas)
+        ana_n = data_n if total_at is not None else max(1, data_n)
+    ana = ws.Range(ws.Cells(header_row, first_col), ws.Cells(header_row + ana_n, last_col))
+
     from vbam_formbuild import analyze_table_columns
-    cols_spec, _text_cols, meta = analyze_table_columns(ws, rng, bool(lo_name))
+    cols_spec, _text_cols, meta = analyze_table_columns(ws, ana, bool(lo_name))
     if not cols_spec:
         print("エラー: 入力する列がありません（全部の列が式でした）")
         return False
-    header_row, first_col = rng.Row, rng.Column
-    last_col = first_col + rng.Columns.Count - 1
-    list_cells = {}
+    values = {j + 1: [row[j] for row in body[:data_n] if j < len(row) and row[j] not in (None, '')]
+              for j in range(last_col - first_col + 1)}
+    fmts, list_cells = {}, {}
     for c in cols_spec:
+        cell = (header_row + 1, first_col + c['col_index'] - 1)
+        try:
+            fmts[c['col_index']] = fmt_kind(ws.Cells(*cell).NumberFormat)
+        except Exception:
+            pass
         if c.get('control') != 'combo':
             continue
-        cell = (header_row + 1, first_col + c['col_index'] - 1)
         try:
             if ws.Cells(*cell).Validation.Type == 3:
                 list_cells[c['col_index']] = cell
         except Exception:
             pass
-    fields = build_fields(cols_spec, list_cells)
+    fields = build_fields(cols_spec, list_cells, fmts, values)
 
     base = getattr(args, 'name', None) or lo_name or ws.Name
     ident = vba_ident(base)
@@ -1380,9 +1642,9 @@ def cmd_html_form_from_table(args):
             return False
         print(f"前の画面の控え: {_backup_file(html_path)}")
 
-    addr = str(rng.Address).replace('$', '')
+    addr = str((rng if lo_name else ana).Address).replace('$', '')
     vba = table_macro(module, macro, title, html_file, ws.Name, addr, fields, list_object=lo_name,
-                      header_row=header_row, first_col=first_col, last_col=last_col)
+                      header_row=header_row, first_col=first_col, last_col=last_col, total=label)
     try:
         vba.encode('cp932')
     except UnicodeEncodeError as e:
@@ -1400,15 +1662,22 @@ def cmd_html_form_from_table(args):
 
     sec = round(time.time() - t0, 2)
     call_log_write('html-form-from-table', args, sec=sec, ok=True)
-    words = {'select': '選択肢（入力規則の今の中身）', 'datalist': '候補つきの文字', 'date': '日付（既定は今日）',
-             'number': '数', 'textarea': '長い文字', 'checkbox': 'チェック', 'text': '文字'}
+    words = {'select': '選択肢（入力規則の今の中身）', 'datalist': '候補つきの文字（今の値から）', 'date': '日付（既定は今日）',
+             'datetime': '日時', 'time': '時刻', 'number': '数', 'percent': '割合（% の数で入れる。8 → 8%）',
+             'textarea': '長い文字', 'checkbox': 'チェック', 'text': '文字',
+             'auto': '番号（画面に出さず、上の最大＋1 を書く）'}
     print(f"===== html-form-from-table: {title}（{sec} 秒） =====")
-    print(f"画面: {html_path}（{len(fields)} 項目）")
+    print(f"画面: {html_path}（{sum(f['control'] != 'auto' for f in fields)} 項目）")
     for f in fields:
         print(f"  - {f['name']}: {words[f['control']]}{' [必須]' if f['required'] else ''}")
     if meta.get('formula_columns'):
-        print(f"  （式の列 {len(meta['formula_columns'])} 本は画面に出さず、上の行の式を写します）")
-    print(f"マクロ: {module}.{macro}（表 {ws.Name}!{addr} の下に 1 行足す）／部品 {MODULE_NAME}: {_MODULE_WORDS[st]}")
+        print(f"  （式の列 {len(meta['formula_columns'])} 本は画面に出さず、上の行の式をそのまま使います）")
+    if total_at is not None:
+        print(f"合計の行: {header_row + 1 + total_at} 行目{f'（{label[1]}）' if label else ''}。空いた行が尽きたら、その上に差し込みます")
+    if ws.ProtectContents:
+        print("注意: このシートは保護されています。マクロは保護を外すまで書かずに知らせます")
+    print(f"マクロ: {module}.{macro}（{'テーブル ' + lo_name if lo_name else '表 ' + ws.Name + '!' + addr} の空いた行に書く）"
+          f"／部品 {MODULE_NAME}: {_MODULE_WORDS[st]}")
     sample = ' '.join(_quote_arg(f'{k}={v}') for k, v in sample_pairs(fields))
     print(f"次の手: html-form-shot {_quote_arg(html_path)} で見る／html-form-test {macro} {sample} で通す")
 
@@ -1521,11 +1790,35 @@ def cmd_html_form_shot(args):
     return _shot(path, pairs, getattr(args, 'out_opt', None))
 
 
+def _list_rows(wb):
+    """{(シート, テーブル): 行数}（試しで足したテーブルの行を、値を戻した後に消すため）"""
+    out = {}
+    for sh in wb.Worksheets:
+        for lo in sh.ListObjects:
+            out[(str(sh.Name), str(lo.Name))] = int(lo.ListRows.Count)
+    return out
+
+
+def _drop_added_list_rows(wb, before):
+    """試しで増えたテーブルの行を消す → 消した行数（セルの値を戻しても、テーブルの行は空で残る）"""
+    n = 0
+    for (sname, lname), cnt in before.items():
+        try:
+            lo = wb.Worksheets(sname).ListObjects(lname)
+            while int(lo.ListRows.Count) > cnt:
+                lo.ListRows(int(lo.ListRows.Count)).Delete()
+                n += 1
+        except Exception:
+            continue
+    return n
+
+
 def _run_test(macro, pairs, cancel, keep):
     import threading
     from vbam_vba import cmd_run_macro
     _xl, wb = get_workbook(None)
     before = snapshot(wb)
+    lo_rows = _list_rows(wb)
     port, profile = _free_port(), tempfile.mkdtemp(prefix='htmlform_edge_')
     _test_set(fill_string(pairs, cancel), port, profile)
     stop, info = threading.Event(), {}
@@ -1569,7 +1862,9 @@ def _run_test(macro, pairs, cancel, keep):
             print("（--keep なので残しています）")
         else:
             kept = restore(wb, before, changes)
+            dropped = _drop_added_list_rows(wb, lo_rows)
             print("試しで変わったセルは元に戻しました（残すときは --keep）"
+                  + (f"。テーブルに足した {dropped} 行は消しました" if dropped else '')
                   + (f"。新しくできたシート {'・'.join(kept)} はそのままです" if kept else ''))
     else:
         print("変わったセル: なし")
