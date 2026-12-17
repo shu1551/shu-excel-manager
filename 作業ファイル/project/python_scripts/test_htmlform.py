@@ -95,6 +95,7 @@ def test_form_html_picks_inputs_and_escapes():
     assert 'type="checkbox" id="f5"' in page and fields[4]['required'] is False
     assert '<textarea id="f6" name="備考">' in page
     assert hf.PART_MARK in page
+    assert '<button type="button" data-ask="登録" data-check>' in page and 'window.htmlFormAsk = ask' in page
 
 
 def test_table_macro_plain_range():
@@ -109,6 +110,11 @@ def test_table_macro_plain_range():
     assert 'IIf(結果("済") = "1", "○", "")' in vba
     assert '.Copy 行の範囲(' in vba and 'ListRows' not in vba
     assert 'Private Const 見出しの行 As Long = 1, 左の列 As Long = 1, 右の列 As Long = 6' in vba
+    assert '"__応答", "\'" & ThisWorkbook.Name & "\'!HF_日報.日報の応答", _' in vba
+    assert 'Public Function 日報の応答(ByVal 頼み As String, ByVal 値 As Object) As Object' in vba
+    assert '答え("日付") = Date' in vba and '一行書く = 行.Row' in vba
+    assert 'Application.Run(応答マクロ, 頼み, 値)' in hf._VBA_MODULE
+    assert hf.fill_string([('a', '1')], True, ['引く', '登録']).endswith('__steps=%E5%BC%95%E3%81%8F%2C%E7%99%BB%E9%8C%B2&__action=cancel')
     assert 'Private Const 入力の列 As String = "1,2,3,4,5,6"' in vba and '次の番号' not in vba
 
 
@@ -206,7 +212,7 @@ def test_commands_are_wired():
     for name in ('html-form-module', 'html-form-from-table', 'html-form-shot', 'html-form-test'):
         assert name in sub.choices and name in table, name
     opts = {o: a.dest for a in sub.choices['html-form-test']._actions for o in a.option_strings}
-    assert opts['--cancel'] == 'cancel' and opts['--keep'] == 'keep'
+    assert opts['--cancel'] == 'cancel' and opts['--keep'] == 'keep' and opts['--ask'] == 'ask'
     opts = {o: a.dest for a in sub.choices['html-form-from-table']._actions for o in a.option_strings}
     assert opts['--test'] == 'test_flag' and opts['--overwrite'] == 'overwrite'
     from vbam_structure import VALUE_COMMANDS

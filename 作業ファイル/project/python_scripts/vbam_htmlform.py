@@ -30,7 +30,7 @@ from urllib.parse import quote, urlencode
 from vbam_core import BACKUP_DIR, SCRIPT_DIR, call_log_write, check_vba_identifier, get_workbook
 
 MODULE_NAME = 'HtmlForm'
-MODULE_VERSION = '2026-12-18d'
+MODULE_VERSION = '2026-12-18e'
 TEMPLATE_FILE = 'htmlform_template.html'
 SHOT_FILE = os.path.join(SCRIPT_DIR, '_last_html_form.png')
 # --app の窓の枠（窓の大きさから中の大きさを出す。Windows 11 で resizeTo(460, 480) の中が 452×449・12/18 実測）
@@ -49,7 +49,7 @@ _VBA_MODULE = r'''Attribute VB_Name = "HtmlForm"
 Option Explicit
 
 ' ============================================================
-'  HTMLフォーム（部品）  版: 2026-12-18d
+'  HTMLフォーム（部品）  版: 2026-12-18e
 '  HTML 1 ファイルを Edge の小さな窓で開き、入力された値を受け取る。
 '  Excel マネージャーの html-form-module が入れ、新しくする部品（ここは書き換えない）。
 '
@@ -67,6 +67,10 @@ Option Explicit
 '  ・日付は yyyy-mm-dd、True/False は 1/0 にして渡す。
 '  ・返るのは name → 文字列 の Dictionary（チェックは "1" / "0"、改行は vbLf）。
 '    キャンセル・窓を閉じたときは Nothing。
+'  ・開いたまま Excel に頼む: 渡すものに "__応答", "マクロ名" を足し、HTML に data-ask="頼み" のボタンを置く。
+'    マクロは Public Function 名前(ByVal 頼み As String, ByVal 値 As Object) As Object で、答えの
+'    Dictionary を返す（名前→値で欄に入る。__message は知らせ、__error は困ったこと、__clear="1" で画面を空に、
+'    __focus で次の欄、名前_list で選択肢）。答えは HTML と同じフォルダの _htmlform_<目印>.js に書き、閉じたら消す。
 '  ・セルに書くのは HTMLフォームの値を書く（"日付"・"日時"・"時刻"・"数"・"割合"・"文字"）。
 '  ・HTML の側は htmlform_template.html の「部品」の script を使う。
 '  ・受け渡しにクリップボードを使う（受け取った後は空にする）。
@@ -97,6 +101,7 @@ Private Const 試しを待つ秒 As Double = 30
 Public HTMLフォームの結末 As String
 
 Private 使用中 As Boolean
+Private 応答マクロ As String, 答えの置き場 As String
 
 Public Function HTMLフォームを開く(ByVal HTMLのパス As String, ParamArray 渡すもの() As Variant) As Object
     Dim 組 As Variant, 試し As String
@@ -114,6 +119,7 @@ Private Function 窓で受け取る(ByVal HTMLのパス As String, ByVal 組 As 
     Dim 題 As String, 目印 As String, アドレス As String, edge As String, 受け取り As String
     Dim 既に As LongPtr, i As Long, 待つ秒 As Double
     Dim 試しの口 As String, 試しの置き場 As String, 起こし方 As String
+    Dim 誤りの番号 As Long, 誤りの源 As String, 誤りの文 As String
 
     HTMLフォームの結末 = ""
     If (UBound(組) - LBound(組) + 1) Mod 2 <> 0 Then
@@ -142,9 +148,17 @@ Private Function 窓で受け取る(ByVal HTMLのパス As String, ByVal 組 As 
     Randomize
     目印 = Format$(Now, "hhnnss") & Format$(Int(Rnd * 1000000), "000000")
     アドレス = ファイルのURL(HTMLのパス) & "#nonce=" & 目印
+    応答マクロ = ""
     For i = LBound(組) To UBound(組) - 1 Step 2
-        アドレス = アドレス & "&" & 符号化(CStr(組(i))) & "=" & 符号化(値の文字(組(i + 1)))
+        If CStr(組(i)) = "__応答" Then
+            応答マクロ = CStr(組(i + 1))
+        Else
+            アドレス = アドレス & "&" & 符号化(CStr(組(i))) & "=" & 符号化(値の文字(組(i + 1)))
+        End If
     Next i
+    With CreateObject("Scripting.FileSystemObject")
+        答えの置き場 = .BuildPath(.GetParentFolderName(.GetAbsolutePathName(HTMLのパス)), "_htmlform_" & 目印 & ".js")
+    End With
     待つ秒 = 入力を待つ秒
     起こし方 = """" & edge & """"
     If Len(試し) > 0 Then
@@ -164,13 +178,92 @@ Private Function 窓で受け取る(ByVal HTMLのパス As String, ByVal 組 As 
     Shell 起こし方 & " --app=""" & アドレス & """", vbNormalFocus
     受け取り = 結果を待つ("HTMLFORM:" & 目印 & ":", 題, 待つ秒)
     使用中 = False
+    答えを片付ける
     SetForegroundWindow Application.hWnd
     If 受け取り <> "" Then Set 窓で受け取る = 受け取りを分ける(受け取り)
     Exit Function
 
 失敗:
     使用中 = False
-    Err.Raise Err.Number, Err.Source, Err.Description
+    誤りの番号 = Err.Number: 誤りの源 = Err.Source: 誤りの文 = Err.Description
+    答えを片付ける
+    Err.Raise 誤りの番号, 誤りの源, 誤りの文
+End Function
+
+' 開いたままの頼み（ASK:番号 の後に「名前<TAB>値」。__ask が頼みの名）を応答のマクロに渡し、答えをファイルに書く
+Private Sub 頼みに答える(ByVal 本文 As String)
+    Dim 行() As String, 値 As Object, 答え As Object, i As Long, 区切り位置 As Long, 頼み As String, 困り As String
+
+    行 = Split(Replace(本文, vbCr, ""), vbLf)
+    Set 値 = CreateObject("Scripting.Dictionary")
+    値.CompareMode = vbTextCompare
+    For i = 1 To UBound(行)
+        区切り位置 = InStr(行(i), vbTab)
+        If 区切り位置 > 0 Then 値(Left$(行(i), 区切り位置 - 1)) = Replace(Mid$(行(i), 区切り位置 + 1), 区切り(), vbLf)
+    Next i
+    If 値.Exists("__ask") Then
+        頼み = 値("__ask")
+        値.Remove "__ask"
+    End If
+
+    If Len(応答マクロ) = 0 Then
+        困り = "応答のマクロが渡されていません（HTMLフォームを開く に ""__応答"", ""マクロ名"" を足す）。"
+    Else
+        On Error Resume Next
+        Set 答え = Application.Run(応答マクロ, 頼み, 値)
+        If Err.Number <> 0 Then 困り = "Excel の側で止まりました（" & Err.Description & "）。"
+        On Error GoTo 0
+    End If
+    If 答え Is Nothing Then Set 答え = CreateObject("Scripting.Dictionary")
+    If Len(困り) > 0 Then 答え("__error") = 困り
+    答えを書く 行(0), 答え
+End Sub
+
+' 答えを htmlFormAnswer("番号", {...}); の 1 行にして置く（英数字だけにして書く。書きかけを読まれないように、別名で書いてから入れ替える）
+Private Sub 答えを書く(ByVal 番号 As String, ByVal 答え As Object)
+    Dim 文 As String, 鍵 As Variant, 仮 As String, 番 As Integer
+
+    For Each 鍵 In 答え.Keys
+        文 = 文 & "," & JSの文字(CStr(鍵)) & ":" & JSの文字(値の文字(答え(鍵)))
+    Next 鍵
+    文 = "htmlFormAnswer(" & JSの文字(番号) & ", {" & Mid$(文, 2) & "});"
+    仮 = 答えの置き場 & ".tmp"
+    番 = FreeFile
+    Open 仮 For Output As #番
+    Print #番, 文
+    Close #番
+    On Error Resume Next
+    Kill 答えの置き場
+    On Error GoTo 0
+    Name 仮 As 答えの置き場
+End Sub
+
+Private Sub 答えを片付ける()
+    If Len(答えの置き場) = 0 Then Exit Sub
+    On Error Resume Next
+    Kill 答えの置き場
+    Kill 答えの置き場 & ".tmp"
+    On Error GoTo 0
+End Sub
+
+' JavaScript の文字列（英数字以外は \u の形にする）
+Private Function JSの文字(ByVal 元 As String) As String
+    Dim i As Long, 字 As Long, 出 As String
+
+    For i = 1 To Len(元)
+        字 = AscW(Mid$(元, i, 1)) And &HFFFF&
+        Select Case 字
+            Case 34
+                出 = 出 & "\"""
+            Case 92
+                出 = 出 & "\\"
+            Case 32 To 126
+                出 = 出 & ChrW$(字)
+            Case Else
+                出 = 出 & "\u" & Right$("000" & Hex$(字), 4)
+        End Select
+    Next i
+    JSの文字 = """" & 出 & """"
 End Function
 
 ' 目印の付いた文字がクリップボードに来るまで待つ。来なければ空を返し、理由を結末に入れる
@@ -192,8 +285,15 @@ Private Function 結果を待つ(ByVal 頭 As String, ByVal 題 As String, ByVal
                 前の番号 = 番号
                 If Left$(中身, Len(頭)) = 頭 Then
                     クリップボードを空にする
-                    結果を待つ = Mid$(中身, Len(頭) + 1)
-                    Exit Function
+                    If Mid$(中身, Len(頭) + 1, 4) = "ASK:" Then
+                        ' 開いたままの頼み。答えて、待ち続ける（待つ時間は数え直す）
+                        頼みに答える Mid$(中身, Len(頭) + 5)
+                        前の番号 = GetClipboardSequenceNumber()
+                        始め = Timer
+                    Else
+                        結果を待つ = Mid$(中身, Len(頭) + 1)
+                        Exit Function
+                    End If
                 End If
             End If
         End If
@@ -508,6 +608,11 @@ _BUTTONS = '''  <div data-message></div>
   </div>
   <div class="hint">Enter で次の欄 ／ Ctrl+Enter で決定 ／ Esc でキャンセル</div>'''
 
+# 表から作る画面: 「登録して続ける」は窓を閉じずに 1 行書いて画面を空にする（Excel の応答のマクロが書く）
+_ENTRY_BUTTONS = _BUTTONS.replace('    <button type="submit">決定</button>',
+                                  '    <button type="button" data-ask="登録" data-check>登録して続ける</button>\n'
+                                  '    <button type="submit">決定</button>')
+
 PART_SCRIPT = r'''<script>
 /* ===== HTMLフォームの部品（Excel の HtmlForm モジュールと対で使う。ここから下は触らない） =====
    ・欄は <form> の中に置き、name を付ける（その name で Excel に返る。チェックは 1 / 0）
@@ -518,7 +623,10 @@ PART_SCRIPT = r'''<script>
    ・Excel から開かずに HTML を直接開くと見本の表示になり、決定しても何も送らない
    ・Excel マネージャーの html-form-test は __test で値を渡し、試しの Edge の口から Ctrl+Enter を送る。
      そのときは決定の前に入力を確かめ、だめなら理由を Excel に返す（人のキーと同じ通り道で試す）
-   ・この script は Excel マネージャーの html-form-module --html で新しい版に入れ替えられる（版: 2026-12-18d） */
+   ・data-ask="頼み" のボタンは、窓を閉じずに Excel に頼む（入力を添えて送り、答えで欄が埋まる・知らせが出る）。
+     data-check を付けると送る前に入力を確かめる。自分の script からは window.htmlFormAsk(頼み, {名前: 値})。
+     答えを受けたときに何かしたければ window.htmlFormOnAnswer = 答え => { ... }
+   ・この script は Excel マネージャーの html-form-module --html で新しい版に入れ替えられる（版: 2026-12-18e） */
 (() => {
   const SEP = '\u001f';
   const params = new URLSearchParams(location.hash.slice(1));
@@ -539,15 +647,16 @@ PART_SCRIPT = r'''<script>
     return els;
   }
 
-  // 選択肢を先に入れてから値を入れる（値の方が先だと select に入らない）
-  for (const [key, value] of params) {
-    if (!key.endsWith('_list')) continue;
-    const options = () => value.split(SEP).filter(Boolean).map(v => new Option(v));
-    for (const el of named(key.slice(0, -5))) {
+  function setList(name, value) {
+    const options = () => String(value).split(SEP).filter(Boolean).map(v => new Option(v));
+    for (const el of named(name)) {
       if (el.tagName === 'SELECT') el.replaceChildren(...options());
       else if (el.list) el.list.replaceChildren(...options());
     }
   }
+
+  // 選択肢を先に入れてから値を入れる（値の方が先だと select に入らない）
+  for (const [key, value] of params) if (key.endsWith('_list')) setList(key.slice(0, -5), value);
   for (const [key, value] of params) {
     if (key === 'nonce' || key.startsWith('__') || key.endsWith('_list')) continue;
     put(key, value);
@@ -575,31 +684,112 @@ PART_SCRIPT = r'''<script>
     return out;
   }
 
-  // 結果はクリップボードで Excel に渡す。書き終わるのを待ってから閉じる（すぐ閉じると書き込みが消える）
+  // Excel へはクリップボードで渡す（押したときだけ書ける）。書けないまま止まることがある
+  // （押されていないときの許可待ち・12/18 実機）ので、1.5 秒で見切って execCommand に替える
   let busy = false;
-  async function deliver(status, pairs) {
-    if (busy) return;
-    busy = true;
+  window.htmlFormReady = false;
+  async function toClipboard(status, pairs) {
     const lines = ['HTMLFORM:' + nonce + ':' + status];
     for (const [k, v] of pairs) lines.push(k + '\t' + String(v).replace(/\t/g, ' ').replace(/\r?\n/g, SEP));
     const text = lines.join('\n');
-    let copied = false;
     try {
-      // 書けないまま止まることがある（押されていないときの許可待ち・12/18 実機）ので、1.5 秒で見切って次の手へ
       const late = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 1500));
       await Promise.race([navigator.clipboard.writeText(text), late]);
-      copied = true;
+      return true;
     } catch (e) {
       const box = document.createElement('textarea');
       box.value = text;
       document.body.appendChild(box);
       box.select();
-      copied = document.execCommand('copy');
+      const copied = document.execCommand('copy');
       box.remove();
+      return copied;
     }
-    if (copied) setTimeout(() => window.close(), 500);
-    else { busy = false; say('Excel に渡せませんでした。もう一度押してください。'); }
   }
+
+  // 決定・キャンセル: 書き終わるのを待ってから閉じる（すぐ閉じると書き込みが消える）
+  async function deliver(status, pairs) {
+    if (busy) return;
+    busy = true;
+    window.htmlFormReady = false;
+    if (await toClipboard(status, pairs)) setTimeout(() => window.close(), 500);
+    else { busy = false; window.htmlFormReady = true; say('Excel に渡せませんでした。もう一度押してください。'); }
+  }
+
+  // 開いたまま Excel に頼む（data-ask のボタン・window.htmlFormAsk）。頼みは押したときにクリップボードで送り、
+  // 答えは Excel が同じフォルダに書く _htmlform_<目印>.js を読みに行く（押した後の 15 秒だけ。絶えず聞き続けはしない）
+  const answers = {};
+  let asked = 0;
+  window.htmlFormAnswer = (id, data) => { answers[id] = data; };
+  const loadAnswer = () => new Promise(done => {
+    const s = document.createElement('script');
+    s.src = '_htmlform_' + nonce + '.js?t=' + Date.now();
+    s.onload = s.onerror = () => { s.remove(); done(); };
+    document.head.appendChild(s);
+  });
+
+  function apply(data) {
+    for (const [k, v] of Object.entries(data)) if (k.endsWith('_list')) setList(k.slice(0, -5), v);
+    if (data.__clear === '1') form.reset();
+    for (const [k, v] of Object.entries(data)) {
+      if (!k.startsWith('__') && !k.endsWith('_list')) put(k, String(v).split(SEP).join('\n'));
+    }
+    say(data.__error || data.__message || '');
+    const next = data.__focus ? named(data.__focus)[0] : (data.__clear === '1' ? form.querySelector('input, select, textarea') : null);
+    next?.focus();
+    if (typeof window.htmlFormOnAnswer === 'function') window.htmlFormOnAnswer(data);
+  }
+
+  // 入力の確かめ（required などと htmlFormCheck）。試しのときは理由を Excel に返す
+  function checked() {
+    if (test !== null) {
+      const bad = form.querySelector(':invalid');
+      if (bad) {
+        const label = bad.labels && bad.labels.length ? bad.labels[0].textContent : bad.name;
+        fail(label.replace('*', '').trim() + ': ' + bad.validationMessage);
+        return false;
+      }
+    } else if (!form.reportValidity()) {
+      return false;
+    }
+    if (typeof window.htmlFormCheck === 'function') {
+      const problem = window.htmlFormCheck();
+      if (problem) { fail(problem); return false; }
+    }
+    return true;
+  }
+
+  async function ask(name, extra, check) {
+    if (busy) return null;
+    if (!nonce) { say('見本の表示です（Excel から開くと頼めます）。'); return null; }
+    if (check && !checked()) return null;
+    busy = true;
+    window.htmlFormReady = false;
+    try {
+      const id = ++asked + '_' + Date.now();
+      const more = Array.isArray(extra) ? extra : Object.entries(extra || {});
+      if (!await toClipboard('ASK:' + id, [['__ask', name], ...collect(), ...more])) {
+        say('Excel に渡せませんでした。もう一度押してください。');
+        return null;
+      }
+      say('Excel に頼んでいます…');
+      const end = Date.now() + 15000;
+      while (!(id in answers) && Date.now() < end) {
+        await new Promise(r => setTimeout(r, 150));
+        await loadAnswer();
+      }
+      const data = answers[id];
+      for (const k of Object.keys(answers)) delete answers[k];
+      if (!data) { say('Excel から答えがありません（Excel が別の作業中か、マクロが止まっています）。'); return null; }
+      window.htmlFormLastAnswer = Object.assign({ __ask: name }, data);
+      apply(data);
+      return data;
+    } finally {
+      busy = false;
+      window.htmlFormReady = true;
+    }
+  }
+  window.htmlFormAsk = ask;
 
   // 困ったことを知らせる。試しのときは Excel にも返して窓を閉じる
   function fail(text) {
@@ -619,6 +809,7 @@ PART_SCRIPT = r'''<script>
 
   form.addEventListener('submit', e => { e.preventDefault(); send('OK'); });
   for (const b of document.querySelectorAll('[data-cancel]')) b.addEventListener('click', () => send('CANCEL'));
+  for (const b of document.querySelectorAll('[data-ask]')) b.addEventListener('click', () => ask(b.dataset.ask, null, b.hasAttribute('data-check')));
   document.addEventListener('keydown', e => {
     if (e.isComposing) return;  // 日本語の変換中の Enter・Esc は変換のためのもの
     if (e.key === 'Escape') send('CANCEL');
@@ -631,9 +822,19 @@ PART_SCRIPT = r'''<script>
     }
   });
 
-  // 試しのときの Ctrl+Enter: 決定（かキャンセル）の前に入力を確かめ、だめなら理由を Excel に返す
-  function testPress() {
+  // 試しのときの Ctrl+Enter: __steps の頼みが残っていれば 1 つずつ押し、残っていなければ決定（かキャンセル）。
+  // 決定の前に入力を確かめ、だめなら理由を Excel に返す
+  const steps = test === null ? [] : (new URLSearchParams(test).get('__steps') || '').split(',').filter(Boolean);
+  async function testPress() {
     if (testProblem) return fail(testProblem);
+    if (steps.length) {
+      const name = steps.shift();
+      const b = [...document.querySelectorAll('[data-ask]')].find(x => x.dataset.ask === name);
+      const data = await ask(name, null, b ? b.hasAttribute('data-check') : false);
+      if (!data) { if (!busy) fail('頼み「' + name + '」: ' + (message ? message.textContent : '答えがありません')); return; }
+      if (data.__error) fail('頼み「' + name + '」: ' + data.__error);
+      return;
+    }
     if (new URLSearchParams(test).get('__action') === 'cancel') return send('CANCEL');
     const bad = form.querySelector(':invalid');
     if (bad) {
@@ -658,6 +859,7 @@ PART_SCRIPT = r'''<script>
   }
   setTimeout(fit, 200);
   (form.querySelector('[autofocus]') || form.querySelector('input, select, textarea'))?.focus();
+  window.htmlFormReady = true;
 })();
 </script>'''
 
@@ -688,12 +890,12 @@ def _esc(text, quote_attr=True):
     return _html.escape(str(text), quote=quote_attr)
 
 
-def page(title, inner, width=460, height=640, note=''):
+def page(title, inner, width=460, height=640, note='', buttons=None):
     """HTML フォーム 1 枚。<title> は引用符を逃がさない（VBA 側の題の読み取りは &lt; &gt; &amp; だけ戻す）"""
     return ('<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n' + note
             + '<title>' + _esc(title, False) + '</title>\n' + _STYLE + '\n</head>\n'
             + f'<body data-width="{int(width)}" data-height="{int(height)}">\n<form>\n'
-            + inner.rstrip('\n') + '\n\n' + _BUTTONS + '\n</form>\n\n' + PART_SCRIPT + '\n</body>\n</html>\n')
+            + inner.rstrip('\n') + '\n\n' + (buttons or _BUTTONS) + '\n</form>\n\n' + PART_SCRIPT + '\n</body>\n</html>\n')
 
 
 def template_html():
@@ -915,7 +1117,8 @@ def form_html(title, fields):
         body_h = sum(max(narrow[k:k + 2]) for k in range(0, len(narrow), 2)) + sum(h for h, w in cells if w)
     else:
         body_h = sum(h for h, _w in cells)
-    return page(title, '\n'.join(rows) + '\n', 760 if two else 460, max(320, min(900, 190 + body_h)))
+    return page(title, '\n'.join(rows) + '\n', 760 if two else 460, max(320, min(900, 190 + body_h)),
+                buttons=_ENTRY_BUTTONS)
 
 
 def _vb(text):
@@ -1019,7 +1222,9 @@ def table_macro(module, macro, title, html_file, sheet, addr, fields, *, list_ob
     空いた行＝フォームの欄の列が全部空の行（式だけの用意した行も使う）。合計の行は total（表の中の列の位置, 字）か
     真上までを縦に足す式で見分け、用意した行が尽きたら合計の上に差し込む（合計の式の範囲が広がる）"""
     q = _vb
-    passes = []
+    ident = macro[:-len('をHTMLで入力')] if macro.endswith('をHTMLで入力') else macro
+    answer = f'{ident}の応答'
+    passes = [f'"__応答", "\'" & ThisWorkbook.Name & "\'!{module}.{answer}"']
     for f in fields:
         if f['default_today']:
             passes.append(f'{q(f["name"])}, Date')
@@ -1045,7 +1250,7 @@ def table_macro(module, macro, title, html_file, sheet, addr, fields, *, list_ob
         ]
     head_expr = f'表のシート.ListObjects({q(list_object)}).HeaderRowRange.Row' if list_object else '見出しの行'
     lines += [
-        '', f'Public Sub {macro}()', '    Dim 表のシート As Worksheet, 結果 As Object, 行 As Range', '',
+        '', f'Public Sub {macro}()', '    Dim 表のシート As Worksheet, 結果 As Object', '',
         f'    Set 表のシート = ThisWorkbook.Worksheets({q(sheet)})',
         '    If 表のシート.ProtectContents Then',
         f'        MsgBox "シート「" & 表のシート.Name & "」が保護されているので書けません。保護を外してから開いてください。", vbExclamation, {q(title)}',
@@ -1061,7 +1266,27 @@ def table_macro(module, macro, title, html_file, sheet, addr, fields, *, list_ob
         '    If 結果 Is Nothing Then',
         '        If HTMLフォームの結末 <> "キャンセル" And HTMLフォームの結末 <> "閉じました" Then',
         f'            MsgBox "書いていません（" & HTMLフォームの結末 & "）。", vbExclamation, {q(title)}',
-        '        End If', '        Exit Sub', '    End If', '', '    Set 行 = 表の次の行(表のシート)',
+        '        End If', '        Exit Sub', '    End If', '    一行書く 表のシート, 結果', 'End Sub', '',
+        "' 画面の「登録して続ける」: 1 行書いて、画面を空にして次を待つ（窓は開いたまま）",
+        f'Public Function {answer}(ByVal 頼み As String, ByVal 値 As Object) As Object',
+        '    Dim 答え As Object, 表のシート As Worksheet',
+        '    Set 答え = CreateObject("Scripting.Dictionary")',
+        '    If 頼み = "登録" Then',
+        f'        Set 表のシート = ThisWorkbook.Worksheets({q(sheet)})',
+        '        If 表のシート.ProtectContents Then',
+        '            答え("__error") = "シートが保護されているので書けません。"',
+        '        Else',
+        '            答え("__message") = 一行書く(表のシート, 値) & " 行目に書きました。続けて入れられます。"',
+        '            答え("__clear") = "1"',
+    ] + [f'            答え({q(f["name"])}) = Date' for f in fields if f['default_today']] + [
+        '        End If',
+        '    End If',
+        f'    Set {answer} = 答え',
+        'End Function', '',
+        "' 受け取った値を表の空いた行に書く → 書いた行の番号",
+        'Private Function 一行書く(ByVal 表のシート As Worksheet, ByVal 結果 As Object) As Long',
+        '    Dim 行 As Range',
+        '    Set 行 = 表の次の行(表のシート)',
     ]
     for f in fields:
         cell, key = f'行.Cells(1, {f["offset"]})', f'結果({q(f["name"])})'
@@ -1073,7 +1298,7 @@ def table_macro(module, macro, title, html_file, sheet, addr, fields, *, list_ob
             lines.append(f'    HTMLフォームの値を書く {cell}, IIf({key} = "1", {q(f["true"])}, {q(f["false"])}), "文字"')
         else:
             lines.append(f'    HTMLフォームの値を書く {cell}, {key}, {q(f["kind"])}')
-    lines += ['End Sub', ''] + _ROW_HELPERS
+    lines += ['    一行書く = 行.Row', 'End Function', ''] + _ROW_HELPERS
     if any(f['control'] == 'auto' for f in fields):
         lines += _NEXT_NUMBER
     if list_object:
@@ -1124,8 +1349,8 @@ def parse_pairs(items):
     return pairs
 
 
-def fill_string(pairs, cancel=False):
-    pairs = list(pairs) + ([('__action', 'cancel')] if cancel else [])
+def fill_string(pairs, cancel=False, steps=()):
+    pairs = list(pairs) + ([('__steps', ','.join(steps))] if steps else []) + ([('__action', 'cancel')] if cancel else [])
     return urlencode(pairs, quote_via=quote) or '__go=1'
 
 
@@ -1265,7 +1490,8 @@ def _press_by_cdp(stop, info, port):
     """マクロが試しの口で開いた窓へ、CDP で Ctrl+Enter を送る（人がキーで決定するのと同じ通り道）。
     押されていない画面はクリップボードに書けずに止まり、窓を手前に出してキーを送る手は
     ほかのアプリ（Claude など）が手前にいると効かない（どちらも 12/18 実機）。CDP の入力は押されたのと同じに数えられ、
-    窓が手前に無くても届く。送れなかったときは info['cdp_error'] に理由を残す"""
+    窓が手前に無くても届く。頼みの手順（__steps）があるときは、画面が次を受けられる（htmlFormReady）たびに
+    押し、答えを info['answers'] に残す。送れなかったときは info['cdp_error'] に理由を残す"""
     end = time.time() + 40
     ws = None
     while not stop.is_set() and time.time() < end and not ws:
@@ -1276,24 +1502,38 @@ def _press_by_cdp(stop, info, port):
         if not stop.is_set():
             info['cdp_error'] = '試しの窓が Edge の口に出てきませんでした'
         return
+    key = {'modifiers': 2, 'windowsVirtualKeyCode': 13, 'code': 'Enter', 'key': 'Enter'}
+    # 古い部品の画面には htmlFormReady が無い（undefined は押してよいに数える）
+    probe = ("document.readyState === 'complete' && window.htmlFormReady !== false"
+             " ? JSON.stringify(window.htmlFormLastAnswer || null) : false")
+    seen = None
     try:
         cdp = _Cdp(ws)
-        try:
-            while not stop.is_set() and time.time() < end:
-                got = cdp.call('Runtime.evaluate', {'expression': 'document.readyState'})
-                if got.get('result', {}).get('result', {}).get('value') == 'complete':
-                    break
+    except (OSError, ValueError) as e:
+        info['cdp_error'] = str(e) or type(e).__name__
+        return
+    try:
+        while not stop.is_set() and time.time() < end:
+            got = cdp.call('Runtime.evaluate', {'expression': probe, 'returnByValue': True})
+            val = got.get('result', {}).get('result', {}).get('value', False)
+            if val is False:
                 stop.wait(0.1)
+                continue
+            if isinstance(val, str) and val != 'null' and val != seen:
+                seen = val
+                info.setdefault('answers', []).append(json.loads(val))
             if stop.wait(0.3):   # 画面の script が値を入れ終わるのを待つ
                 return
-            key = {'modifiers': 2, 'windowsVirtualKeyCode': 13, 'code': 'Enter', 'key': 'Enter'}
             cdp.call('Input.dispatchKeyEvent', {'type': 'rawKeyDown', **key})
             cdp.call('Input.dispatchKeyEvent', {'type': 'keyUp', **key})
             info['pressed'] = True
-        finally:
-            cdp.close()
+            end = time.time() + 30
+            stop.wait(0.5)
     except (OSError, ValueError) as e:
-        info['cdp_error'] = str(e) or type(e).__name__
+        if not info.get('pressed'):            # 押した後に口が切れるのは、窓が閉じただけ
+            info['cdp_error'] = str(e) or type(e).__name__
+    finally:
+        cdp.close()
 
 
 def _close_test_edge(port, profile):
@@ -1813,14 +2053,14 @@ def _drop_added_list_rows(wb, before):
     return n
 
 
-def _run_test(macro, pairs, cancel, keep):
+def _run_test(macro, pairs, cancel, keep, steps=()):
     import threading
     from vbam_vba import cmd_run_macro
     _xl, wb = get_workbook(None)
     before = snapshot(wb)
     lo_rows = _list_rows(wb)
     port, profile = _free_port(), tempfile.mkdtemp(prefix='htmlform_edge_')
-    _test_set(fill_string(pairs, cancel), port, profile)
+    _test_set(fill_string(pairs, cancel, steps), port, profile)
     stop, info = threading.Event(), {}
     presser = threading.Thread(target=_press_by_cdp, args=(stop, info, port), daemon=True)
     presser.start()
@@ -1852,6 +2092,9 @@ def _run_test(macro, pairs, cancel, keep):
         print(f"✗ 結末: {result or '（なし）'}")
         ok = False
 
+    for a in info.get('answers', []):
+        name = a.pop('__ask', '')
+        print(f"頼み「{name}」の答え: " + ('、'.join(f'{k}={v}' for k, v in a.items()) or '（空）'))
     if changes:
         print(f"変わったセル {len(changes)} 個:")
         for name, r, c, _bf, _af, bv, av in changes[:20]:
@@ -1872,10 +2115,10 @@ def _run_test(macro, pairs, cancel, keep):
 
 
 def cmd_html_form_test(args):
-    """マクロを本物の窓で通す: html-form-test <マクロ名> [名前=値 ...] [--cancel] [--keep]"""
+    """マクロを本物の窓で通す: html-form-test <マクロ名> [名前=値 ...] [--ask 頼み ...] [--cancel] [--keep]"""
     pos = list(args.posargs or [])
     if not pos:
-        print("使い方: html-form-test <マクロ名> [名前=値 ...] [--cancel] [--keep]")
+        print("使い方: html-form-test <マクロ名> [名前=値 ...] [--ask 頼み ...] [--cancel] [--keep]")
         return False
     try:
         pairs = parse_pairs(pos[1:])
@@ -1883,7 +2126,8 @@ def cmd_html_form_test(args):
         print(f"エラー: {e}")
         return False
     t0 = time.time()
-    ok = _run_test(pos[0], pairs, bool(getattr(args, 'cancel', False)), bool(getattr(args, 'keep', False)))
+    ok = _run_test(pos[0], pairs, bool(getattr(args, 'cancel', False)), bool(getattr(args, 'keep', False)),
+                   steps=list(getattr(args, 'ask', None) or []))
     call_log_write('html-form-test', args, sec=round(time.time() - t0, 2), ok=ok)
     return ok
 

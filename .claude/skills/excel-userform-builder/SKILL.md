@@ -70,8 +70,14 @@ VBA の側がモジュール `HtmlForm`、HTML の側が `<script>` の部品。
 py vba_manager.py html-form-from-table 日報!A1:E3 --png --test   # 表の見出しと中身から HTML と 1 行足すマクロを作り、写真を撮り、決定まで通す
 py vba_manager.py html-form-module [form.html]                    # 部品 HtmlForm を入れる・新しくする（HTML を渡すと部品の script も）
 py vba_manager.py html-form-shot form.html [名前=値 ...]           # 本物の窓と同じ中の大きさで写真に
-py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--cancel] [--keep]   # 本物の窓で決定（かキャンセル）まで通し、変わったセルを返して元に戻す
+py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...] [--cancel] [--keep]   # 本物の窓で決定（かキャンセル）まで通し、変わったセルを返して元に戻す
 ```
+
+- 開いたまま Excel に頼む（引く・登録して続ける）: HTML に `<button type="button" data-ask="頼み">`（`data-check` で送る前に入力を確かめる）、
+  VBA は `HTMLフォームを開く` に `"__応答", "'ブック'!モジュール.関数"` を足し、`Public Function 名前(ByVal 頼み As String, ByVal 値 As Object) As Object`
+  で答えの Dictionary を返す（名前→値で欄に入る・`名前_list` で選択肢・`__message` 知らせ・`__error` 困ったこと・`__clear="1"` 空に・`__focus`）。
+  頼みは押したときクリップボードで届き、答えは HTML と同じフォルダの `_htmlform_<目印>.js` を画面が読みに行く（押した後の 15 秒だけ）。
+  from-table の画面には「登録して続ける」が付く。試しは `--ask 登録` の順に押してから決定（キャンセル）し、答えを並べて返す。
 
 - html-form-from-table の表の見方: 番地は「シート!番地」でよく、1 セルならその周りの表。表題・注の行は飛ばして見出しを決め、
   合計の行（合計・小計の字か、真上までを縦に足す式）の手前までが表。マクロは用意した空の行（式だけの行も）の先頭に書き、

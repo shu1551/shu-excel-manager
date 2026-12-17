@@ -1079,6 +1079,7 @@ def build_parser():
     p.add_argument("posargs", nargs="*", help="マクロ名 [名前=値 ...]")
     p.add_argument("--cancel", action="store_true", help="決定でなくキャンセルを押す")
     p.add_argument("--keep", action="store_true", help="変わったセルを戻さずに残す")
+    p.add_argument("--ask", action="append", default=[], help="決定の前に、開いたまま Excel に頼むボタン（data-ask）をこの順で押す（何度でも）")
 
     p = sub.add_parser("form-test",
                        help="台本（JSON）に従ってフォームの開く・入れる・押す・表を確かめるを自動実行する")
