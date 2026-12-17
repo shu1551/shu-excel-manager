@@ -98,6 +98,42 @@ def test_form_html_picks_inputs_and_escapes():
     assert '<button type="button" data-ask="登録" data-check>' in page and 'window.htmlFormAsk = ask' in page
 
 
+def _uf_controls():
+    return [
+        {'name': 'lbl名前', 'type': 'Label', 'left': 12, 'top': 16, 'width': 60, 'height': 18, 'caption': '名前', 'parent': 'F'},
+        {'name': 'txt名前', 'type': 'TextBox', 'left': 80, 'top': 14, 'width': 200, 'height': 22, 'parent': 'F', 'tab_index': 0, 'value': ''},
+        {'name': 'fra区分', 'type': 'Frame', 'left': 12, 'top': 50, 'width': 200, 'height': 60, 'caption': '区分', 'parent': 'F', 'tab_index': 1},
+        {'name': 'opt正', 'type': 'OptionButton', 'left': 8, 'top': 10, 'width': 60, 'height': 18, 'caption': '正', 'parent': 'fra区分', 'value': True},
+        {'name': 'chk済', 'type': 'CheckBox', 'left': 12, 'top': 120, 'width': 60, 'height': 18, 'caption': '済', 'parent': 'F', 'value': False},
+        {'name': 'btn保存', 'type': 'CommandButton', 'left': 150, 'top': 150, 'width': 60, 'height': 24, 'caption': '保存', 'parent': 'F', 'default': True},
+        {'name': 'btn引く', 'type': 'CommandButton', 'left': 80, 'top': 150, 'width': 60, 'height': 24, 'caption': '引く', 'parent': 'F'},
+        {'name': 'btn閉じる', 'type': 'CommandButton', 'left': 220, 'top': 150, 'width': 60, 'height': 24, 'caption': '閉じる', 'parent': 'F'},
+        {'name': 'lbl隠し', 'type': 'Label', 'left': 200, 'top': 120, 'width': 40, 'height': 18, 'caption': '隠', 'parent': 'F', 'visible': False},
+        {'name': 'img', 'type': 'Image', 'left': 0, 'top': 0, 'width': 10, 'height': 10, 'parent': 'F'},
+    ]
+
+
+def test_userform_to_html_keeps_layout_names_and_roles():
+    doc, skipped = hf.userform_html('登録', {'inside_width': 300, 'inside_height': 180}, _uf_controls(), ['btn引く'])
+    assert skipped == ['img（Image）'] and hf.PART_MARK in doc
+    assert '<label class="lbl" for="u2" style="left:16px;top:21px' in doc          # 左のラベルは欄の名になる
+    assert 'name="txt名前"' in doc and 'name="fra区分" value="opt正" checked' in doc
+    assert doc.index('class="frame"') < doc.index('value="opt正"') < doc.index('name="chk済"')   # フレームの中
+    assert 'data-ask="btn引く"' in doc and 'data-cancel' in doc and 'class="default"' in doc
+    assert '<input type="hidden" name="押したボタン" value="btn保存">' in doc
+    assert 'data-width="408" data-height="297"' in doc and 'height:24px;display:none">隠' in doc
+    events = hf.event_bodies('Private Sub btn保存_Click()\n    Range("A1").Value = Me.txt名前.Value\nEnd Sub\n'
+                             'Private Sub UserForm_Initialize()\n    Me.txt名前.Value = "x"\nEnd Sub\n')
+    vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
+                            _uf_controls(), ['btn引く'], events)
+    vba.encode('cp932')
+    assert '値("txt名前") = ""' in vba and '値("chk済") = "0"' in vba and '値("fra区分") = "opt正"' in vba
+    assert "'   Range(\"A1\").Value = Me.txt名前.Value" in vba and "'   Me.txt名前.Value = \"x\"" in vba
+    assert 'Case "btn保存"' in vba and 'Case "btn閉じる"' not in vba
+    assert 'Public Function 登録の応答(' in vba and 'HTMLフォームを辞書で開く(ThisWorkbook.Path & "\\登録.html", 値)' in vba
+    assert 'Public Function HTMLフォームを辞書で開く(' in hf._VBA_MODULE
+
+
 def test_table_macro_plain_range():
     fields = hf.build_fields(_cols(), {2: (2, 2)})
     vba = hf.table_macro('HF_日報', '日報をHTMLで入力', '日報の入力', '日報_入力.html', '日報', 'A1:F3', fields,

@@ -73,6 +73,13 @@ py vba_manager.py html-form-shot form.html [名前=値 ...]           # 本物�
 py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...] [--cancel] [--keep]   # 本物の窓で決定（かキャンセル）まで通し、変わったセルを返して元に戻す
 ```
 
+- 今ある UserForm を置き換える: `py vba_manager.py html-form-from-userform フォーム名 [--ask ボタン名 ...] [--png] [--test]`。
+  フォームは開いているどのブックからでも読むだけで、HTML とマクロ（`HF_名前` の `名前をHTMLで開く`）は今のブックに置く。
+  位置と大きさは元のまま（pt→px）、フレーム・マルチページは入れ子、元で見えない物は隠す。欄の name は元のコントロール名
+  （`結果("txt名前")` が元の `Me.txt名前`）、オプションボタンは組の名前で選んだボタン名、押したボタンは `結果("押したボタン")`。
+  Cancel か「閉じる・キャンセル」の字のボタンはキャンセル、`--ask` のボタンは開いたまま頼む、ほかは決定。初めの値は
+  `HTMLフォームを辞書で開く(パス, 辞書)` に元の値で並べ、元の UserForm_Initialize と各 _Click の中身をコメントで移す場所に添える。
+  TabStrip・Image・スピン等と Change などのイベントは写さず、返事に並べる（手で足す）。
 - 開いたまま Excel に頼む（引く・登録して続ける）: HTML に `<button type="button" data-ask="頼み">`（`data-check` で送る前に入力を確かめる）、
   VBA は `HTMLフォームを開く` に `"__応答", "'ブック'!モジュール.関数"` を足し、`Public Function 名前(ByVal 頼み As String, ByVal 値 As Object) As Object`
   で答えの Dictionary を返す（名前→値で欄に入る・`名前_list` で選択肢・`__message` 知らせ・`__error` 困ったこと・`__clear="1"` 空に・`__focus`）。

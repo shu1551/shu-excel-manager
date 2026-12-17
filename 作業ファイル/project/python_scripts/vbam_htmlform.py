@@ -6,6 +6,7 @@ VBA の部品（モジュール HtmlForm）と HTML の部品（script）が対�
 
   html-form-module      部品をブックに入れる・新しくする（--html で HTML の部品の script も新しく）
   html-form-from-table  表の見出しと中身から、HTML の入力フォームと 1 行足すマクロを作る
+  html-form-from-userform  今ある UserForm の配置から、同じ並びの HTML と開くマクロを作る（元のイベントの中身はコメントで添える）
   html-form-shot        HTML フォームを写真にする（Edge の headless）
   html-form-test        マクロを本物の窓で走らせ、渡した値で決定まで通し、変わったセルを返す（既定は元に戻す）
 
@@ -30,7 +31,7 @@ from urllib.parse import quote, urlencode
 from vbam_core import BACKUP_DIR, SCRIPT_DIR, call_log_write, check_vba_identifier, get_workbook
 
 MODULE_NAME = 'HtmlForm'
-MODULE_VERSION = '2026-12-18e'
+MODULE_VERSION = '2026-12-18f'
 TEMPLATE_FILE = 'htmlform_template.html'
 SHOT_FILE = os.path.join(SCRIPT_DIR, '_last_html_form.png')
 # --app の窓の枠（窓の大きさから中の大きさを出す。Windows 11 で resizeTo(460, 480) の中が 452×449・12/18 実測）
@@ -49,7 +50,7 @@ _VBA_MODULE = r'''Attribute VB_Name = "HtmlForm"
 Option Explicit
 
 ' ============================================================
-'  HTMLフォーム（部品）  版: 2026-12-18e
+'  HTMLフォーム（部品）  版: 2026-12-18f
 '  HTML 1 ファイルを Edge の小さな窓で開き、入力された値を受け取る。
 '  Excel マネージャーの html-form-module が入れ、新しくする部品（ここは書き換えない）。
 '
@@ -112,6 +113,29 @@ Public Function HTMLフォームを開く(ByVal HTMLのパス As String, ParamAr
 
     組 = 渡すもの
     Set HTMLフォームを開く = 窓で受け取る(HTMLのパス, 組, 試し)
+    If Len(試し) > 0 Then SaveSetting "HtmlForm", "Test", "Result", HTMLフォームの結末
+End Function
+
+' 渡すものを Dictionary（名前 → 値）で渡す形。欄が多いときに使う（行の継続 _ は 24 本までなので）。省くなら Nothing
+Public Function HTMLフォームを辞書で開く(ByVal HTMLのパス As String, Optional ByVal 渡すもの As Object = Nothing) As Object
+    Dim 組 As Variant, 鍵 As Variant, i As Long, 試し As String
+
+    試し = GetSetting("HtmlForm", "Test", "Fill", "")
+    If Len(試し) > 0 Then DeleteSetting "HtmlForm", "Test", "Fill"
+
+    If 渡すもの Is Nothing Then
+        組 = Array()
+    ElseIf 渡すもの.Count = 0 Then
+        組 = Array()
+    Else
+        ReDim 組(0 To 渡すもの.Count * 2 - 1)
+        For Each 鍵 In 渡すもの.Keys
+            組(i) = CStr(鍵)
+            If IsObject(渡すもの(鍵)) Then Set 組(i + 1) = 渡すもの(鍵) Else 組(i + 1) = 渡すもの(鍵)
+            i = i + 2
+        Next 鍵
+    End If
+    Set HTMLフォームを辞書で開く = 窓で受け取る(HTMLのパス, 組, 試し)
     If Len(試し) > 0 Then SaveSetting "HtmlForm", "Test", "Result", HTMLフォームの結末
 End Function
 
@@ -626,7 +650,7 @@ PART_SCRIPT = r'''<script>
    ・data-ask="頼み" のボタンは、窓を閉じずに Excel に頼む（入力を添えて送り、答えで欄が埋まる・知らせが出る）。
      data-check を付けると送る前に入力を確かめる。自分の script からは window.htmlFormAsk(頼み, {名前: 値})。
      答えを受けたときに何かしたければ window.htmlFormOnAnswer = 答え => { ... }
-   ・この script は Excel マネージャーの html-form-module --html で新しい版に入れ替えられる（版: 2026-12-18e） */
+   ・この script は Excel マネージャーの html-form-module --html で新しい版に入れ替えられる（版: 2026-12-18f） */
 (() => {
   const SEP = '\u001f';
   const params = new URLSearchParams(location.hash.slice(1));
@@ -1927,6 +1951,426 @@ def cmd_html_form_from_table(args):
     if getattr(args, 'test_flag', False):
         print('\n--- 続けて html-form-test ---')
         ok = _run_test(macro, sample_pairs(fields), cancel=False, keep=False) and ok
+    return ok
+
+
+# ---------------------------------------------------------------- UserForm → HTML
+# 元のフォームの位置と大きさ（pt）をそのまま px に写す。欄の name は元のコントロール名（結果("txt名前") が Me.txt名前）
+_PT = 4 / 3
+_UF_KINDS = ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'OptionButton', 'ToggleButton', 'CommandButton',
+             'Label', 'Frame', 'MultiPage')
+_CANCEL_WORDS = ('キャンセル', '閉じる', 'やめる', '中止', '戻る', 'cancel', 'close')
+_PRESSED = '押したボタン'
+
+_UF_STYLE = '''<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; font: 12px/1.3 "Yu Gothic UI", "Meiryo", sans-serif; background: #f8fafc; color: #1e293b; }
+  .uf { position: relative; }
+  .uf > *, .frame > *, .mpage > * { position: absolute; }
+  .lbl { white-space: pre-wrap; overflow: hidden; }
+  input, select, textarea { font: inherit; padding: 1px 5px; border: 1px solid #94a3b8; border-radius: 4px; background: #fff; }
+  textarea { resize: none; }
+  :focus { outline: 2px solid #2563eb; outline-offset: 0; }
+  button { font: inherit; font-weight: 700; padding: 0 6px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; }
+  button.default { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .chk { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .chk input { margin: 0; }
+  .frame { border: 1px solid #cbd5e1; border-radius: 6px; }
+  .frame > .cap { top: -0.75em; left: 8px; padding: 0 4px; background: #f8fafc; font-weight: 700; }
+  .mp { border: 1px solid #cbd5e1; }
+  .mp > .tabs { position: absolute; left: 0; top: 0; height: 24px; display: flex; gap: 2px; }
+  .mp > .tabs button { border-radius: 6px 6px 0 0; padding: 0 12px; }
+  .mp > .tabs button.on { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .mpage { position: absolute; left: 0; top: 24px; right: 0; bottom: 0; }
+  [data-message] { color: #b91c1c; font-size: 13px; min-height: 20px; padding: 2px 10px; }
+</style>'''
+
+_TABS_SCRIPT = '''<script>
+/* マルチページのタブ（html-form-from-userform が作った） */
+for (const mp of document.querySelectorAll('.mp')) {
+  const tabs = [...mp.querySelectorAll(':scope > .tabs button')];
+  const show = k => {
+    for (const p of mp.querySelectorAll(':scope > .mpage')) p.hidden = p.dataset.page !== k;
+    for (const b of tabs) b.classList.toggle('on', b.dataset.tab === k);
+  };
+  for (const b of tabs) b.addEventListener('click', () => show(b.dataset.tab));
+  show('0');
+}
+</script>'''
+
+
+def _px(v):
+    try:
+        return round(float(v) * _PT)
+    except (TypeError, ValueError):
+        return 0
+
+
+def uf_kind(c):
+    t = c.get('type') or ''
+    return next((k for k in _UF_KINDS if t.startswith(k)), None)
+
+
+def button_role(c, asks=()):
+    """ボタンの役: 'ask'（開いたまま Excel に頼む）・'cancel'（Cancel か「閉じる」などの字）・'submit'（押した名前を添えて決定）"""
+    if c.get('name') in asks:
+        return 'ask'
+    cap = str(c.get('caption') or '').strip().lower()
+    if c.get('cancel') or any(w in cap for w in _CANCEL_WORDS):
+        return 'cancel'
+    return 'submit'
+
+
+def _labels_for(group, ids):
+    """同じ入れ物の中で、欄の左に並ぶか真上にあるラベル → 欄の id（<label for> にして、確かめの知らせに欄の名が出る）"""
+    out = {}
+    boxes = [c for c in group if uf_kind(c) in ('TextBox', 'ComboBox', 'ListBox')]
+    for lb in (c for c in group if uf_kind(c) == 'Label'):
+        l, t, w, h = (float(lb.get(k) or 0) for k in ('left', 'top', 'width', 'height'))
+        best, gap_best = None, None
+        for b in boxes:
+            bl, bt, bw, bh = (float(b.get(k) or 0) for k in ('left', 'top', 'width', 'height'))
+            side = abs((t + h / 2) - (bt + bh / 2)) <= max(h, bh) / 2 and -2 <= bl - (l + w) <= 40
+            above = -2 <= bt - (t + h) <= 12 and bl < l + w and l < bl + bw
+            if side or above:
+                gap = abs(bl - (l + w)) if side else abs(bt - (t + h))
+                if gap_best is None or gap < gap_best:
+                    best, gap_best = b, gap
+        if best is not None:
+            out[lb['name']] = ids[best['name']]
+    return out
+
+
+def userform_html(title, info, controls, asks=()):
+    """UserForm の配置（form_inspect.collect_controls に style・password・value などを足した物）→ (HTML, 写せなかった物)。
+    位置は元のまま（pt → px）、フレームとマルチページは入れ子、ボタンは button_role の役にする"""
+    names = {c['name'] for c in controls if c.get('name')}
+    page_of = {}
+    for c in controls:
+        if uf_kind(c) == 'MultiPage':
+            for k, p in enumerate(c.get('pages') or []):
+                page_of[p['name']] = (c['name'], k)
+    kids, skipped = {}, []
+    for c in controls:
+        if not c.get('name'):
+            continue
+        if uf_kind(c) is None:
+            skipped.append(f"{c['name']}（{c.get('type') or '種類不明'}）")
+            continue
+        p = c.get('parent')
+        kids.setdefault(p if (p in names or p in page_of) else None, []).append(c)
+    for v in kids.values():
+        v.sort(key=lambda c: (c.get('tab_index') if c.get('tab_index') is not None else 999,
+                              float(c.get('top') or 0), float(c.get('left') or 0)))
+    ids = {c['name']: f'u{i}' for i, c in enumerate(controls, 1) if c.get('name')}
+    submits = [c for c in controls if uf_kind(c) == 'CommandButton' and button_role(c, asks) == 'submit']
+    # 既定のボタン（Default）が無いフォームは、Enter だけでは何も押されない（押したボタンは空で返る）
+    default = next((c['name'] for c in submits if c.get('default')), '')
+
+    def box(c, extra=''):
+        s = (f"left:{_px(c.get('left'))}px;top:{_px(c.get('top'))}px;"
+             f"width:{_px(c.get('width'))}px;height:{_px(c.get('height'))}px")
+        if c.get('font_size'):
+            s += f";font-size:{_px(c['font_size'])}px"
+        if c.get('bold'):
+            s += ';font-weight:700'
+        if c.get('visible') is False:          # 元で「見えない」にしてある物（コードで出す物）は隠して置く
+            s += ';display:none'
+        return f' style="{s}{extra}"'
+
+    def emit(key, depth):
+        group = kids.get(key, [])
+        tie = _labels_for(group, ids)
+        pad = '  ' * depth
+        out = []
+        for c in group:
+            k, n, i = uf_kind(c), _esc(c['name']), ids[c['name']]
+            cap = _esc(c.get('caption') or '', False)
+            if k == 'Label':
+                if c['name'] in tie:
+                    out.append(f'{pad}<label class="lbl" for="{tie[c["name"]]}"{box(c)}>{cap}</label>')
+                else:
+                    out.append(f'{pad}<div class="lbl"{box(c)}>{cap}</div>')
+            elif k == 'TextBox':
+                val = _esc(c.get('value') or '')
+                if c.get('multiline'):
+                    out.append(f'{pad}<textarea id="{i}" name="{n}"{box(c)}>{_esc(c.get("value") or "", False)}</textarea>')
+                else:
+                    typ = 'password' if c.get('password') else 'text'
+                    out.append(f'{pad}<input type="{typ}" id="{i}" name="{n}" value="{val}"{box(c)}>')
+            elif k == 'ComboBox':
+                if c.get('style') == 2:
+                    out.append(f'{pad}<select id="{i}" name="{n}"{box(c)}></select>')
+                else:
+                    out.append(f'{pad}<input type="text" id="{i}" name="{n}" list="{i}_list" value="{_esc(c.get("value") or "")}"{box(c)}>')
+                    out.append(f'{pad}<datalist id="{i}_list"></datalist>')
+            elif k == 'ListBox':
+                rows = max(2, int(float(c.get('height') or 30) // ((c.get('font_size') or 9) * 1.4)))
+                out.append(f'{pad}<select id="{i}" name="{n}" size="{rows}"{box(c)}></select>')
+            elif k in ('CheckBox', 'ToggleButton'):
+                on = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
+                out.append(f'{pad}<label class="chk"{box(c)}><input type="checkbox" id="{i}" name="{n}"{on}>{cap}</label>')
+            elif k == 'OptionButton':
+                group_name = _esc(c.get('group') or c.get('parent') or 'option')
+                on = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
+                out.append(f'{pad}<label class="chk"{box(c)}><input type="radio" id="{i}" name="{group_name}" value="{n}"{on}>{cap}</label>')
+            elif k == 'CommandButton':
+                role = button_role(c, asks)
+                if role == 'ask':
+                    out.append(f'{pad}<button type="button" id="{i}" data-ask="{n}"{box(c)}>{cap}</button>')
+                elif role == 'cancel':
+                    out.append(f'{pad}<button type="button" id="{i}" data-cancel{box(c)}>{cap}</button>')
+                else:
+                    cls = ' class="default"' if c['name'] == default else ''
+                    out.append(f'{pad}<button type="submit" id="{i}"{cls}{box(c)} '
+                               f'onclick="this.form.elements[\'{_PRESSED}\'].value=\'{n}\'">{cap}</button>')
+            elif k == 'Frame':
+                out.append(f'{pad}<div class="frame" id="{i}"{box(c)}>')
+                if cap:
+                    out.append(f'{pad}  <span class="cap">{cap}</span>')
+                out += emit(c['name'], depth + 1)
+                out.append(f'{pad}</div>')
+            elif k == 'MultiPage':
+                pages = c.get('pages') or []
+                out.append(f'{pad}<div class="mp" id="{i}"{box(c)}>')
+                out.append(f'{pad}  <div class="tabs">' + ''.join(
+                    f'<button type="button" data-tab="{j}">{_esc(p.get("caption") or p["name"], False)}</button>'
+                    for j, p in enumerate(pages)) + '</div>')
+                for j, p in enumerate(pages):
+                    out.append(f'{pad}  <div class="mpage" data-page="{j}">')
+                    out += emit(p['name'], depth + 2)
+                    out.append(f'{pad}  </div>')
+                out.append(f'{pad}</div>')
+        return out
+
+    iw = _px(info.get('inside_width') or info.get('width') or 300)
+    ih = _px(info.get('inside_height') or info.get('height') or 200)
+    body = emit(None, 2)
+    has_tabs = any(uf_kind(c) == 'MultiPage' for c in controls)
+    doc = ('<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n'
+           f'<!-- html-form-from-userform が UserForm の配置から作った（{date.today():%Y-%m-%d}）。欄の name は元のコントロール名 -->\n'
+           '<title>' + _esc(title, False) + '</title>\n' + _UF_STYLE + '\n</head>\n'
+           f'<body data-width="{max(240, iw) + _FRAME_W}" data-height="{ih + 26 + _FRAME_H}">\n<form>\n'
+           f'  <div class="uf" style="width:{iw}px;height:{ih}px">\n' + '\n'.join(body) + '\n  </div>\n'
+           f'  <input type="hidden" name="{_PRESSED}" value="{_esc(default)}">\n'
+           '  <div data-message></div>\n</form>\n\n'
+           + (_TABS_SCRIPT + '\n' if has_tabs else '') + PART_SCRIPT + '\n</body>\n</html>\n')
+    return doc, skipped
+
+
+def event_bodies(code):
+    """フォームのコード → {Sub の名前: 中身の行}（Sub と End Sub の行は除く）"""
+    out, name, lines = {}, None, []
+    for line in (code or '').splitlines():
+        if name is None:
+            m = re.match(r'\s*(?:Private\s+|Public\s+)?Sub\s+(\w+)\s*\(', line, re.I)
+            if m:
+                name, lines = m.group(1), []
+        elif re.match(r'\s*End\s+Sub\b', line, re.I):
+            out[name] = lines
+            name = None
+        else:
+            lines.append(line.rstrip())
+    return out
+
+
+def _commented(lines, pad, head, limit=40):
+    if not lines:
+        return []
+    body = [f"{pad}' {head}:"] + [f"{pad}'   {x.strip()}" for x in lines[:limit] if x.strip()]
+    if len(lines) > limit:
+        body.append(f"{pad}'   …（残り {len(lines) - limit} 行は元のフォームに）")
+    return body
+
+
+def userform_macro(module, macro, answer, html_file, form, book, controls, asks=(), events=None):
+    """開くマクロの VBA。初めの値は Dictionary で渡し（欄が多くても行の継続に当たらない）、押したボタンごとに
+    元の _Click の中身をコメントで添える。asks のボタンは開いたまま答える関数へ"""
+    q, events = _vb, events or {}
+    fills = [c for c in controls if uf_kind(c) in ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton')]
+    buttons = [c for c in controls if uf_kind(c) == 'CommandButton']
+    submits = [c for c in buttons if button_role(c, asks) == 'submit']
+    asked = [c for c in buttons if button_role(c, asks) == 'ask']
+    lines = [
+        f'Attribute VB_Name = {q(module)}', 'Option Explicit', '',
+        f"' html-form-from-userform が UserForm「{form}」（{book}）から作った（{date.today():%Y-%m-%d}）。画面は同じフォルダの {html_file}",
+        "' 欄の名前は元のコントロール名のまま: 元の Me.txt名前.Value は 結果(\"txt名前\")（チェックは 1 か 0、",
+        "' オプションボタンは組の名前で、選んだボタンの名前が返る）。押したボタンは 結果(\"" + _PRESSED + "\")。",
+        "' 元のイベントの中身は、移す場所にコメントで写してある（Me.名前 を 結果(\"名前\") に読み替えて移す）", '',
+        f'Public Sub {macro}()', '    Dim 値 As Object, 結果 As Object', '',
+        "    ' 初めの値（選択肢は 名前_list に範囲か配列）",
+    ]
+    lines += _commented(events.get('UserForm_Initialize'), '    ', '元の UserForm_Initialize')
+    lines.append('    Set 値 = CreateObject("Scripting.Dictionary")')
+    for c in fills:
+        k, v = uf_kind(c), c.get('value')
+        if k in ('CheckBox', 'ToggleButton'):
+            lines.append(f'    値({q(c["name"])}) = {q("1" if v in (True, 1, -1, "1", "True") else "0")}')
+        else:
+            lines.append(f'    値({q(c["name"])}) = {q("" if v is None else v)}')
+        if k in ('ComboBox', 'ListBox'):
+            src = c.get('row_source')
+            if src:
+                lines.append(f'    Set 値({q(c["name"] + "_list")}) = Range({q(src)})')
+            else:
+                lines.append(f'    値({q(c["name"] + "_list")}) = Array()   \' ← 選択肢を入れる')
+    for g in dict.fromkeys(c.get('group') or c.get('parent') or 'option' for c in controls if uf_kind(c) == 'OptionButton'):
+        on = next((c['name'] for c in controls if uf_kind(c) == 'OptionButton'
+                   and (c.get('group') or c.get('parent') or 'option') == g
+                   and c.get('value') in (True, 1, -1, '1', 'True')), '')
+        lines.append(f'    値({q(g)}) = {q(on)}')
+    if asked:
+        lines.append(f'    値("__応答") = "\'" & ThisWorkbook.Name & "\'!{module}.{answer}"')
+    lines += [f'    Set 結果 = HTMLフォームを辞書で開く(ThisWorkbook.Path & "\\{html_file}", 値)',
+              "    If 結果 Is Nothing Then Exit Sub   ' キャンセル・窓を閉じた（理由は HTMLフォームの結末）", '']
+    if submits:
+        lines.append(f'    Select Case 結果("{_PRESSED}")')
+        for c in submits:
+            lines.append(f'        Case {q(c["name"])}   \' {c.get("caption") or ""}')
+            lines += _commented(events.get(c['name'] + '_Click'), '            ', f'元の {c["name"]}_Click')
+        lines.append('    End Select')
+    lines.append('End Sub')
+    if asked:
+        lines += ['', "' 開いたまま押されたボタンに答える（答えの Dictionary: 名前→値で欄に入る・__message・__error・__clear・__focus）",
+                  f'Public Function {answer}(ByVal 頼み As String, ByVal 値 As Object) As Object',
+                  '    Dim 答え As Object', '    Set 答え = CreateObject("Scripting.Dictionary")', '    Select Case 頼み']
+        for c in asked:
+            lines.append(f'        Case {q(c["name"])}   \' {c.get("caption") or ""}')
+            lines += _commented(events.get(c['name'] + '_Click'), '            ', f'元の {c["name"]}_Click')
+            lines.append(f'            答え("__message") = {q("「" + str(c.get("caption") or c["name"]) + "」を受け取りました。")}')
+        lines += ['    End Select', f'    Set {answer} = 答え', 'End Function']
+    return '\n'.join(lines) + '\n'
+
+
+_UF_EXTRA = {'ComboBox': ('Style', 'RowSource', 'Value'), 'ListBox': ('RowSource',), 'TextBox': ('PasswordChar', 'Value'),
+             'CheckBox': ('Value',), 'ToggleButton': ('Value',), 'OptionButton': ('Value',)}
+
+
+def _uf_extras(comp, controls):
+    """collect_controls に無い属性（コンボの形・行の元・伏せ字・初めの値）を足す"""
+    for c in controls:
+        props = _UF_EXTRA.get(uf_kind(c) or '', ()) + ('Visible',)
+        try:
+            ct = comp.Designer.Controls(c['name'])
+        except Exception:
+            continue
+        for p in props:
+            try:
+                v = getattr(ct, p)
+            except Exception:
+                continue
+            if p == 'Style':
+                c['style'] = int(v)
+            elif p == 'RowSource':
+                c['row_source'] = str(v or '') or None
+            elif p == 'PasswordChar':
+                c['password'] = bool(v)
+            elif p == 'Visible':
+                c['visible'] = bool(v)
+            else:
+                c['value'] = v
+    return controls
+
+
+def cmd_html_form_from_userform(args):
+    """今ある UserForm を HTML に置き換える: html-form-from-userform <フォーム名> [--name 名前] [--ask ボタン名 ...] [--overwrite] [--png] [--test]
+    フォームは開いているどのブックからでも読む（読むだけ）。HTML とマクロは今のブックに置く"""
+    t0 = time.time()
+    pos = list(args.posargs or [])
+    if not pos:
+        print("使い方: html-form-from-userform <フォーム名> [--name 名前] [--ask ボタン名 ...] [--overwrite] [--png] [--test]")
+        return False
+    xl, wb = get_workbook(None)
+    if not wb.Path:
+        print("エラー: ブックを一度保存してください（HTML はブックと同じフォルダに置き、マクロは ThisWorkbook.Path から開きます）")
+        return False
+    import form_inspect
+    comp, owner = form_inspect.find_component_extended(xl, wb, pos[0])
+    if comp is None:
+        forms = [f'{fn}（{bn}）' for fn, bn in form_inspect.find_all_forms_in_books(xl, wb)[:8]]
+        print(f"エラー: フォーム '{pos[0]}' が見つかりません。" + (f" あるのは: {'・'.join(forms)}" if forms else ''))
+        return False
+    if comp.Designer is None:
+        print(f"エラー: フォーム '{comp.Name}' が画面に出ているので配置を読めません（close-form で閉じてから）")
+        return False
+    info = form_inspect.get_form_info(comp)
+    controls = _uf_extras(comp, form_inspect.collect_controls(comp))
+    try:
+        cm = comp.CodeModule
+        code = cm.Lines(1, cm.CountOfLines) if cm.CountOfLines else ''
+    except Exception:
+        code = ''
+    events = event_bodies(code)
+
+    names = {c['name'] for c in controls}
+    asks = list(getattr(args, 'ask', None) or [])
+    bad = [a for a in asks if a not in names]
+    if bad:
+        print(f"エラー: --ask のボタンがありません: {'・'.join(bad)}（ボタンは {'・'.join(c['name'] for c in controls if uf_kind(c) == 'CommandButton')}）")
+        return False
+    base = getattr(args, 'name', None) or comp.Name
+    ident = vba_ident(base, 'フォーム')
+    macro, answer, module = f'{ident}をHTMLで開く', f'{ident}の応答', f'HF_{ident}'[:31]
+    for n in (macro, module):
+        why = check_vba_identifier(n)
+        if why:
+            print(f"エラー: {why}（--name で名前を変えてください）")
+            return False
+    title = str(info.get('caption') or base)
+    html_file = (re.sub(r'[\\/:*?"<>|\s]+', '_', str(base)).strip('_') or 'フォーム') + '.html'
+    html_path = os.path.join(wb.Path, html_file)
+    if os.path.exists(html_path):
+        if not getattr(args, 'overwrite', False):
+            print(f"エラー: {html_path} がもうあります（作り直すなら --overwrite。前のものは控えを取ります）")
+            return False
+        print(f"前の画面の控え: {_backup_file(html_path)}")
+
+    doc, skipped = userform_html(title, info, controls, asks)
+    vba = userform_macro(module, macro, answer, html_file, comp.Name, owner.Name if owner else wb.Name,
+                         controls, asks, events)
+    try:
+        vba.encode('cp932')
+    except UnicodeEncodeError as e:
+        print(f"エラー: VBA に入れられない文字があります（{e.object[e.start:e.end]}）")
+        return False
+    Path(html_path).write_text(doc, encoding='utf-8')
+    st = _ensure_module(wb)
+    if st == 'failed':
+        print("エラー: 部品の HtmlForm を入れられませんでした")
+        return False
+    if not _import_text(wb, vba, module):
+        print("エラー: 開くマクロを入れられませんでした")
+        return False
+
+    sec = round(time.time() - t0, 2)
+    call_log_write('html-form-from-userform', args, sec=sec, ok=True)
+    count = {}
+    for c in controls:
+        k = uf_kind(c)
+        if k:
+            count[k] = count.get(k, 0) + 1
+    roles = {'submit': '決定（押した名前が返る）', 'cancel': 'キャンセル', 'ask': '開いたまま Excel に頼む'}
+    print(f"===== html-form-from-userform: {comp.Name}（{owner.Name if owner else wb.Name}）→ HTML（{sec} 秒） =====")
+    print(f"画面: {html_path}（窓の題「{title}」・並びは元のまま）")
+    print('写した物: ' + '・'.join(f'{k} {v}' for k, v in count.items()))
+    for c in controls:
+        if uf_kind(c) == 'CommandButton':
+            print(f"  - {c['name']}「{c.get('caption') or ''}」: {roles[button_role(c, asks)]}"
+                  + ('・元の _Click をコメントで添えた' if events.get(c['name'] + '_Click') else ''))
+    if skipped:
+        print(f"写せなかった物: {'・'.join(skipped)}（HTML に手で足す）")
+    others = sorted(n for n in events if n != 'UserForm_Initialize' and not n.endswith('_Click'))
+    if others:
+        print(f"移していないイベント: {'・'.join(others[:12])}{' ほか' if len(others) > 12 else ''}（Change などは HTML の script か、開いたままの頼みで）")
+    print(f"マクロ: {module}.{macro}" + (f"・{module}.{answer}（開いたままの頼み）" if asks else '')
+          + f"／部品 {MODULE_NAME}: {_MODULE_WORDS[st]}")
+    print(f"次の手: html-form-shot {_quote_arg(html_path)} で見る／html-form-test {macro} で通す")
+    ok = True
+    if getattr(args, 'png', False):
+        ok = _shot(html_path, [], None) and ok
+    if getattr(args, 'test_flag', False):
+        print('\n--- 続けて html-form-test ---')
+        ok = _run_test(macro, [], cancel=False, keep=False) and ok
     return ok
 
 

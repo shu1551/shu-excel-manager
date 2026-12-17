@@ -147,7 +147,7 @@ from vbam_build import *  # noqa: F401,F403
 from vbam_formbuild import *
 from vbam_formtest import cmd_form_test  # noqa: F401,F403
 from vbam_htmlform import (cmd_html_form_module, cmd_html_form_from_table,  # noqa: F401  (2026-12-18 HTML のフォーム)
-                           cmd_html_form_shot, cmd_html_form_test)
+                           cmd_html_form_from_userform, cmd_html_form_shot, cmd_html_form_test)
 from vbam_devtools import *  # noqa: F401,F403  (2026-09-16 職場向け VBA ツール作りの手)
 from vbam_lineage import *  # noqa: F401,F403  (2026-09-17 系譜と閉じたブック: versions・history・list-file・grep-files・export-file)
 from vbam_audit import *  # noqa: F401,F403  (2026-09-17 数式・データ総合診断エンジン)
@@ -1066,6 +1066,13 @@ def build_parser():
     # HTML のフォーム（2026-12-18）: 部品・表から作る・写真・本物の窓で通す
     p = sub.add_parser("html-form-module", help="HTMLフォームの部品（VBA の HtmlForm）を入れる・新しくする（--html なしでも雛形を置く）")
     p.add_argument("posargs", nargs="*", help="[部品の script を新しくする HTML ...]")
+    p = sub.add_parser("html-form-from-userform", help="今ある UserForm の配置から、同じ並びの HTML と開くマクロを作る")
+    p.add_argument("posargs", nargs="*", help="<フォーム名>")
+    p.add_argument("--name", default=None, help="名前（既定はフォーム名）")
+    p.add_argument("--ask", action="append", default=[], help="開いたまま Excel に頼むボタンの名前（何度でも）")
+    p.add_argument("--overwrite", action="store_true", help="同じ名前の HTML を作り直す（控えを取る）")
+    p.add_argument("--png", action="store_true", help="作った画面を写真に")
+    p.add_argument("--test", dest="test_flag", action="store_true", help="続けて html-form-test で決定まで通す")
     p = sub.add_parser("html-form-from-table", help="表の見出しと中身から HTML の入力フォームと 1 行足すマクロを作る")
     p.add_argument("posargs", nargs="*", help="[table_name | range]")
     p.add_argument("--name", default=None, help="フォームの名前（既定はテーブル名かシート名）")
@@ -2594,6 +2601,7 @@ def _raw_command_table():
         "form-from-table":   cmd_form_from_table,
         "html-form-module":  cmd_html_form_module,
         "html-form-from-table": cmd_html_form_from_table,
+        "html-form-from-userform": cmd_html_form_from_userform,
         "html-form-shot":    cmd_html_form_shot,
         "html-form-test":    cmd_html_form_test,
         "create-sample-table": cmd_create_sample_table,

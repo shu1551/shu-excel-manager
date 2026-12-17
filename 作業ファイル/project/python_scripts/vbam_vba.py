@@ -1370,6 +1370,7 @@ _CAPABILITIES = {
         ("form-build", "設計図（JSON）からフォームを組む（--sample/--dry-run/--png/--stub）"),
         ("form-from-table", "表の見出しと中身から入力フォームの設計図を作る（--build で構築）"),
         ("html-form-from-table", "表から HTML の入力フォーム（Edge の窓）と 1 行足すマクロを作る（--png で写真・--test で通す）"),
+        ("html-form-from-userform", "今ある UserForm を HTML に置き換える（配置は元のまま・元の _Click はコメントで添える・--ask で開いたまま頼むボタン）"),
         ("html-form-module", "HTMLフォームの部品（VBA の HtmlForm）を入れる・新しくする（HTML を渡すと部品の script も）"),
         ("html-form-shot", "HTML フォームを写真にする（名前=値 で中身を入れて撮れる）"),
         ("html-form-test", "マクロを本物の窓で走らせ、渡した値で決定まで通して変わったセルを返す（既定は戻す・--keep）"),
