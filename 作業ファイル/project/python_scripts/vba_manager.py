@@ -146,6 +146,8 @@ from vbam_form2vba import *  # noqa: F401,F403
 from vbam_build import *  # noqa: F401,F403
 from vbam_formbuild import *
 from vbam_formtest import cmd_form_test  # noqa: F401,F403
+from vbam_htmlform import (cmd_html_form_module, cmd_html_form_from_table,  # noqa: F401  (2026-12-18 HTML のフォーム)
+                           cmd_html_form_shot, cmd_html_form_test)
 from vbam_devtools import *  # noqa: F401,F403  (2026-09-16 職場向け VBA ツール作りの手)
 from vbam_lineage import *  # noqa: F401,F403  (2026-09-17 系譜と閉じたブック: versions・history・list-file・grep-files・export-file)
 from vbam_audit import *  # noqa: F401,F403  (2026-09-17 数式・データ総合診断エンジン)
@@ -1060,6 +1062,23 @@ def build_parser():
     p.add_argument("--test", dest="test_flag", action="store_true", help="組んだ直後に台本を作って form-test を実行")
     p.add_argument("--png", action="store_true", help="実機画像を撮影して保存")
     p.add_argument("--dry-run", dest="dry_run", action="store_true", help="Excel に触らずプレビューのみ")
+
+    # HTML のフォーム（2026-12-18）: 部品・表から作る・写真・本物の窓で通す
+    p = sub.add_parser("html-form-module", help="HTMLフォームの部品（VBA の HtmlForm）を入れる・新しくする（--html なしでも雛形を置く）")
+    p.add_argument("posargs", nargs="*", help="[部品の script を新しくする HTML ...]")
+    p = sub.add_parser("html-form-from-table", help="表の見出しと中身から HTML の入力フォームと 1 行足すマクロを作る")
+    p.add_argument("posargs", nargs="*", help="[table_name | range]")
+    p.add_argument("--name", default=None, help="フォームの名前（既定はテーブル名かシート名）")
+    p.add_argument("--overwrite", action="store_true", help="同じ名前の HTML があれば控えを取って作り直す")
+    p.add_argument("--png", action="store_true", help="作った画面を写真にする")
+    p.add_argument("--test", dest="test_flag", action="store_true", help="作った直後に html-form-test で通す")
+    p = sub.add_parser("html-form-shot", help="HTML フォームを写真にする（名前=値 で中身を入れて撮れる）")
+    p.add_argument("posargs", nargs="*", help="html [名前=値 ...]")
+    p.add_argument("--out", dest="out_opt", default=None, help="写真の置き場")
+    p = sub.add_parser("html-form-test", help="マクロを本物の窓で走らせ、渡した値で決定まで通して変わったセルを返す（既定は戻す）")
+    p.add_argument("posargs", nargs="*", help="マクロ名 [名前=値 ...]")
+    p.add_argument("--cancel", action="store_true", help="決定でなくキャンセルを押す")
+    p.add_argument("--keep", action="store_true", help="変わったセルを戻さずに残す")
 
     p = sub.add_parser("form-test",
                        help="台本（JSON）に従ってフォームの開く・入れる・押す・表を確かめるを自動実行する")
@@ -2572,6 +2591,10 @@ def _raw_command_table():
         "form-test":         cmd_form_test,
         "form-build":        cmd_form_build,
         "form-from-table":   cmd_form_from_table,
+        "html-form-module":  cmd_html_form_module,
+        "html-form-from-table": cmd_html_form_from_table,
+        "html-form-shot":    cmd_html_form_shot,
+        "html-form-test":    cmd_html_form_test,
         "create-sample-table": cmd_create_sample_table,
         "form-set":          cmd_form_set,
         "form-lint":         cmd_form_lint,

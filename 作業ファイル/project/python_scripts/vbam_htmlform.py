@@ -1,0 +1,1596 @@
+"""vbam_htmlform.py - HTML のユーザーフォーム（2026-12-18）
+
+Excel の UserForm の代わりに、HTML 1 枚を Edge の小さな窓（--app）で開いて入力を受け取る。
+受け渡しはクリップボード（目印 HTMLFORM:<nonce>:OK|CANCEL|ERROR）。
+VBA の部品（モジュール HtmlForm）と HTML の部品（script）が対になる。
+
+  html-form-module      部品をブックに入れる・新しくする（--html で HTML の部品の script も新しく）
+  html-form-from-table  表の見出しと中身から、HTML の入力フォームと 1 行足すマクロを作る
+  html-form-shot        HTML フォームを写真にする（Edge の headless）
+  html-form-test        マクロを本物の窓で走らせ、渡した値で決定まで通し、変わったセルを返す（既定は元に戻す）
+
+試しの口: html-form-test はレジストリ（GetSetting の HtmlForm\\Test\\Fill）に値を置く。
+部品の VBA はそれを 1 回だけ読んで消し、URL の __test で画面に渡し、Edge を別の置き場と口（Port・Profile）で開く。
+道具はその口（CDP）から Ctrl+Enter を送る＝人がキーで決定するのと同じ通り道（窓が手前に無くても届く）。
+VBA は結末を HtmlForm\\Test\\Result に残す。外の部品（playwright 等）は使わない（CDP の websocket は標準の部品で書いた）。
+"""
+import html as _html
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import quote, urlencode
+
+from vbam_core import BACKUP_DIR, SCRIPT_DIR, call_log_write, check_vba_identifier, get_workbook
+
+MODULE_NAME = 'HtmlForm'
+MODULE_VERSION = '2026-12-18c'
+TEMPLATE_FILE = 'htmlform_template.html'
+SHOT_FILE = os.path.join(SCRIPT_DIR, '_last_html_form.png')
+# --app の窓の枠（窓の大きさから中の大きさを出す。Windows 11 で resizeTo(460, 480) の中が 452×449・12/18 実測）
+_FRAME_W, _FRAME_H = 8, 31
+PART_MARK = '/* ===== HTMLフォームの部品'
+SEP = '\x1f'
+_TEST_KEY = r'Software\VB and VBA Program Settings\HtmlForm\Test'
+_TMP_DIR = os.path.join(SCRIPT_DIR, '_htmlform_tmp')
+_SNAP_MAX = 200_000
+
+
+# ---------------------------------------------------------------- VBA の部品
+# 英語の短い変数名（path・url・s・p など）を使わない。VBA は名前の大文字小文字をブック全体でそろえるので、
+# 取り込んだだけで人のモジュールの .Path が .path に変わる（2026-12-18 実機）。
+_VBA_MODULE = r'''Attribute VB_Name = "HtmlForm"
+Option Explicit
+
+' ============================================================
+'  HTMLフォーム（部品）  版: 2026-12-18c
+'  HTML 1 ファイルを Edge の小さな窓で開き、入力された値を受け取る。
+'  Excel マネージャーの html-form-module が入れ、新しくする部品（ここは書き換えない）。
+'
+'  使い方:
+'    Dim 結果 As Object
+'    Set 結果 = HTMLフォームを開く(ThisWorkbook.Path & "\form.html", _
+'                 "date", Date, _
+'                 "staff_list", Worksheets("リスト").Range("A2:A4"))
+'    If 結果 Is Nothing Then Exit Sub   ' 理由は HTMLフォームの結末
+'    HTMLフォームの値を書く Range("B5"), 結果("staff"), "文字"
+'
+'  ・渡すものは「名前, 値」の組で並べる。名前は HTML の欄の name。
+'  ・「名前_list」に範囲か配列を渡すと、その select の選択肢になる
+'    （入力規則のリストは 入力規則の選択肢(セル) で今の中身を取れる）。
+'  ・日付は yyyy-mm-dd、True/False は 1/0 にして渡す。
+'  ・返るのは name → 文字列 の Dictionary（チェックは "1" / "0"、改行は vbLf）。
+'    キャンセル・窓を閉じたときは Nothing。
+'  ・セルに書くのは HTMLフォームの値を書く（"日付"・"数"・"文字"）。
+'  ・HTML の側は htmlform_template.html の「部品」の script を使う。
+'  ・受け渡しにクリップボードを使う（受け取った後は空にする）。
+' ============================================================
+
+Private Declare PtrSafe Function OpenClipboard Lib "user32" (ByVal hWnd As LongPtr) As Long
+Private Declare PtrSafe Function CloseClipboard Lib "user32" () As Long
+Private Declare PtrSafe Function EmptyClipboard Lib "user32" () As Long
+Private Declare PtrSafe Function GetClipboardData Lib "user32" (ByVal uFormat As Long) As LongPtr
+Private Declare PtrSafe Function GetClipboardSequenceNumber Lib "user32" () As Long
+Private Declare PtrSafe Function GlobalLock Lib "kernel32" (ByVal hMem As LongPtr) As LongPtr
+Private Declare PtrSafe Function GlobalUnlock Lib "kernel32" (ByVal hMem As LongPtr) As Long
+Private Declare PtrSafe Function lstrlenW Lib "kernel32" (ByVal lpString As LongPtr) As Long
+Private Declare PtrSafe Sub CopyMemory Lib "kernel32" Alias "RtlMoveMemory" (ByVal dest As LongPtr, ByVal src As LongPtr, ByVal cb As LongPtr)
+Private Declare PtrSafe Function FindWindowW Lib "user32" (ByVal lpClassName As LongPtr, ByVal lpWindowName As LongPtr) As LongPtr
+Private Declare PtrSafe Function IsWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
+Private Declare PtrSafe Function SetForegroundWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
+Private Declare PtrSafe Function PostMessageW Lib "user32" (ByVal hWnd As LongPtr, ByVal wMsg As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr) As Long
+Private Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal dwMilliseconds As Long)
+
+Private Const CF_UNICODETEXT As Long = 13
+Private Const WM_CLOSE As Long = &H10
+Private Const 窓を待つ秒 As Double = 30
+Private Const 入力を待つ秒 As Double = 3600
+Private Const 試しを待つ秒 As Double = 30
+
+' 最後に開いたフォームがどう終わったか（決定・キャンセル・閉じました・時間切れ など）
+Public HTMLフォームの結末 As String
+
+Private 使用中 As Boolean
+
+Public Function HTMLフォームを開く(ByVal HTMLのパス As String, ParamArray 渡すもの() As Variant) As Object
+    Dim 組 As Variant, 試し As String
+
+    ' Excel マネージャーの html-form-test からの試しの頼み（1 回読んだら消す）
+    試し = GetSetting("HtmlForm", "Test", "Fill", "")
+    If Len(試し) > 0 Then DeleteSetting "HtmlForm", "Test", "Fill"
+
+    組 = 渡すもの
+    Set HTMLフォームを開く = 窓で受け取る(HTMLのパス, 組, 試し)
+    If Len(試し) > 0 Then SaveSetting "HtmlForm", "Test", "Result", HTMLフォームの結末
+End Function
+
+Private Function 窓で受け取る(ByVal HTMLのパス As String, ByVal 組 As Variant, ByVal 試し As String) As Object
+    Dim 題 As String, 目印 As String, アドレス As String, edge As String, 受け取り As String
+    Dim 既に As LongPtr, i As Long, 待つ秒 As Double
+    Dim 試しの口 As String, 試しの置き場 As String, 起こし方 As String
+
+    HTMLフォームの結末 = ""
+    If (UBound(組) - LBound(組) + 1) Mod 2 <> 0 Then
+        Err.Raise 5, "HTMLフォーム", "渡すものは「名前, 値」の組で並べてください。"
+    End If
+    If Not CreateObject("Scripting.FileSystemObject").FileExists(HTMLのパス) Then
+        Err.Raise 53, "HTMLフォーム", "HTML が見つかりません: " & HTMLのパス
+    End If
+    題 = HTMLの題(HTMLのパス)
+    If 題 = "" Then Err.Raise 5, "HTMLフォーム", "HTML に <title> がありません: " & HTMLのパス
+
+    ' 同じフォームが開いたままなら、それを前に出して終わる
+    既に = FindWindowW(0, StrPtr(題))
+    If 使用中 Or 既に <> 0 Then
+        If 既に <> 0 Then SetForegroundWindow 既に
+        HTMLフォームの結末 = "既に開いています"
+        Exit Function
+    End If
+
+    edge = Edgeの場所()
+    If edge = "" Then
+        HTMLフォームの結末 = "Edge が見つかりません"
+        Exit Function
+    End If
+
+    Randomize
+    目印 = Format$(Now, "hhnnss") & Format$(Int(Rnd * 1000000), "000000")
+    アドレス = ファイルのURL(HTMLのパス) & "#nonce=" & 目印
+    For i = LBound(組) To UBound(組) - 1 Step 2
+        アドレス = アドレス & "&" & 符号化(CStr(組(i))) & "=" & 符号化(値の文字(組(i + 1)))
+    Next i
+    待つ秒 = 入力を待つ秒
+    起こし方 = """" & edge & """"
+    If Len(試し) > 0 Then
+        アドレス = アドレス & "&__test=" & 符号化(試し)
+        待つ秒 = 試しを待つ秒
+        ' 道具は Edge を別の置き場とこの口で開かせ、口（CDP）から Ctrl+Enter を送る（人がキーで決定するのと同じ通り道）
+        試しの口 = GetSetting("HtmlForm", "Test", "Port", "")
+        試しの置き場 = GetSetting("HtmlForm", "Test", "Profile", "")
+        If Len(試しの口) > 0 And Len(試しの置き場) > 0 Then
+            起こし方 = 起こし方 & " --user-data-dir=""" & 試しの置き場 & """ --remote-debugging-port=" & 試しの口 _
+                & " --no-first-run --no-default-browser-check"
+        End If
+    End If
+
+    使用中 = True
+    On Error GoTo 失敗
+    Shell 起こし方 & " --app=""" & アドレス & """", vbNormalFocus
+    受け取り = 結果を待つ("HTMLFORM:" & 目印 & ":", 題, 待つ秒)
+    使用中 = False
+    SetForegroundWindow Application.hWnd
+    If 受け取り <> "" Then Set 窓で受け取る = 受け取りを分ける(受け取り)
+    Exit Function
+
+失敗:
+    使用中 = False
+    Err.Raise Err.Number, Err.Source, Err.Description
+End Function
+
+' 目印の付いた文字がクリップボードに来るまで待つ。来なければ空を返し、理由を結末に入れる
+Private Function 結果を待つ(ByVal 頭 As String, ByVal 題 As String, ByVal 待つ秒 As Double) As String
+    Dim 始め As Double, 窓 As LongPtr, 前の番号 As Long, 番号 As Long
+    Dim 中身 As String, 読めた As Boolean, 消えて As Long
+
+    始め = Timer
+    前の番号 = GetClipboardSequenceNumber()
+    Do
+        Sleep 100
+        DoEvents
+
+        ' クリップボードが書き換わったときだけ開いて読む（窓の書き込みとぶつからないように）
+        番号 = GetClipboardSequenceNumber()
+        If 番号 <> 前の番号 Then
+            中身 = クリップボードの文字(読めた)
+            If 読めた Then
+                前の番号 = 番号
+                If Left$(中身, Len(頭)) = 頭 Then
+                    クリップボードを空にする
+                    結果を待つ = Mid$(中身, Len(頭) + 1)
+                    Exit Function
+                End If
+            End If
+        End If
+
+        If 窓 = 0 Then
+            窓 = FindWindowW(0, StrPtr(題))
+            If 窓 <> 0 Then
+                SetForegroundWindow 窓
+            ElseIf 経過秒(始め) > 窓を待つ秒 Then
+                HTMLフォームの結末 = "窓が開きませんでした"
+                Exit Function
+            End If
+        ElseIf IsWindow(窓) = 0 Then
+            ' 閉じた直後に書き込みが届くことがあるので、1 秒ほど待ってから諦める
+            消えて = 消えて + 1
+            If 消えて > 10 Then
+                HTMLフォームの結末 = "閉じました"
+                Exit Function
+            End If
+        End If
+
+        If 経過秒(始め) > 待つ秒 Then
+            If 窓 <> 0 Then
+                If IsWindow(窓) <> 0 Then PostMessageW 窓, WM_CLOSE, 0, 0
+            End If
+            HTMLフォームの結末 = "時間切れ"
+            Exit Function
+        End If
+    Loop
+End Function
+
+' 先頭の行が OK・CANCEL・ERROR（試しで入力の確かめに止まった）。OK のあとに「name<TAB>値」が並ぶ
+Private Function 受け取りを分ける(ByVal 受け取り As String) As Object
+    Dim 行() As String, 対 As Object, i As Long, 区切り位置 As Long
+
+    行 = Split(Replace(受け取り, vbCr, ""), vbLf)
+    Select Case 行(0)
+        Case "OK"
+        Case "ERROR"
+            HTMLフォームの結末 = "入力の確かめで止まりました"
+            For i = 1 To UBound(行)
+                If Left$(行(i), 8) = "message" & vbTab Then
+                    HTMLフォームの結末 = HTMLフォームの結末 & "（" & Replace(Mid$(行(i), 9), 区切り(), " ") & "）"
+                End If
+            Next i
+            Exit Function
+        Case Else
+            HTMLフォームの結末 = "キャンセル"
+            Exit Function
+    End Select
+
+    Set 対 = CreateObject("Scripting.Dictionary")
+    対.CompareMode = vbTextCompare
+    For i = 1 To UBound(行)
+        区切り位置 = InStr(行(i), vbTab)
+        If 区切り位置 > 0 Then 対(Left$(行(i), 区切り位置 - 1)) = Replace(Mid$(行(i), 区切り位置 + 1), 区切り(), vbLf)
+    Next i
+    HTMLフォームの結末 = "決定"
+    Set 受け取りを分ける = 対
+End Function
+
+' 受け取った文字をセルに書く。種類は "日付"・"数"・"文字"（"" は Excel に任せる）。空なら中身を消す
+Public Sub HTMLフォームの値を書く(ByVal セル As Range, ByVal 値 As String, Optional ByVal 種類 As String = "文字")
+    If Len(値) = 0 Then
+        セル.ClearContents
+        Exit Sub
+    End If
+    Select Case 種類
+        Case "日付"
+            If セル.NumberFormat = "General" Then セル.NumberFormat = "yyyy/m/d"
+            セル.Value = CDate(Replace(値, "T", " "))
+        Case "数"
+            セル.Value = CDbl(値)
+        Case "文字"
+            ' 「=」で始まる入力や 001 が式・数にならないように、文字列の書式にしてから書く
+            セル.NumberFormat = "@"
+            セル.Value = 値
+            If InStr(値, vbLf) > 0 Then セル.WrapText = True
+        Case Else
+            セル.Value = 値
+    End Select
+End Sub
+
+' 入力規則（リスト）の選択肢を今の中身で取る。select の「名前_list」に渡す
+Public Function 入力規則の選択肢(ByVal セル As Range) As Variant
+    Dim 規則の種類 As Long, 式 As String, 先 As Variant
+
+    入力規則の選択肢 = Array()
+    規則の種類 = -1
+    On Error Resume Next
+    規則の種類 = セル.Validation.Type
+    式 = セル.Validation.Formula1
+    On Error GoTo 0
+    If 規則の種類 <> 3 Or Len(式) = 0 Then Exit Function    ' 3 = xlValidateList
+
+    If Left$(式, 1) = "=" Then
+        On Error Resume Next
+        Set 先 = セル.Worksheet.Evaluate(Mid$(式, 2))
+        On Error GoTo 0
+        If IsObject(先) Then
+            If Not 先 Is Nothing Then Set 入力規則の選択肢 = 先
+        End If
+    Else
+        入力規則の選択肢 = Split(式, ",")
+    End If
+End Function
+
+Private Function 値の文字(ByVal 値 As Variant) As String
+    Dim 並び As String, 一つ As String, セル As Range, 要素 As Variant
+
+    If IsObject(値) Then
+        If TypeOf 値 Is Range Then
+            If 値.Cells.CountLarge = 1 Then
+                値の文字 = 一つの値(値.Value)
+                Exit Function
+            End If
+            For Each セル In 値.Cells
+                一つ = 一つの値(セル.Value)
+                If Len(一つ) > 0 Then 並び = 並び & 区切り() & 一つ
+            Next セル
+        Else
+            For Each 要素 In 値
+                一つ = 一つの値(要素)
+                If Len(一つ) > 0 Then 並び = 並び & 区切り() & 一つ
+            Next 要素
+        End If
+        値の文字 = Mid$(並び, 2)
+    ElseIf IsArray(値) Then
+        For Each 要素 In 値
+            一つ = 一つの値(要素)
+            If Len(一つ) > 0 Then 並び = 並び & 区切り() & 一つ
+        Next 要素
+        値の文字 = Mid$(並び, 2)
+    Else
+        値の文字 = 一つの値(値)
+    End If
+End Function
+
+Private Function 一つの値(ByVal 値 As Variant) As String
+    If IsError(値) Then Exit Function
+    If IsNull(値) Or IsEmpty(値) Then Exit Function
+    Select Case VarType(値)
+        Case vbDate
+            If 値 = Int(値) Then
+                一つの値 = Format$(値, "yyyy-mm-dd")
+            Else
+                一つの値 = Format$(値, "yyyy-mm-dd") & "T" & Format$(値, "hh:nn")
+            End If
+        Case vbBoolean
+            一つの値 = IIf(値, "1", "0")
+        Case Else
+            一つの値 = CStr(値)
+    End Select
+End Function
+
+Private Function HTMLの題(ByVal ファイル As String) As String
+    Dim 全文 As String, 始 As Long, 終 As Long
+
+    With CreateObject("ADODB.Stream")
+        .Type = 2
+        .Charset = "utf-8"
+        .Open
+        .LoadFromFile ファイル
+        全文 = .ReadText
+        .Close
+    End With
+    始 = InStr(1, 全文, "<title>", vbTextCompare)
+    If 始 = 0 Then Exit Function
+    終 = InStr(始 + 7, 全文, "</title>", vbTextCompare)
+    If 終 = 0 Then Exit Function
+    全文 = Trim$(Mid$(全文, 始 + 7, 終 - 始 - 7))
+    HTMLの題 = Replace(Replace(Replace(全文, "&lt;", "<"), "&gt;", ">"), "&amp;", "&")
+End Function
+
+' 日本語や空白・# を含むパスも、Edge に渡せる file:/// の形にする
+Private Function ファイルのURL(ByVal ファイル As String) As String
+    Dim 部分() As String, 頭 As String, i As Long
+
+    ファイル = CreateObject("Scripting.FileSystemObject").GetAbsolutePathName(ファイル)
+    If Left$(ファイル, 2) = "\\" Then
+        頭 = "file://"
+        部分 = Split(Mid$(ファイル, 3), "\")
+    Else
+        頭 = "file:///"
+        部分 = Split(ファイル, "\")
+    End If
+    For i = 1 To UBound(部分)
+        部分(i) = 符号化(部分(i))
+    Next i
+    ファイルのURL = 頭 & Join(部分, "/")
+End Function
+
+' UTF-8 のパーセント符号化（英数字と - _ . ~ だけそのまま）
+Private Function 符号化(ByVal 元 As String) As String
+    Dim 符号() As Byte, i As Long, 出() As String
+
+    If Len(元) = 0 Then Exit Function
+    With CreateObject("ADODB.Stream")
+        .Type = 2
+        .Charset = "utf-8"
+        .Open
+        .WriteText 元
+        .Position = 0
+        .Type = 1
+        .Position = 3
+        符号 = .Read
+        .Close
+    End With
+    ReDim 出(LBound(符号) To UBound(符号))
+    For i = LBound(符号) To UBound(符号)
+        Select Case 符号(i)
+            Case 48 To 57, 65 To 90, 97 To 122, 45, 46, 95, 126
+                出(i) = Chr$(符号(i))
+            Case Else
+                出(i) = "%" & Right$("0" & Hex$(符号(i)), 2)
+        End Select
+    Next i
+    符号化 = Join(出, "")
+End Function
+
+Private Function Edgeの場所() As String
+    Dim 場所 As Variant
+
+    On Error Resume Next
+    場所 = CreateObject("WScript.Shell").RegRead("HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe\")
+    If Len(場所) = 0 Then 場所 = CreateObject("WScript.Shell").RegRead("HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe\")
+    On Error GoTo 0
+    If Len(場所) = 0 Then
+        場所 = Environ$("ProgramFiles(x86)") & "\Microsoft\Edge\Application\msedge.exe"
+        If Not CreateObject("Scripting.FileSystemObject").FileExists(場所) Then 場所 = ""
+    End If
+    Edgeの場所 = 場所
+End Function
+
+Private Function クリップボードの文字(ByRef 読めた As Boolean) As String
+    Dim 札 As LongPtr, 先頭 As LongPtr, 長さ As Long, 中身 As String
+
+    読めた = False
+    If OpenClipboard(0) = 0 Then Exit Function
+    読めた = True
+    札 = GetClipboardData(CF_UNICODETEXT)
+    If 札 <> 0 Then
+        先頭 = GlobalLock(札)
+        If 先頭 <> 0 Then
+            長さ = lstrlenW(先頭)
+            If 長さ > 0 Then
+                中身 = String$(長さ, vbNullChar)
+                CopyMemory StrPtr(中身), 先頭, 長さ * 2
+            End If
+            GlobalUnlock 札
+        End If
+    End If
+    CloseClipboard
+    クリップボードの文字 = 中身
+End Function
+
+Private Sub クリップボードを空にする()
+    Dim i As Long
+    For i = 1 To 10
+        If OpenClipboard(0) <> 0 Then
+            EmptyClipboard
+            CloseClipboard
+            Exit Sub
+        End If
+        Sleep 20
+    Next i
+End Sub
+
+Private Function 経過秒(ByVal 始め As Double) As Double
+    経過秒 = Timer - 始め
+    If 経過秒 < 0 Then 経過秒 = 経過秒 + 86400   ' 夜中の 0 時をまたいだとき
+End Function
+
+Private Function 区切り() As String
+    区切り = Chr$(31)
+End Function
+'''
+
+
+# ---------------------------------------------------------------- HTML の部品
+_STYLE = '''<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px 22px; font: 14px/1.4 "Yu Gothic UI", "Meiryo", sans-serif; background: #f8fafc; color: #1e293b; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  label { display: block; font-weight: 700; font-size: 13px; margin: 7px 0 2px; }
+  label.check { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+  .req { color: #b91c1c; }
+  input, select, textarea { width: 100%; font: inherit; padding: 5px 9px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; }
+  input[type="checkbox"], input[type="radio"] { width: auto; }
+  textarea { height: 64px; resize: vertical; }
+  :focus { outline: 2px solid #2563eb; outline-offset: 0; }
+  .buttons { display: flex; gap: 10px; justify-content: flex-end; margin-top: 4px; }
+  button { font: inherit; font-weight: 700; padding: 6px 20px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; }
+  button[type="submit"] { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .hint { font-size: 12px; color: #64748b; text-align: right; margin-top: 6px; }
+  [data-message] { color: #b91c1c; font-size: 13px; min-height: 20px; margin-top: 2px; }
+</style>'''
+
+_BUTTONS = '''  <div data-message></div>
+  <div class="buttons">
+    <button type="button" data-cancel>キャンセル</button>
+    <button type="submit">決定</button>
+  </div>
+  <div class="hint">Enter で次の欄 ／ Ctrl+Enter で決定 ／ Esc でキャンセル</div>'''
+
+PART_SCRIPT = r'''<script>
+/* ===== HTMLフォームの部品（Excel の HtmlForm モジュールと対で使う。ここから下は触らない） =====
+   ・欄は <form> の中に置き、name を付ける（その name で Excel に返る。チェックは 1 / 0）
+   ・<button type="submit"> が決定、data-cancel を付けたボタンがキャンセル
+   ・Excel から「名前_list」で渡された値は、同じ name の select（か input の datalist）の選択肢になる
+   ・入力の確かめは required・min などの HTML の仕組みで。足りなければ window.htmlFormCheck を
+     定義し、困る所があれば文言を返す（空を返せば送る）
+   ・Excel から開かずに HTML を直接開くと見本の表示になり、決定しても何も送らない
+   ・Excel マネージャーの html-form-test は __test で値を渡し、試しの Edge の口から Ctrl+Enter を送る。
+     そのときは決定の前に入力を確かめ、だめなら理由を Excel に返す（人のキーと同じ通り道で試す）
+   ・この script は Excel マネージャーの html-form-module --html で新しい版に入れ替えられる（版: 2026-12-18c） */
+(() => {
+  const SEP = '\u001f';
+  const params = new URLSearchParams(location.hash.slice(1));
+  const nonce = params.get('nonce');
+  const test = nonce ? params.get('__test') : null;
+  const form = document.querySelector('form');
+  const message = document.querySelector('[data-message]');
+  const say = text => { if (message) message.textContent = text; else alert(text); };
+  const named = name => [...form.querySelectorAll('[name]')].filter(el => el.name === name);
+
+  function put(name, value) {
+    const els = named(name);
+    for (const el of els) {
+      if (el.type === 'checkbox') el.checked = value === '1' || value === 'true';
+      else if (el.type === 'radio') el.checked = el.value === value;
+      else el.value = value;
+    }
+    return els;
+  }
+
+  // 選択肢を先に入れてから値を入れる（値の方が先だと select に入らない）
+  for (const [key, value] of params) {
+    if (!key.endsWith('_list')) continue;
+    const options = () => value.split(SEP).filter(Boolean).map(v => new Option(v));
+    for (const el of named(key.slice(0, -5))) {
+      if (el.tagName === 'SELECT') el.replaceChildren(...options());
+      else if (el.list) el.list.replaceChildren(...options());
+    }
+  }
+  for (const [key, value] of params) {
+    if (key === 'nonce' || key.startsWith('__') || key.endsWith('_list')) continue;
+    put(key, value);
+  }
+
+  // Excel マネージャーの試し（html-form-test）の値を入れる。合わない所は、押されたときに理由として返す
+  let testProblem = '';
+  if (test !== null) {
+    for (const [k, v] of new URLSearchParams(test)) {
+      if (k.startsWith('__')) continue;
+      const els = put(k, v);
+      if (!els.length) { testProblem = 'その名前の欄がありません: ' + k; break; }
+      if (els.some(el => el.tagName === 'SELECT' && el.value !== v)) { testProblem = '選択肢にありません: ' + k + '=' + v; break; }
+    }
+  }
+
+  function collect() {
+    const out = [];
+    for (const el of form.elements) {
+      if (!el.name || el.disabled || ['button', 'submit', 'reset'].includes(el.type)) continue;
+      if (el.type === 'checkbox') out.push([el.name, el.checked ? '1' : '0']);
+      else if (el.type === 'radio') { if (el.checked) out.push([el.name, el.value]); }
+      else out.push([el.name, el.value]);
+    }
+    return out;
+  }
+
+  // 結果はクリップボードで Excel に渡す。書き終わるのを待ってから閉じる（すぐ閉じると書き込みが消える）
+  let busy = false;
+  async function deliver(status, pairs) {
+    if (busy) return;
+    busy = true;
+    const lines = ['HTMLFORM:' + nonce + ':' + status];
+    for (const [k, v] of pairs) lines.push(k + '\t' + String(v).replace(/\t/g, ' ').replace(/\r?\n/g, SEP));
+    const text = lines.join('\n');
+    let copied = false;
+    try {
+      // 書けないまま止まることがある（押されていないときの許可待ち・12/18 実機）ので、1.5 秒で見切って次の手へ
+      const late = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 1500));
+      await Promise.race([navigator.clipboard.writeText(text), late]);
+      copied = true;
+    } catch (e) {
+      const box = document.createElement('textarea');
+      box.value = text;
+      document.body.appendChild(box);
+      box.select();
+      copied = document.execCommand('copy');
+      box.remove();
+    }
+    if (copied) setTimeout(() => window.close(), 500);
+    else { busy = false; say('Excel に渡せませんでした。もう一度押してください。'); }
+  }
+
+  // 困ったことを知らせる。試しのときは Excel にも返して窓を閉じる
+  function fail(text) {
+    say(text);
+    if (test !== null) deliver('ERROR', [['message', text]]);
+  }
+
+  function send(status) {
+    if (busy) return;
+    if (!nonce) { say('見本の表示です（Excel から開くと送れます）。'); return; }
+    if (status === 'OK' && typeof window.htmlFormCheck === 'function') {
+      const problem = window.htmlFormCheck();
+      if (problem) { fail(problem); return; }
+    }
+    deliver(status, status === 'OK' ? collect() : []);
+  }
+
+  form.addEventListener('submit', e => { e.preventDefault(); send('OK'); });
+  for (const b of document.querySelectorAll('[data-cancel]')) b.addEventListener('click', () => send('CANCEL'));
+  document.addEventListener('keydown', e => {
+    if (e.isComposing) return;  // 日本語の変換中の Enter・Esc は変換のためのもの
+    if (e.key === 'Escape') send('CANCEL');
+    else if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); if (test !== null) testPress(); else form.requestSubmit(); }
+    else if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !['submit', 'button', 'checkbox', 'radio'].includes(e.target.type)) {
+      // Enter は決定ではなく次の欄へ（Excel のフォームと同じ感覚）
+      e.preventDefault();
+      const fields = [...form.elements].filter(el => !el.disabled && el.type !== 'hidden' && el.tabIndex >= 0);
+      fields[fields.indexOf(e.target) + 1]?.focus();
+    }
+  });
+
+  // 試しのときの Ctrl+Enter: 決定（かキャンセル）の前に入力を確かめ、だめなら理由を Excel に返す
+  function testPress() {
+    if (testProblem) return fail(testProblem);
+    if (new URLSearchParams(test).get('__action') === 'cancel') return send('CANCEL');
+    const bad = form.querySelector(':invalid');
+    if (bad) {
+      const label = bad.labels && bad.labels.length ? bad.labels[0].textContent : bad.name;
+      return fail(label.replace('*', '').trim() + ': ' + bad.validationMessage);
+    }
+    form.requestSubmit();
+  }
+
+  // 窓の大きさと位置。表示倍率が大きくても全部見えるように、窓に合わせて中身を縮める
+  function fit() {
+    document.body.style.zoom = 1;
+    const need = document.documentElement.scrollHeight;
+    if (need > innerHeight) document.body.style.zoom = innerHeight / need;
+  }
+  addEventListener('resize', fit);
+  if (nonce) {
+    const w = +document.body.dataset.width || 460;
+    const h = Math.min(screen.availHeight, +document.body.dataset.height || 640);
+    resizeTo(w, h);
+    moveTo((screen.availWidth - w) / 2, (screen.availHeight - h) / 2);
+  }
+  setTimeout(fit, 200);
+  (form.querySelector('[autofocus]') || form.querySelector('input, select, textarea'))?.focus();
+})();
+</script>'''
+
+_TEMPLATE_BODY = '''  <h1>HTMLフォームの雛形</h1>
+
+  <!-- ここに欄を並べる。name がそのまま Excel に返る名前になる -->
+  <label for="name">名前 <span class="req">*</span></label>
+  <input id="name" name="name" required autofocus>
+
+  <label for="kind">区分</label>
+  <!-- Excel から "kind_list" で範囲か配列を渡すと、ここが選択肢になる -->
+  <select id="kind" name="kind"></select>
+
+  <label class="check"><input type="checkbox" name="done"> 済み</label>
+'''
+
+_TEMPLATE_NOTE = '''<!--
+  HTMLフォームの雛形（Excel マネージャーの html-form-module が置いた）。
+  ・<title> が窓の題。Excel はこの題で窓を見張るので、フォームごとに違う題にする
+  ・<body> の data-width / data-height が窓の大きさ（画面より高いときは中身を縮めて全部見せる）
+  ・欄は <form> の中に。下の「部品」の script は触らない（html-form-module --html で新しい版に替わる）
+  ・Excel 側は HtmlForm モジュールの HTMLフォームを開く() で開き、返った値を HTMLフォームの値を書く で書く
+-->
+'''
+
+
+def _esc(text, quote_attr=True):
+    return _html.escape(str(text), quote=quote_attr)
+
+
+def page(title, inner, width=460, height=640, note=''):
+    """HTML フォーム 1 枚。<title> は引用符を逃がさない（VBA 側の題の読み取りは &lt; &gt; &amp; だけ戻す）"""
+    return ('<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n' + note
+            + '<title>' + _esc(title, False) + '</title>\n' + _STYLE + '\n</head>\n'
+            + f'<body data-width="{int(width)}" data-height="{int(height)}">\n<form>\n'
+            + inner.rstrip('\n') + '\n\n' + _BUTTONS + '\n</form>\n\n' + PART_SCRIPT + '\n</body>\n</html>\n')
+
+
+def template_html():
+    return page('HTMLフォームの雛形', _TEMPLATE_BODY, 460, 420, _TEMPLATE_NOTE)
+
+
+def vba_module_source():
+    """取り込み用の VBA（CRLF）"""
+    return _VBA_MODULE.replace('\r\n', '\n').replace('\n', '\r\n')
+
+
+def module_version(code):
+    m = re.search(r'版:\s*(\S+)', code or '')
+    return m.group(1) if m else None
+
+
+_PART_RE = re.compile(r'<script>\s*/\* ===== HTMLフォームの部品.*?</script>', re.S)
+
+
+def update_part(text):
+    """HTML の部品の script を今の版に入れ替えた全文を返す（部品が無ければ None）"""
+    if not _PART_RE.search(text):
+        return None
+    return _PART_RE.sub(lambda _m: PART_SCRIPT, text, count=1)
+
+
+# ---------------------------------------------------------------- 表から作る
+_IDENT_BAD = re.compile(r'[^0-9A-Za-z_ぁ-ゖァ-ヺー一-鿿々]')
+
+
+def vba_ident(text, fallback='表'):
+    """表名・シート名から VBA の名前に使える形を作る（記号は _・数字や _ で始まるなら頭に fallback）"""
+    s = re.sub(r'_+', '_', _IDENT_BAD.sub('_', str(text or ''))).strip('_') or fallback
+    if not re.match(r'[A-Za-zぁ-ゖァ-ヺー一-鿿々]', s):
+        s = fallback + s
+    return s
+
+
+def unique_names(headers):
+    """見出しを欄の name にする（空白は 1 つに・重複は _2・nonce と「_list」で終わる名前と「__」始まりは避ける）"""
+    seen, out = set(), []
+    for i, h in enumerate(headers, 1):
+        n = re.sub(r'\s+', ' ', str(h if h is not None else '')).strip().lstrip('_') or f'列{i}'
+        if n == 'nonce' or n.endswith('_list'):
+            n += '_'
+        base, k = n, 2
+        while n in seen:
+            n, k = f'{base}_{k}', k + 1
+        seen.add(n)
+        out.append(n)
+    return out
+
+
+def build_fields(cols_spec, list_cells):
+    """analyze_table_columns の列の見立てを、HTML の欄と書き方の種類にする。
+    list_cells: {表の中の列番号: (行, 列)} 入力規則（リスト）が付いたセル（select にして選択肢を Excel から渡す）"""
+    names = unique_names([c.get('header') for c in cols_spec])
+    fields = []
+    for c, name in zip(cols_spec, names):
+        tm = c.get('type_meta')
+        f = {'header': str(c.get('header') or name), 'name': name, 'offset': int(c['col_index']),
+             'required': bool(c.get('required')), 'items': [str(v) for v in (c.get('items') or [])],
+             'list_cell': None, 'default_today': False, 'true': '', 'false': ''}
+        if c.get('control') == 'chk' and isinstance(tm, dict):
+            f.update(control='checkbox', kind='真偽', required=False,
+                     true=str(tm.get('true_val', 'True')), false=str(tm.get('false_val', 'False')))
+        elif c.get('control') == 'combo' and c['col_index'] in list_cells:
+            f.update(control='select', kind='文字', list_cell=tuple(list_cells[c['col_index']]))
+        elif c.get('control') == 'combo':
+            f.update(control='datalist', kind='文字')
+        elif c.get('is_date'):
+            f.update(control='date', kind='日付', default_today=True)
+        elif tm == 'number':
+            f.update(control='number', kind='数')
+        elif c.get('multiline'):
+            f.update(control='textarea', kind='文字')
+        else:
+            f.update(control='text', kind='文字')
+        fields.append(f)
+    return fields
+
+
+def form_html(title, fields):
+    rows = [f'  <h1>{_esc(title, False)}</h1>', '']
+    height = 40 + 24 + 34 + 92
+    for i, f in enumerate(fields, 1):
+        fid, name, label = f'f{i}', _esc(f['name']), _esc(f['header'], False)
+        req = ' required' if f['required'] else ''
+        if f['control'] == 'checkbox':
+            rows.append(f'  <label class="check"><input type="checkbox" id="{fid}" name="{name}"> {label}</label>')
+            height += 32
+            continue
+        star = ' <span class="req">*</span>' if f['required'] else ''
+        rows.append(f'  <label for="{fid}">{label}{star}</label>')
+        if f['control'] == 'select':
+            opts = ''.join(f'<option>{_esc(v, False)}</option>' for v in f['items'])
+            rows.append(f'  <select id="{fid}" name="{name}"{req}>{opts}</select>')
+        elif f['control'] == 'datalist':
+            opts = ''.join(f'<option value="{_esc(v)}">' for v in f['items'])
+            rows.append(f'  <input id="{fid}" name="{name}" list="{fid}_list"{req}><datalist id="{fid}_list">{opts}</datalist>')
+        elif f['control'] == 'textarea':
+            rows.append(f'  <textarea id="{fid}" name="{name}"{req}></textarea>')
+            height += 36
+        else:
+            typ = {'date': 'date', 'number': 'number'}.get(f['control'], 'text')
+            extra = ' step="any"' if typ == 'number' else ''
+            rows.append(f'  <input type="{typ}" id="{fid}" name="{name}"{extra}{req}>')
+        height += 58
+    return page(title, '\n'.join(rows) + '\n', 460, max(320, min(900, height)))
+
+
+def _vb(text):
+    return '"' + str(text).replace('"', '""') + '"'
+
+
+def table_macro(module, macro, title, html_file, sheet, addr, fields, *, list_object=None,
+                header_row=1, first_col=1, last_col=1):
+    """HTML フォームを開いて、表に 1 行足す標準モジュール（.bas の中身・CRLF）"""
+    q = _vb
+    passes = []
+    for f in fields:
+        if f['default_today']:
+            passes.append(f'{q(f["name"])}, Date')
+        if f['list_cell']:
+            r, c = f['list_cell']
+            passes.append(f'{q(f["name"] + "_list")}, 入力規則の選択肢(sh.Cells({r}, {c}))')
+    lines = [
+        f'Attribute VB_Name = {q(module)}', 'Option Explicit', '',
+        f"' html-form-from-table が作った入力マクロ（{date.today():%Y-%m-%d}）。画面は同じフォルダの {html_file}",
+        f"' 表 {sheet}!{addr} の下に 1 行足す。欄の並びと見た目は HTML を、セルへの書き方はこのマクロを直す",
+        '', f'Public Sub {macro}()', '    Dim sh As Worksheet, 結果 As Object, 行 As Range', '',
+        f'    Set sh = ThisWorkbook.Worksheets({q(sheet)})',
+    ]
+    head = f'    Set 結果 = HTMLフォームを開く(ThisWorkbook.Path & {q(chr(92) + html_file)}'
+    if passes:
+        lines.append(head + ', _')
+        lines += [f'        {p}' + (', _' if i < len(passes) - 1 else ')') for i, p in enumerate(passes)]
+    else:
+        lines.append(head + ')')
+    lines += [
+        '    If 結果 Is Nothing Then',
+        '        If HTMLフォームの結末 <> "キャンセル" And HTMLフォームの結末 <> "閉じました" Then',
+        f'            MsgBox "書いていません（" & HTMLフォームの結末 & "）。", vbExclamation, {q(title)}',
+        '        End If', '        Exit Sub', '    End If', '', '    Set 行 = 表の次の行(sh)',
+    ]
+    for f in fields:
+        cell, key = f'行.Cells(1, {f["offset"]})', f'結果({q(f["name"])})'
+        if f['kind'] == '真偽' and f['true'] == 'True':
+            lines.append(f'    {cell}.Value = ({key} = "1")')
+        elif f['kind'] == '真偽':
+            lines.append(f'    HTMLフォームの値を書く {cell}, IIf({key} = "1", {q(f["true"])}, {q(f["false"])}), "文字"')
+        else:
+            lines.append(f'    HTMLフォームの値を書く {cell}, {key}, {q(f["kind"])}')
+    lines += ['End Sub', '']
+    if list_object:
+        lines += [
+            "' テーブルの最後に 1 行足す（式の列と書式はテーブルが引き継ぐ）",
+            'Private Function 表の次の行(ByVal sh As Worksheet) As Range',
+            '    Dim lo As ListObject',
+            f'    Set lo = sh.ListObjects({q(list_object)})',
+            '    If lo.ListRows.Count = 1 Then',
+            '        If Application.WorksheetFunction.CountA(lo.ListRows(1).Range) = 0 Then',
+            '            Set 表の次の行 = lo.ListRows(1).Range',
+            '            Exit Function',
+            '        End If',
+            '    End If',
+            '    Set 表の次の行 = lo.ListRows.Add.Range',
+            'End Function',
+        ]
+    else:
+        lines += [
+            "' 表の最後の行の下に 1 行足す（上の行の書式・式・入力規則を写してから、入れた値で上書きする）",
+            'Private Function 表の次の行(ByVal sh As Worksheet) As Range',
+            f'    Const 見出しの行 As Long = {int(header_row)}, 左の列 As Long = {int(first_col)}, 右の列 As Long = {int(last_col)}',
+            '    Dim 下 As Long, 列 As Long, 最後 As Long',
+            '',
+            '    下 = 見出しの行',
+            '    For 列 = 左の列 To 右の列',
+            '        最後 = sh.Cells(sh.Rows.Count, 列).End(xlUp).Row',
+            '        If 最後 > 下 Then 下 = 最後',
+            '    Next 列',
+            '    If 下 > 見出しの行 Then',
+            '        sh.Range(sh.Cells(下, 左の列), sh.Cells(下, 右の列)).Copy sh.Range(sh.Cells(下 + 1, 左の列), sh.Cells(下 + 1, 右の列))',
+            '    End If',
+            '    Set 表の次の行 = sh.Range(sh.Cells(下 + 1, 左の列), sh.Cells(下 + 1, 右の列))',
+            'End Function',
+        ]
+    return '\r\n'.join(lines) + '\r\n'
+
+
+def sample_pairs(fields):
+    """html-form-from-table --test で入れる値（必須の欄が埋まる・選択肢は今の先頭）"""
+    out = []
+    for f in fields:
+        if f['control'] == 'date':
+            out.append((f['name'], date.today().isoformat()))
+        elif f['control'] == 'number':
+            out.append((f['name'], '1'))
+        elif f['control'] == 'checkbox':
+            out.append((f['name'], '1'))
+        elif f['control'] == 'select':
+            if f['items']:
+                out.append((f['name'], f['items'][0]))
+        else:
+            out.append((f['name'], '試し'))
+    return out
+
+
+# ---------------------------------------------------------------- 試しの口・前後の比べ
+def parse_pairs(items):
+    pairs = []
+    for it in items:
+        if '=' not in it:
+            raise ValueError(f"「名前=値」の形にしてください: {it}")
+        k, v = it.split('=', 1)
+        pairs.append((k.strip(), v))
+    return pairs
+
+
+def fill_string(pairs, cancel=False):
+    pairs = list(pairs) + ([('__action', 'cancel')] if cancel else [])
+    return urlencode(pairs, quote_via=quote) or '__go=1'
+
+
+def _test_clear():
+    import winreg
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, _TEST_KEY)
+    except OSError:
+        pass
+
+
+def _test_set(fill, port=None, profile=None):
+    """試しの値と、試しの Edge を開く口（Port）・置き場（Profile）を部品の VBA に渡す"""
+    import winreg
+    _test_clear()
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _TEST_KEY) as k:
+        winreg.SetValueEx(k, 'Fill', 0, winreg.REG_SZ, fill)
+        if port and profile:
+            winreg.SetValueEx(k, 'Port', 0, winreg.REG_SZ, str(port))
+            winreg.SetValueEx(k, 'Profile', 0, winreg.REG_SZ, profile)
+
+
+class _Cdp:
+    """Edge の CDP に話す最小の websocket（標準の部品だけ。送るのは小さな JSON だけ）"""
+
+    def __init__(self, ws_url, timeout=5):
+        import base64
+        import socket
+        from urllib.parse import urlparse
+        u = urlparse(ws_url)
+        self.sock = socket.create_connection((u.hostname, u.port), timeout=timeout)
+        self.buf, self.n = b'', 0
+        key = base64.b64encode(os.urandom(16)).decode()
+        try:
+            self.sock.sendall((f"GET {u.path} HTTP/1.1\r\nHost: {u.hostname}:{u.port}\r\nUpgrade: websocket\r\n"
+                               f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+            while b'\r\n\r\n' not in self.buf:
+                self.buf += self._recv()
+            head, self.buf = self.buf.split(b'\r\n\r\n', 1)
+            first = head.split(b'\r\n', 1)[0]
+            if b' 101 ' not in first:
+                raise OSError('CDP の口が websocket に応じません: ' + first.decode('latin-1'))
+        except BaseException:
+            self.close()
+            raise
+
+    def _recv(self):
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise OSError('CDP の口が閉じました')
+        return chunk
+
+    def _take(self, n):
+        while len(self.buf) < n:
+            self.buf += self._recv()
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def _frame(self):
+        """(種類, 終わりの枠か, 中身) を 1 枠読む"""
+        import struct
+        b0, b1 = self._take(2)
+        n = b1 & 0x7F
+        if n == 126:
+            n = struct.unpack('>H', self._take(2))[0]
+        elif n == 127:
+            n = struct.unpack('>Q', self._take(8))[0]
+        mask = self._take(4) if b1 & 0x80 else b''
+        data = self._take(n)
+        if mask:
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        return b0 & 0x0F, bool(b0 & 0x80), data
+
+    def call(self, method, params=None):
+        """1 つ頼んで、同じ id の返事を返す（間に来た知らせは読み捨てる）"""
+        import struct
+        self.n += 1
+        data = json.dumps({'id': self.n, 'method': method, 'params': params or {}}).encode()
+        n = len(data)
+        if n < 126:
+            head = struct.pack('>BB', 0x81, 0x80 | n)
+        elif n < 65536:
+            head = struct.pack('>BBH', 0x81, 0x80 | 126, n)
+        else:
+            head = struct.pack('>BBQ', 0x81, 0x80 | 127, n)
+        mask = os.urandom(4)
+        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+        text = b''
+        while True:
+            op, fin, payload = self._frame()
+            if op == 8:
+                raise OSError('CDP の口が閉じました')
+            if op not in (0, 1):
+                continue
+            text += payload
+            if not fin:
+                continue
+            msg, text = json.loads(text), b''
+            if msg.get('id') == self.n:
+                return msg
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def _free_port():
+    import socket
+    s = socket.socket()
+    try:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+    finally:
+        s.close()
+
+
+def _cdp_get(port, path):
+    """試しの Edge の口に HTTP で聞く（127.0.0.1・プロキシを通さない）"""
+    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(f'http://127.0.0.1:{port}{path}', timeout=1) as r:
+        return json.load(r)
+
+
+def _find_page(port, want):
+    """Edge の口から、URL が want に合う page の websocket の番地を探す（まだ無ければ None）"""
+    try:
+        return next((t.get('webSocketDebuggerUrl') for t in _cdp_get(port, '/json/list')
+                     if t.get('type') == 'page' and want(t.get('url', ''))), None)
+    except (OSError, ValueError):
+        return None
+
+
+def _press_by_cdp(stop, info, port):
+    """マクロが試しの口で開いた窓へ、CDP で Ctrl+Enter を送る（人がキーで決定するのと同じ通り道）。
+    押されていない画面はクリップボードに書けずに止まり、窓を手前に出してキーを送る手は
+    ほかのアプリ（Claude など）が手前にいると効かない（どちらも 12/18 実機）。CDP の入力は押されたのと同じに数えられ、
+    窓が手前に無くても届く。送れなかったときは info['cdp_error'] に理由を残す"""
+    end = time.time() + 40
+    ws = None
+    while not stop.is_set() and time.time() < end and not ws:
+        ws = _find_page(port, lambda url: '__test=' in url)
+        if not ws:
+            stop.wait(0.2)
+    if not ws:
+        if not stop.is_set():
+            info['cdp_error'] = '試しの窓が Edge の口に出てきませんでした'
+        return
+    try:
+        cdp = _Cdp(ws)
+        try:
+            while not stop.is_set() and time.time() < end:
+                got = cdp.call('Runtime.evaluate', {'expression': 'document.readyState'})
+                if got.get('result', {}).get('result', {}).get('value') == 'complete':
+                    break
+                stop.wait(0.1)
+            if stop.wait(0.3):   # 画面の script が値を入れ終わるのを待つ
+                return
+            key = {'modifiers': 2, 'windowsVirtualKeyCode': 13, 'code': 'Enter', 'key': 'Enter'}
+            cdp.call('Input.dispatchKeyEvent', {'type': 'rawKeyDown', **key})
+            cdp.call('Input.dispatchKeyEvent', {'type': 'keyUp', **key})
+            info['pressed'] = True
+        finally:
+            cdp.close()
+    except (OSError, ValueError) as e:
+        info['cdp_error'] = str(e) or type(e).__name__
+
+
+def _close_test_edge(port, profile):
+    """試しの Edge を閉じて、別の置き場を消す（窓は決定で自分で閉じるが、残ったときのため）"""
+    try:
+        ws = _cdp_get(port, '/json/version').get('webSocketDebuggerUrl')
+        if ws:
+            cdp = _Cdp(ws, timeout=2)
+            try:
+                cdp.call('Browser.close')
+            finally:
+                cdp.close()
+    except (OSError, ValueError):
+        pass
+    for _ in range(30):   # Edge が置き場を手放すまで少し待つ
+        shutil.rmtree(profile, ignore_errors=True)
+        if not os.path.exists(profile):
+            return
+        time.sleep(0.1)
+
+
+def _test_take():
+    """(読まれずに残った試しの値, 結末) を返して消す"""
+    import winreg
+    got = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _TEST_KEY) as k:
+            for name in ('Fill', 'Result'):
+                try:
+                    got[name] = winreg.QueryValueEx(k, name)[0]
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    _test_clear()
+    return got.get('Fill'), got.get('Result')
+
+
+def _grid(value, rows, cols):
+    if rows == 1 and cols == 1:
+        return [[value]]
+    return [list(r) for r in value]
+
+
+def snapshot(wb):
+    """シートごとの (左上の行, 左上の列, 式の表, 値の表)。大きすぎるシートは None"""
+    snap = {}
+    for ws in wb.Worksheets:
+        ur = ws.UsedRange
+        rows, cols = ur.Rows.Count, ur.Columns.Count
+        if rows * cols > _SNAP_MAX:
+            snap[ws.Name] = None
+            continue
+        snap[ws.Name] = (ur.Row, ur.Column, _grid(ur.Formula, rows, cols), _grid(ur.Value, rows, cols))
+    return snap
+
+
+def _at(snap, r, c, which):
+    if not snap:
+        return ''
+    r0, c0 = snap[0], snap[1]
+    table = snap[2] if which == 'f' else snap[3]
+    i, j = r - r0, c - c0
+    if 0 <= i < len(table) and 0 <= j < len(table[i]):
+        v = table[i][j]
+        return '' if v is None else v
+    return ''
+
+
+def diff(before, after):
+    """変わったセル [(シート, 行, 列, 前の式, 後の式, 前の値, 後の値)]（行・列の順）"""
+    out = []
+    for name, a in after.items():
+        if a is None or (name in before and before[name] is None):
+            continue
+        b = before.get(name)
+        spans = [a] + ([b] if b else [])
+        r_lo = min(s[0] for s in spans)
+        c_lo = min(s[1] for s in spans)
+        r_hi = max(s[0] + len(s[2]) - 1 for s in spans)
+        c_hi = max(s[1] + (len(s[2][0]) if s[2] else 1) - 1 for s in spans)
+        for r in range(r_lo, r_hi + 1):
+            for c in range(c_lo, c_hi + 1):
+                bf, af = _at(b, r, c, 'f'), _at(a, r, c, 'f')
+                if str(bf) != str(af):
+                    out.append((name, r, c, bf, af, _at(b, r, c, 'v'), _at(a, r, c, 'v')))
+    return out
+
+
+def _col(n):
+    s = ''
+    while n:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def _show(v):
+    if v is None or v == '':
+        return '(空)'
+    if hasattr(v, 'year') and hasattr(v, 'hour'):
+        s = f'{v.year}/{v.month}/{v.day}'
+        return s + (f' {v.hour}:{v.minute:02d}' if (v.hour or v.minute) else '')
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    s = str(v).replace('\r', '').replace('\n', '⏎')
+    return s if len(s) <= 40 else s[:39] + '…'
+
+
+def restore(wb, before, changes):
+    """試しで変わったセルを戻す。前の使われた範囲より下に増えた行は、行ごと消す"""
+    by_sheet = {}
+    for ch in changes:
+        by_sheet.setdefault(ch[0], []).append(ch)
+    kept = []
+    for name, items in by_sheet.items():
+        b = before.get(name)
+        if not b:
+            kept.append(name)
+            continue
+        ws = wb.Worksheets(name)
+        last = b[0] + len(b[2]) - 1
+        for _, r, c, bf, *_rest in items:
+            if r > last:
+                continue
+            cell = ws.Cells(r, c)
+            if bf in (None, ''):
+                cell.ClearContents()
+            else:
+                cell.Formula = bf
+        new_rows = sorted({r for _, r, *_rest in items if r > last})
+        if new_rows:
+            ws.Range(f'{new_rows[0]}:{new_rows[-1]}').EntireRow.Delete()
+    return kept
+
+
+# ---------------------------------------------------------------- Excel・Edge に触る手
+def _edge_path():
+    import winreg
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            p = winreg.QueryValue(hive, r'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe')
+            if p and os.path.exists(p):
+                return p
+        except OSError:
+            pass
+    for p in (r'%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe',
+              r'%ProgramFiles%\Microsoft\Edge\Application\msedge.exe'):
+        p = os.path.expandvars(p)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def _import_text(wb, text, name):
+    """VBA の中身を CP932 の .bas にして import-module で入れる（同名は控えを取って置き換え）"""
+    from vbam_vba import cmd_import_module
+    os.makedirs(_TMP_DIR, exist_ok=True)
+    path = os.path.join(_TMP_DIR, name + '.bas')
+    with open(path, 'wb') as f:
+        f.write(text.encode('cp932'))
+    return bool(cmd_import_module(SimpleNamespace(posargs=[path], book_opt=wb.Name, replace=True,
+                                                  yes=True, force=False)))
+
+
+def _ensure_module(wb):
+    """部品の HtmlForm をブックに入れる。'same'（もう今の版）・'added'・'updated'・'failed'"""
+    found, have = False, None
+    for comp in wb.VBProject.VBComponents:
+        if comp.Name.lower() == MODULE_NAME.lower():
+            found = True
+            cm = comp.CodeModule
+            n = cm.CountOfLines
+            have = module_version(cm.Lines(1, min(n, 40)) if n else '')
+            break
+    if have == MODULE_VERSION:
+        return 'same'
+    if not _import_text(wb, vba_module_source(), MODULE_NAME):
+        return 'failed'
+    return 'updated' if found else 'added'
+
+
+def _backup_file(path):
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    stem, ext = os.path.splitext(os.path.basename(path))
+    dest = os.path.join(BACKUP_DIR, f'{stem}_{time.strftime("%Y%m%d_%H%M%S")}{ext}')
+    shutil.copy2(path, dest)
+    return dest
+
+
+def _update_html_part(path):
+    text = Path(path).read_text(encoding='utf-8')
+    new = update_part(text)
+    if new is None:
+        print(f"  {os.path.basename(path)}: 部品の script が見つかりません（雛形から作った HTML だけ新しくできます）")
+        return False
+    if new == text:
+        print(f"  {os.path.basename(path)}: 部品はもう今の版です")
+        return True
+    dest = _backup_file(path)
+    Path(path).write_text(new, encoding='utf-8')
+    print(f"  {os.path.basename(path)}: 部品の script を今の版にしました（控え: {dest}）")
+    return True
+
+
+_MODULE_WORDS = {'same': 'もう今の版です', 'added': '入れました', 'updated': '今の版に入れ替えました（前の版は控えあり）',
+                 'failed': '入れられませんでした'}
+
+
+def cmd_html_form_module(args):
+    """HTMLフォームの部品を入れる: html-form-module [部品を新しくする HTML ...]"""
+    xl, wb = get_workbook(None)
+    st = _ensure_module(wb)
+    print(f"部品 {MODULE_NAME}（版 {MODULE_VERSION}）: {wb.Name} に{_MODULE_WORDS[st]}")
+    if st == 'failed':
+        return False
+    if wb.Path:
+        tpl = os.path.join(wb.Path, TEMPLATE_FILE)
+        if os.path.exists(tpl):
+            print(f"雛形: {tpl}（もうあるので触っていません）")
+        else:
+            Path(tpl).write_text(template_html(), encoding='utf-8')
+            print(f"雛形: {tpl} を置きました（写して欄を書き換えると新しいフォームになります）")
+    else:
+        print("雛形: ブックがまだ保存されていないので置いていません（HTML はブックと同じフォルダに置きます）")
+    ok = True
+    for p in (args.posargs or []):
+        path = _resolve_html(p, wb)
+        if not path:
+            print(f"  {p}: 見つかりません")
+            ok = False
+            continue
+        ok = _update_html_part(path) and ok
+    return ok
+
+
+def _find_table(xl, ws, target):
+    """(範囲, テーブル名) テーブル名・番地・選んでいるセルのテーブル・その周りの表の順に探す"""
+    if target:
+        for lo in ws.ListObjects:
+            if lo.Name.lower() == target.lower():
+                return lo.Range, lo.Name
+        try:
+            return ws.Range(target), None
+        except Exception:
+            return None, None
+    ac = xl.ActiveCell
+    for lo in ws.ListObjects:
+        if xl.Intersect(ac, lo.Range) is not None:
+            return lo.Range, lo.Name
+    rng = ac.CurrentRegion
+    if rng.Cells.Count < 2:
+        rng = ws.UsedRange
+    return rng, None
+
+
+def cmd_html_form_from_table(args):
+    """表から HTML の入力フォームを作る: html-form-from-table [テーブル名|範囲] [--name 名前] [--overwrite] [--png] [--test]"""
+    t0 = time.time()
+    xl, wb = get_workbook(None)
+    ws = wb.ActiveSheet
+    if not wb.Path:
+        print("エラー: ブックを一度保存してください（HTML はブックと同じフォルダに置き、マクロは ThisWorkbook.Path から開きます）")
+        return False
+    pos = list(args.posargs or [])
+    rng, lo_name = _find_table(xl, ws, pos[0] if pos else None)
+    if rng is None or rng.Rows.Count < 1 or rng.Cells.Count < 2:
+        print("エラー: 表の範囲が見つかりません（表の中のセルを選ぶか、テーブル名・番地を渡してください）")
+        return False
+
+    from vbam_formbuild import analyze_table_columns
+    cols_spec, _text_cols, meta = analyze_table_columns(ws, rng, bool(lo_name))
+    if not cols_spec:
+        print("エラー: 入力する列がありません（全部の列が式でした）")
+        return False
+    header_row, first_col = rng.Row, rng.Column
+    last_col = first_col + rng.Columns.Count - 1
+    list_cells = {}
+    for c in cols_spec:
+        if c.get('control') != 'combo':
+            continue
+        cell = (header_row + 1, first_col + c['col_index'] - 1)
+        try:
+            if ws.Cells(*cell).Validation.Type == 3:
+                list_cells[c['col_index']] = cell
+        except Exception:
+            pass
+    fields = build_fields(cols_spec, list_cells)
+
+    base = getattr(args, 'name', None) or lo_name or ws.Name
+    ident = vba_ident(base)
+    macro, module = f'{ident}をHTMLで入力', f'HF_{ident}'[:31]
+    for n in (macro, module):
+        bad = check_vba_identifier(n)
+        if bad:
+            print(f"エラー: {bad}（--name で名前を変えてください）")
+            return False
+    title = f'{base}の入力'
+    html_file = (re.sub(r'[\\/:*?"<>|\s]+', '_', str(base)).strip('_') or '入力') + '_入力.html'
+    html_path = os.path.join(wb.Path, html_file)
+    if os.path.exists(html_path):
+        if not getattr(args, 'overwrite', False):
+            print(f"エラー: {html_path} がもうあります（作り直すなら --overwrite。前のものは控えを取ります）")
+            return False
+        print(f"前の画面の控え: {_backup_file(html_path)}")
+
+    addr = str(rng.Address).replace('$', '')
+    vba = table_macro(module, macro, title, html_file, ws.Name, addr, fields, list_object=lo_name,
+                      header_row=header_row, first_col=first_col, last_col=last_col)
+    try:
+        vba.encode('cp932')
+    except UnicodeEncodeError as e:
+        print(f"エラー: VBA に入れられない文字があります（{e.object[e.start:e.end]}）。--name か見出しを変えてください")
+        return False
+
+    Path(html_path).write_text(form_html(title, fields), encoding='utf-8')
+    st = _ensure_module(wb)
+    if st == 'failed':
+        print("エラー: 部品の HtmlForm を入れられませんでした")
+        return False
+    if not _import_text(wb, vba, module):
+        print("エラー: 入力マクロを入れられませんでした")
+        return False
+
+    sec = round(time.time() - t0, 2)
+    call_log_write('html-form-from-table', args, sec=sec, ok=True)
+    words = {'select': '選択肢（入力規則の今の中身）', 'datalist': '候補つきの文字', 'date': '日付（既定は今日）',
+             'number': '数', 'textarea': '長い文字', 'checkbox': 'チェック', 'text': '文字'}
+    print(f"===== html-form-from-table: {title}（{sec} 秒） =====")
+    print(f"画面: {html_path}（{len(fields)} 項目）")
+    for f in fields:
+        print(f"  - {f['name']}: {words[f['control']]}{' [必須]' if f['required'] else ''}")
+    if meta.get('formula_columns'):
+        print(f"  （式の列 {len(meta['formula_columns'])} 本は画面に出さず、上の行の式を写します）")
+    print(f"マクロ: {module}.{macro}（表 {ws.Name}!{addr} の下に 1 行足す）／部品 {MODULE_NAME}: {_MODULE_WORDS[st]}")
+    sample = ' '.join(_quote_arg(f'{k}={v}') for k, v in sample_pairs(fields))
+    print(f"次の手: html-form-shot {_quote_arg(html_path)} で見る／html-form-test {macro} {sample} で通す")
+
+    ok = True
+    if getattr(args, 'png', False):
+        ok = _shot(html_path, [], None) and ok
+    if getattr(args, 'test_flag', False):
+        print('\n--- 続けて html-form-test ---')
+        ok = _run_test(macro, sample_pairs(fields), cancel=False, keep=False) and ok
+    return ok
+
+
+def _quote_arg(s):
+    return f'"{s}"' if re.search(r'\s', s) else s
+
+
+def _resolve_html(p, wb=None):
+    if os.path.isfile(p):
+        return os.path.abspath(p)
+    try:
+        if wb is None:
+            _xl, wb = get_workbook(None)
+        if wb.Path and os.path.isfile(os.path.join(wb.Path, p)):
+            return os.path.join(wb.Path, p)
+    except Exception:
+        pass
+    return None
+
+
+def _shot(path, pairs, out):
+    """HTML フォームを写真にする。Edge の headless は窓を一定より狭くできず（幅 460 を頼んでも中は 492・12/18 実測）、
+    --window-size と --screenshot だと右が切れる。CDP で中の大きさを本物の窓と同じにしてから撮る"""
+    import base64
+    edge = _edge_path()
+    if not edge:
+        print("エラー: Edge が見つかりません")
+        return False
+    text = Path(path).read_text(encoding='utf-8')
+    mw, mh = re.search(r'data-width="(\d+)"', text), re.search(r'data-height="(\d+)"', text)
+    w, h = (int(mw.group(1)) if mw else 460), (int(mh.group(1)) if mh else 640)
+    vw, vh = max(w - _FRAME_W, 200), max(h - _FRAME_H, 200)
+    pairs = [(k, v.replace(',', SEP) if k.endswith('_list') else v) for k, v in pairs]
+    url = Path(path).as_uri() + ('#' + urlencode(pairs, quote_via=quote) if pairs else '')
+    out = out or SHOT_FILE
+    if os.path.exists(out):
+        os.remove(out)
+    port, profile = _free_port(), tempfile.mkdtemp(prefix='htmlform_shot_')
+    why = ''
+    proc = subprocess.Popen([edge, '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
+                             '--no-default-browser-check', f'--user-data-dir={profile}', f'--remote-debugging-port={port}',
+                             'about:blank'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        ws, end = None, time.time() + 20
+        while not ws and time.time() < end and proc.poll() is None:
+            ws = _find_page(port, lambda u: True)
+            if not ws:
+                time.sleep(0.2)
+        if not ws:
+            why = 'Edge の口につながりませんでした'
+        else:
+            cdp = _Cdp(ws, timeout=10)
+            try:
+                cdp.call('Emulation.setDeviceMetricsOverride',
+                         {'width': vw, 'height': vh, 'deviceScaleFactor': 1, 'mobile': False})
+                cdp.call('Page.navigate', {'url': url})
+                ready = "location.protocol === 'file:' && document.readyState === 'complete'"
+                while time.time() < end:
+                    got = cdp.call('Runtime.evaluate', {'expression': ready})
+                    if got.get('result', {}).get('result', {}).get('value') is True:
+                        break
+                    time.sleep(0.1)
+                time.sleep(0.5)   # 部品の script が中身を窓に合わせる（fit は 0.2 秒後）のを待つ
+                data = cdp.call('Page.captureScreenshot', {'format': 'png'}).get('result', {}).get('data')
+                if data:
+                    Path(out).write_bytes(base64.b64decode(data))
+                else:
+                    why = '写真の返事が空でした'
+            finally:
+                cdp.close()
+    except (OSError, ValueError) as e:
+        why = str(e) or type(e).__name__
+    finally:
+        _close_test_edge(port, profile)
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    if not os.path.exists(out):
+        print(f"エラー: 写真を撮れませんでした（{why or '理由不明'}）")
+        return False
+    print(f"写真: {out}（中 {vw}×{vh}。窓 {w}×{h} は HTML の data-width / data-height）")
+    return True
+
+
+def cmd_html_form_shot(args):
+    """HTML フォームを写真にする: html-form-shot <html> [名前=値 ... 名前_list=a,b] [--out png]"""
+    pos = list(args.posargs or [])
+    if not pos:
+        print("使い方: html-form-shot <html> [名前=値 ...] [名前_list=a,b,c] [--out 写真.png]")
+        return False
+    path = _resolve_html(pos[0])
+    if not path:
+        print(f"エラー: HTML が見つかりません: {pos[0]}")
+        return False
+    try:
+        pairs = parse_pairs(pos[1:])
+    except ValueError as e:
+        print(f"エラー: {e}")
+        return False
+    return _shot(path, pairs, getattr(args, 'out_opt', None))
+
+
+def _run_test(macro, pairs, cancel, keep):
+    import threading
+    from vbam_vba import cmd_run_macro
+    _xl, wb = get_workbook(None)
+    before = snapshot(wb)
+    port, profile = _free_port(), tempfile.mkdtemp(prefix='htmlform_edge_')
+    _test_set(fill_string(pairs, cancel), port, profile)
+    stop, info = threading.Event(), {}
+    presser = threading.Thread(target=_press_by_cdp, args=(stop, info, port), daemon=True)
+    presser.start()
+    try:
+        cmd_run_macro(SimpleNamespace(posargs=[macro], timeout=120))
+    finally:
+        stop.set()
+        presser.join(5)
+        left, result = _test_take()
+        _close_test_edge(port, profile)
+    after = snapshot(wb)
+    changes = diff(before, after)
+
+    expect = 'キャンセル' if cancel else '決定'
+    if left is not None:
+        print("✗ マクロは HTMLフォームを開く を通りませんでした（部品の HtmlForm が古いなら html-form-module で新しくしてください）")
+        ok = False
+    elif result == expect:
+        print(f"✓ {expect}まで通りました")
+        ok = True
+    elif result == '時間切れ' and not info.get('pressed'):
+        why = info.get('cdp_error') or '試しの窓が Edge の口に出てきませんでした'
+        print(f"✗ 試しの窓に Ctrl+Enter を送れませんでした（{why}。部品の HtmlForm が古いなら html-form-module で新しくしてください）")
+        ok = False
+    elif result == '時間切れ':
+        print("✗ Ctrl+Enter を送りましたが画面が応じず、30 秒で閉じました（HTML の部品の script が古いなら html-form-module --html <ファイル>）")
+        ok = False
+    else:
+        print(f"✗ 結末: {result or '（なし）'}")
+        ok = False
+
+    if changes:
+        print(f"変わったセル {len(changes)} 個:")
+        for name, r, c, _bf, _af, bv, av in changes[:20]:
+            print(f"  {name}!{_col(c)}{r}: {_show(bv)} → {_show(av)}")
+        if len(changes) > 20:
+            print(f"  ほか {len(changes) - 20} 個")
+        if keep:
+            print("（--keep なので残しています）")
+        else:
+            kept = restore(wb, before, changes)
+            print("試しで変わったセルは元に戻しました（残すときは --keep）"
+                  + (f"。新しくできたシート {'・'.join(kept)} はそのままです" if kept else ''))
+    else:
+        print("変わったセル: なし")
+    return ok
+
+
+def cmd_html_form_test(args):
+    """マクロを本物の窓で通す: html-form-test <マクロ名> [名前=値 ...] [--cancel] [--keep]"""
+    pos = list(args.posargs or [])
+    if not pos:
+        print("使い方: html-form-test <マクロ名> [名前=値 ...] [--cancel] [--keep]")
+        return False
+    try:
+        pairs = parse_pairs(pos[1:])
+    except ValueError as e:
+        print(f"エラー: {e}")
+        return False
+    t0 = time.time()
+    ok = _run_test(pos[0], pairs, bool(getattr(args, 'cancel', False)), bool(getattr(args, 'keep', False)))
+    call_log_write('html-form-test', args, sec=round(time.time() - t0, 2), ok=ok)
+    return ok
+
+
+__all__ = ['cmd_html_form_module', 'cmd_html_form_from_table', 'cmd_html_form_shot', 'cmd_html_form_test']

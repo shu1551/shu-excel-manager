@@ -1,0 +1,200 @@
+"""html-form-*（HTML のユーザーフォーム・2026-12-18）の試験。Excel・Edge には触らない。"""
+import argparse
+import os
+import re
+import sys
+from urllib.parse import parse_qsl
+
+import pytest
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+import vbam_htmlform as hf  # noqa: E402
+from vbam_core import check_vba_identifier  # noqa: E402
+
+
+def _code_only(vba):
+    """文字列と注釈を除いた VBA（名前だけを見るため）"""
+    out = []
+    for line in vba.splitlines():
+        line = re.sub(r'"[^"]*"', '""', line)
+        out.append(line.split("'", 1)[0])
+    return '\n'.join(out)
+
+
+def _cols():
+    return [
+        {'header': '日付', 'col_index': 1, 'control': 'txt', 'type_meta': 'date', 'items': None,
+         'required': True, 'multiline': False, 'is_date': True},
+        {'header': '担当<者>', 'col_index': 2, 'control': 'combo', 'type_meta': {'type': 'combo'},
+         'items': ['佐藤', '鈴木'], 'required': True, 'multiline': False, 'is_date': False},
+        {'header': '区分', 'col_index': 3, 'control': 'combo', 'type_meta': {'type': 'combo'},
+         'items': ['点検', '修理'], 'required': False, 'multiline': False, 'is_date': False},
+        {'header': '件数', 'col_index': 4, 'control': 'txt', 'type_meta': 'number', 'items': None,
+         'required': True, 'multiline': False, 'is_date': False},
+        {'header': '済', 'col_index': 5, 'control': 'chk',
+         'type_meta': {'type': 'bool', 'true_val': '○', 'false_val': ''}, 'items': None,
+         'required': True, 'multiline': False, 'is_date': False},
+        {'header': '備考', 'col_index': 6, 'control': 'txt', 'type_meta': 'text', 'items': None,
+         'required': False, 'multiline': True, 'is_date': False},
+    ]
+
+
+def test_vba_module_encodes_and_carries_version():
+    src = hf.vba_module_source()
+    src.encode('cp932')
+    assert src.startswith('Attribute VB_Name = "HtmlForm"')
+    assert '\n' not in src.replace('\r\n', '')
+    assert hf.module_version(src) == hf.MODULE_VERSION
+    assert 'GetSetting("HtmlForm", "Test", "Fill"' in src and '&__test=' in src
+
+
+def test_vba_module_avoids_english_names_that_recase_the_book():
+    """VBA は名前の大文字小文字をブック全体でそろえる。path があると人の .Path が .path に化ける（12/18 実機）"""
+    code = _code_only(hf.vba_module_source())
+    for word in ('path', 'url', 'head', 'text', 'value', 'parts', 's', 'p', 'b', 'n', 'v', 't', 'x', 'c', 'd', 'h'):
+        assert not re.search(rf'(?<![\w.]){word}(?!\w)', code, re.I), word
+
+
+def test_template_has_part_with_test_hook():
+    page = hf.template_html()
+    assert hf.PART_MARK in page and '__test' in page and "deliver('ERROR'" in page
+    assert 'testPress()' in page and 'Promise.race' in page        # 試しは Ctrl+Enter で押す・書き込みは見切る
+    assert 'setTimeout(() => {' not in page                        # 画面が自分で押す形（押されていないので書けない）に戻さない
+    src = hf.vba_module_source()
+    assert 'GetSetting("HtmlForm", "Test", "Port", "")' in src and '--remote-debugging-port=' in src
+    assert '<title>HTMLフォームの雛形</title>' in page
+    assert 'navigator.clipboard.writeText' in page and 'setTimeout(() => window.close(), 500)' in page
+
+
+def test_update_part_replaces_only_the_part():
+    old = ('<html><body><form><input name="a"></form>\n<script>\n/* ===== HTMLフォームの部品（古い版） */\n'
+           'old();\n</script>\n<script>keep()</script></body></html>')
+    new = hf.update_part(old)
+    assert new is not None and 'old();' not in new and 'keep()' in new and '<input name="a">' in new
+    assert hf.PART_SCRIPT in new
+    assert hf.update_part(new) == new
+    assert hf.update_part('<html></html>') is None
+
+
+def test_field_names_are_unique_and_avoid_reserved_words():
+    got = hf.unique_names(['日付', '日付', ' 備\n考 ', None, 'nonce', '担当_list', '__x'])
+    assert got == ['日付', '日付_2', '備 考', '列4', 'nonce_', '担当_list_', 'x']
+
+
+def test_form_html_picks_inputs_and_escapes():
+    fields = hf.build_fields(_cols(), {2: (2, 2)})
+    page = hf.form_html('日報の入力', fields)
+    assert '<title>日報の入力</title>' in page
+    assert 'type="date" id="f1" name="日付" required' in page
+    assert '<select id="f2" name="担当&lt;者&gt;" required>' in page      # 入力規則 → select
+    assert 'list="f3_list"' in page                                          # 入力規則なしの少ない種類 → 候補
+    assert 'type="number" id="f4" name="件数" step="any" required' in page
+    assert 'type="checkbox" id="f5"' in page and fields[4]['required'] is False
+    assert '<textarea id="f6" name="備考">' in page
+    assert hf.PART_MARK in page
+
+
+def test_table_macro_plain_range():
+    fields = hf.build_fields(_cols(), {2: (2, 2)})
+    vba = hf.table_macro('HF_日報', '日報をHTMLで入力', '日報の入力', '日報_入力.html', '日報', 'A1:F3', fields,
+                         header_row=1, first_col=1, last_col=6)
+    vba.encode('cp932')
+    assert 'Public Sub 日報をHTMLで入力()' in vba
+    assert '"日付", Date, _' in vba
+    assert '"担当<者>_list", 入力規則の選択肢(sh.Cells(2, 2)))' in vba
+    assert 'HTMLフォームの値を書く 行.Cells(1, 4), 結果("件数"), "数"' in vba
+    assert 'IIf(結果("済") = "1", "○", "")' in vba
+    assert '.Copy sh.Range(' in vba and 'ListRows' not in vba
+    assert 'Const 見出しの行 As Long = 1, 左の列 As Long = 1, 右の列 As Long = 6' in vba
+
+
+def test_table_macro_list_object_and_boolean():
+    cols = _cols()
+    cols[4]['type_meta'] = {'type': 'bool', 'true_val': 'True', 'false_val': 'False'}
+    fields = hf.build_fields(cols, {})
+    vba = hf.table_macro('HF_T', 'TをHTMLで入力', 'Tの入力', 'T_入力.html', 'S', 'B2:G9', fields,
+                         list_object='テーブル1')
+    assert 'sh.ListObjects("テーブル1")' in vba and 'ListRows.Add.Range' in vba
+    assert '行.Cells(1, 5).Value = (結果("済") = "1")' in vba
+    assert '_list' not in vba
+
+
+def test_vba_ident_makes_valid_names():
+    for raw in ('日報', '2026 売上・集計', '___', 'A-B'):
+        assert check_vba_identifier(hf.vba_ident(raw) + 'をHTMLで入力') is None, raw
+
+
+def test_pairs_and_fill_string():
+    assert hf.parse_pairs(['a=1', 'b=x=y']) == [('a', '1'), ('b', 'x=y')]
+    with pytest.raises(ValueError):
+        hf.parse_pairs(['oops'])
+    assert hf.fill_string([], False) == '__go=1'
+    s = hf.fill_string([('件数', '3'), ('備考', 'a b&c')], True)
+    assert parse_qsl(s) == [('件数', '3'), ('備考', 'a b&c'), ('__action', 'cancel')]
+
+
+def test_diff_finds_new_row_and_changed_cell():
+    before = {'日報': (1, 1, [['日付', '件数'], ['46374', '2']], [['日付', '件数'], [46374.0, 2.0]]),
+              '大きい': None}
+    after = {'日報': (1, 1, [['日付', '件数'], ['46374', '5'], ['46375', '3']],
+                      [['日付', '件数'], [46374.0, 5.0], [46375.0, 3.0]]),
+             '大きい': None}
+    got = [(r, c, hf._show(bv), hf._show(av)) for _n, r, c, _bf, _af, bv, av in hf.diff(before, after)]
+    assert got == [(2, 2, '2', '5'), (3, 1, '(空)', '46375'), (3, 2, '(空)', '3')]
+
+
+def test_commands_are_wired():
+    import vba_manager
+    parser = vba_manager.build_parser()
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    table = vba_manager._raw_command_table()
+    for name in ('html-form-module', 'html-form-from-table', 'html-form-shot', 'html-form-test'):
+        assert name in sub.choices and name in table, name
+    opts = {o: a.dest for a in sub.choices['html-form-test']._actions for o in a.option_strings}
+    assert opts['--cancel'] == 'cancel' and opts['--keep'] == 'keep'
+    opts = {o: a.dest for a in sub.choices['html-form-from-table']._actions for o in a.option_strings}
+    assert opts['--test'] == 'test_flag' and opts['--overwrite'] == 'overwrite'
+    from vbam_structure import VALUE_COMMANDS
+    assert 'html-form-test' in VALUE_COMMANDS
+
+
+def test_cdp_websocket_frames_round_trip():
+    """手書きの websocket: 送る枠は文字・覆面付きで長さ 126 以上も通り、返事は分かれた枠でも id で拾う"""
+    import json
+    import socket
+    import struct
+    import threading
+    a, b = socket.socketpair()
+    cdp = object.__new__(hf._Cdp)
+    cdp.sock, cdp.buf, cdp.n = a, b'', 0
+    seen = []
+
+    def server():
+        f = b.makefile('rb')
+        b0, b1 = f.read(2)
+        n = b1 & 0x7F
+        if n == 126:
+            n = struct.unpack('>H', f.read(2))[0]
+        mask = f.read(4)
+        msg = json.loads(bytes(x ^ mask[i % 4] for i, x in enumerate(f.read(n))))
+        seen.append((b0, bool(b1 & 0x80), msg))
+        ev = json.dumps({'method': 'Page.x'}).encode()
+        b.sendall(bytes([0x01, 3]) + ev[:3] + bytes([0x80, len(ev) - 3]) + ev[3:])
+        rep = json.dumps({'id': msg['id'], 'result': {'v': 'ok' * 100}}).encode()
+        b.sendall(struct.pack('>BBH', 0x81, 126, len(rep)) + rep)
+        f.close()
+
+    t = threading.Thread(target=server)
+    t.start()
+    try:
+        got = cdp.call('Runtime.evaluate', {'expression': 'x' * 200})
+    finally:
+        t.join(5)
+        a.close()
+        b.close()
+    assert seen[0][0] == 0x81 and seen[0][1]
+    assert seen[0][2]['method'] == 'Runtime.evaluate' and seen[0][2]['params']['expression'] == 'x' * 200
+    assert got['result']['v'] == 'ok' * 100

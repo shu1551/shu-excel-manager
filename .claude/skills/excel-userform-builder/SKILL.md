@@ -7,6 +7,7 @@ description: >
   「Excel のフォーム」「倍率回転フォーム」「カレンダーフォーム」など、Excel UserForm に関する
   作成・修正・再構築の話をしたときに必ずこのスキルを使うこと。
   フォームのコントロール配置だけでなく、VBA イベントコードの作成も含む。
+  HTML で作る入力フォーム（Edge の小さな窓・html-form-*）もこのスキル。
 ---
 
 # Excel UserForm Builder
@@ -58,6 +59,27 @@ py vba_manager.py form-to-vba <フォーム名> --name 新名 --sub 作成マク
 - 受け取る側には **VBOM（VBA プロジェクト オブジェクト モデルへのアクセス）の信頼設定**が要る。
 - 自分自身のブックで作成マクロを実行しても現存フォームを壊さないよう、生成コードは同名フォームを
   いきなり消さず一度逃がしてから差し替える（削除直後の名前は Excel を閉じるまで VBE が握るため）。
+
+### D. HTML のフォーム（Edge の小さな窓で入力を受け取る）
+UserForm の代わりに、HTML 1 枚を Edge の小さな窓（`--app`）で開き、決定した値を受け取る。
+見た目は HTML と CSS で作れ、.frx も Designer も使わない。受け渡しはクリップボード
+（`HTMLFORM:<目印>:OK|CANCEL|ERROR` の後に `名前<TAB>値` の行）。部品は対になっていて、
+VBA の側がモジュール `HtmlForm`、HTML の側が `<script>` の部品。
+
+```
+py vba_manager.py html-form-from-table 日報!A1:E3 --png --test   # 表の見出しと中身から HTML と 1 行足すマクロを作り、写真を撮り、決定まで通す
+py vba_manager.py html-form-module [form.html]                    # 部品 HtmlForm を入れる・新しくする（HTML を渡すと部品の script も）
+py vba_manager.py html-form-shot form.html [名前=値 ...]           # 本物の窓と同じ中の大きさで写真に
+py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--cancel] [--keep]   # 本物の窓で決定（かキャンセル）まで通し、変わったセルを返して元に戻す
+```
+
+- VBA からは `Set 結果 = HTMLフォームを開く(パス, "名前", 値, "名前_list", 範囲か配列, ...)`。決定なら Dictionary、
+  キャンセル・窓を閉じた・時間切れなら Nothing で、理由は `HTMLフォームの結末` に入る。書くのは `HTMLフォームの値を書く`。
+- 選択肢は `名前_list` で渡す（範囲・配列・`入力規則の選択肢(セル)`）。
+- `<title>` が窓の題。Excel はこの題で窓を見張るので、フォームごとに違う題にする。窓の大きさは `<body>` の `data-width` / `data-height`。
+- 部品の中の名前は日本語にする。英語の `path` などを宣言すると、VBA がブック全体の `.Path` を `.path` に書き換える（2026-12-18 実機）。
+- 押していない画面には、Edge がクリップボードへ書かせない。だから html-form-test は Edge を別の置き場で開き、
+  CDP の口から Ctrl+Enter を送る（人がキーで決定するのと同じ通り道。窓が手前に無くても届く）。
 
 ### 作業前に：表示中のフォームは Designer が取れない
 フォームが画面に出ていると、そのフォームの Designer に触れない＝配置の取得も変更もできない。
