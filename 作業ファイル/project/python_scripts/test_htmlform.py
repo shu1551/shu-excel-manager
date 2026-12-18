@@ -118,6 +118,36 @@ def test_userform_title_geometry_and_needless_lines_move():
     assert "if (data.__title !== undefined) document.title" in doc and "'Left', 'Top', 'Width', 'Height', 'PasswordChar'" in doc
 
 
+def test_userform_tab_and_page_lists_move():
+    """X.Tabs.Clear・Add・Tabs(i).Caption・Pages("名").Index・Pages.Count はマクロが持つ並びを読み書きし、窓には "X.Tabs" で頼む。
+    マルチページのページの足し引きは移せない"""
+    ctrls = [
+        {'name': 'ts', 'type': 'TabStrip', 'left': 0, 'top': 0, 'width': 200, 'height': 30, 'value': 0,
+         'pages': [{'name': 'Tab1', 'caption': '一'}]},
+        {'name': 'mp', 'type': 'MultiPage', 'left': 0, 'top': 40, 'width': 200, 'height': 100, 'value': 0,
+         'pages': [{'name': 'Page1', 'caption': '会話'}, {'name': 'Page2', 'caption': '経過'}]},
+        {'name': 'btnOK', 'type': 'CommandButton', 'left': 8, 'top': 150, 'width': 60, 'height': 20, 'caption': '頭'},
+    ]
+    report = {}
+    vba = hf.userform_macro('HF_頁', '頁をHTMLで開く', '頁の応答', '頁.html', '頁', 'b.xlsm', ctrls, ['btnOK'],
+                            {'UserForm_Initialize': ['    ts.Tabs.Clear', '    ts.Tabs.Add "tA", "あ"', '    ts.Tabs.Add "tB", "い"'],
+                             'btnOK_Click': ['    mp.Value = mp.Pages("Page2").Index',
+                                             '    If 1 < ts.Tabs.Count Then ts.Tabs(1).Caption = "【" & mp.Pages(0).Caption & "】"',
+                                             '    mp.Pages.Add "Page3"']}, report=report)
+    assert '    ts_頁名 = Array("Tab1")' in vba and '    mp_頁題 = Array("会話", "経過")' in vba
+    assert 'ts_頁名 = Array(): ts_頁題 = Array(): 値("ts.Tabs") = Join(ts_頁題, Chr(31))' in vba
+    assert 'HF_頁を足す ts_頁名, ts_頁題, CStr("tA"), CStr("あ"): 値("ts.Tabs") = Join(ts_頁題, Chr(31))' in vba
+    lines = _moved(vba, 'btnOK_Click')
+    assert lines[0] == '答え("mp") = CStr(HF_頁の番号(mp_頁名, "Page2"))'
+    assert lines[1] == ('If 1 < HF_頁の数(ts_頁名) Then ts_頁題(HF_頁の番号(ts_頁名, 1)) = CStr("【" & '
+                        'CStr(mp_頁題(HF_頁の番号(mp_頁名, 0))) & "】"): 答え("ts.Tabs") = Join(ts_頁題, Chr(31))')
+    assert lines[2].startswith("' [移せない] mp.Pages.Add")
+    assert any('マルチページのページは足し引きできない' in w for _p, _l, w in report['notes'])
+    assert 'Private Function HF_頁の番号(' in vba and 'Private Sub HF_頁を足す(' in vba
+    doc, _ = hf.userform_html('頁', {'inside_width': 200, 'inside_height': 180}, ctrls, ['btnOK'])
+    assert "else if (p === 'Tabs')" in doc and "mp.addEventListener('htmlform:tabs'" in doc
+
+
 def test_part_hints_name_the_real_command():
     import inspect
     assert 'html-form-module --html' not in inspect.getsource(hf)   # そんなオプションは無い（引数で HTML を渡す）

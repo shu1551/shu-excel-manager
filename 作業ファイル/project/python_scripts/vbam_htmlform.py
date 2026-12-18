@@ -958,7 +958,7 @@ PART_SCRIPT = r'''<script>
   // 色は Excel の数（赤 + 緑×256 + 青×65536、システムの色は元に戻す）。字の大きさは元と同じ pt（画面の px は 4/3 倍）
   // スピンボタンの Min・Max・SmallChange（"名前.Min" で渡すと、隠し欄の範囲が替わる）
   const PROPS = ['Caption', 'Enabled', 'Visible', 'Locked', 'BackColor', 'ForeColor', 'Font.Bold', 'Font.Italic', 'Font.Size', 'Font.Name',
-                 'Min', 'Max', 'SmallChange', 'Left', 'Top', 'Width', 'Height', 'PasswordChar'];
+                 'Min', 'Max', 'SmallChange', 'Left', 'Top', 'Width', 'Height', 'PasswordChar', 'Tabs'];
   const propOf = key => PROPS.find(p => key.length > p.length + 1 && key.endsWith('.' + p));
   const isProp = key => !!propOf(key);
   const color = v => {
@@ -990,6 +990,21 @@ PART_SCRIPT = r'''<script>
         if (Number.isFinite(n)) box.style[p.toLowerCase()] = Math.round(n * 4 / 3) + 'px';
       }
       else if (p === 'PasswordChar') { if (inner && inner.tagName === 'INPUT') inner.type = v ? 'password' : 'text'; }
+      else if (p === 'Tabs') {     // タブの見出し（元の Tabs.Add・Tabs(i).Caption）。TabStrip は数も替わる
+        const bar = box.querySelector(':scope > .tabs');
+        if (!bar) continue;
+        const caps = v === '' ? [] : v.split('\n');
+        const btns = [...bar.querySelectorAll('button')];
+        if (box.classList.contains('ts')) {
+          while (btns.length > caps.length) btns.pop().remove();
+          while (btns.length < caps.length) {
+            const b = document.createElement('button');
+            b.type = 'button'; b.dataset.tab = String(btns.length); bar.append(b); btns.push(b);
+          }
+        }
+        btns.forEach((b, j) => { if (j < caps.length) b.textContent = caps[j]; });
+        box.dispatchEvent(new Event('htmlform:tabs'));
+      }
       else if (p === 'Min' || p === 'Max' || p === 'SmallChange') {
         const h = box.querySelector('input[type="hidden"]');
         if (h) h.dataset[p === 'SmallChange' ? 'step' : p.toLowerCase()] = v;
@@ -2432,22 +2447,27 @@ _UF_STYLE = '''<style>
 _TABS_SCRIPT = '''<script>
 /* マルチページのタブ（html-form-from-userform が作った） */
 for (const mp of document.querySelectorAll('.mp')) {
-  const tabs = [...mp.querySelectorAll(':scope > .tabs button')];
+  // タブは Excel が足し引きする（元の Tabs.Add・Tabs.Clear）ので、その都度数える
+  const bar = mp.querySelector(':scope > .tabs');
+  const tabs = () => bar ? [...bar.querySelectorAll('button')] : [];
   // 今のページは隠し欄（元の MultiPage1.Value）。タブを押すと change（元の MultiPage1_Change）、Excel が値を入れるとそのページへ
   const value = mp.querySelector(':scope > input[type="hidden"]');
   const show = k => {
     k = String(k);
-    if (!tabs.some(b => b.dataset.tab === k)) k = '0';
+    if (!tabs().some(b => b.dataset.tab === k)) k = '0';
     for (const p of mp.querySelectorAll(':scope > .mpage')) p.hidden = p.dataset.page !== k;
-    for (const b of tabs) b.classList.toggle('on', b.dataset.tab === k);
+    for (const b of tabs()) b.classList.toggle('on', b.dataset.tab === k);
     if (value) value.value = k;
   };
-  for (const b of tabs) b.addEventListener('click', () => {
+  bar?.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
     const was = value ? value.value : '';
     show(b.dataset.tab);
     if (value && value.value !== was) value.dispatchEvent(new Event('change'));
   });
   if (value) value.addEventListener('htmlform:put', () => show(value.value));
+  mp.addEventListener('htmlform:tabs', () => show(value ? value.value : '0'));
   show(value ? value.value || '0' : '0');
 }
 </script>'''
@@ -3048,6 +3068,7 @@ class _Ctx:
         self.prop_reads = set()      # 読んだ欄の性質 (名前, Caption など)。開くときに元のフォームの値を控えに入れる
         self.noop = False            # 今の行に「HTML では変わらない性質」の書き込みがあった（行ごと消すときの訳）
         self.title = ''              # 元のフォームの Caption（Me.Caption を読むときの初めの値）
+        self.pages = []              # タブ・ページの一覧（X.Pages・X.Tabs）を使う MultiPage・TabStrip
         # 列のある一覧（ColumnCount が 2 以上）。コードに List(行, 列) があれば userform_macro が足す
         self.multi = {c['name'] for c in controls if (c.get('columns') or 1) > 1}
         alt = '|'.join(re.escape(n) for n in sorted(self.kinds, key=len, reverse=True)) or '(?!)'
@@ -3058,6 +3079,10 @@ class _Ctx:
     def use_list(self, name):
         if name not in self.lists:
             self.lists.append(name)
+
+    def use_pages(self, name):
+        if name not in self.pages:
+            self.pages.append(name)
 
 
 def _paren_end(code, j):
@@ -3071,6 +3096,84 @@ def _paren_end(code, j):
             if depth == 0:
                 return k
     return -1
+
+
+def _page_exprs(code, ctx, mode, why, keep):
+    """式の中のタブ・ページの一覧を読む所（X.Pages.Count・X.Tabs(i).Caption・X.Pages("名").Index・.Name）を、
+    マクロが持つ X_頁名・X_頁題（名前と見出しの並び）を読む式に。読み替えた式は印 \\x03番号\\x03 にして keep に置く
+    （後の欄の読み替えが、入れた "名前" をもう一度読まないように）"""
+    rx = re.compile(r'(?<![\w.])(?:(?:Me|' + re.escape(ctx.form) + r')\s*\.\s*)?(\w+)\s*\.\s*(Pages|Tabs)\b', re.I)
+    out, pos = [], 0
+    while True:
+        m = rx.search(code, pos)
+        if not m:
+            break
+        name = ctx.canon.get(m.group(1).lower())
+        after = code[m.end():]
+        expr, end = None, m.end()
+        if name and ctx.kinds.get(name) in ('MultiPage', 'TabStrip'):
+            cnt = re.match(r'\s*\.\s*Count\b', after, re.I)
+            if cnt:
+                expr, end = f'HF_頁の数({name}_頁名)', m.end() + cnt.end()
+            elif re.match(r'\s*\(', after):
+                j = m.end() + after.index('(')
+                e = _paren_end(code, j)
+                tail = re.match(r'\s*\.\s*(Index|Caption|Name)\b', code[e + 1:], re.I) if e > 0 else None
+                if tail:
+                    arg, w = _tr_expr(code[j + 1:e], ctx, mode)
+                    if w:
+                        why.append(w)
+                    idx = f'HF_頁の番号({name}_頁名, {arg})'
+                    expr = {'index': idx, 'caption': f'CStr({name}_頁題({idx}))',
+                            'name': f'CStr({name}_頁名({idx}))'}[tail.group(1).lower()]
+                    end = e + 1 + tail.end()
+        if expr is None:
+            out.append(code[pos:m.end()])
+            pos = m.end()
+            continue
+        ctx.use_pages(name)
+        keep.append(expr)
+        out.append(code[pos:m.start()] + f'\x03{len(keep) - 1}\x03')
+        pos = end
+    return ''.join(out) + code[pos:]
+
+
+def _page_stmt(name, coll, rest, ctx, mode):
+    """タブ・ページの一覧を書く文（X.Tabs.Clear・X.Tabs.Add 名, 見出し・X.Tabs(i).Caption = …）→ (新しい文, 訳)。
+    マクロが持つ並びを書き換え、開いている窓には "X.Tabs"（見出しを Chr(31) でつないだ物）で頼む"""
+    if mode['focus'] == 'drop':
+        return None, None
+    ctx.use_pages(name)
+    w = mode['write']
+    send = f': {w}("{name}.Tabs") = Join({name}_頁題, Chr(31))' if w else ''
+    strip = ctx.kinds[name] == 'TabStrip'
+    if re.fullmatch(r'\.\s*Clear', rest, re.I):
+        if not strip:
+            return None, 'マルチページのページは足し引きできない（中の欄ごと作るのは HTML では写せない）'
+        return f'{name}_頁名 = Array(): {name}_頁題 = Array()' + send, None
+    add = re.fullmatch(r'\.\s*Add\b\s*(.*)', rest, re.I)
+    if add:
+        if not strip:
+            return None, 'マルチページのページは足し引きできない（中の欄ごと作るのは HTML では写せない）'
+        a = add.group(1).strip()
+        if a.startswith('(') and _paren_end(a, 0) == len(a) - 1:
+            a = a[1:-1]
+        args = [x.strip() for x in _split_top(a, ',')] if a else []
+        if not 1 <= len(args) <= 2:
+            return None, f'{name}.Tabs.Add の引数（名前と見出しの 2 つまで）が読み替えられない'
+        nm, w1 = _tr_expr(args[0], ctx, mode)
+        cap, w2 = _tr_expr(args[-1], ctx, mode)
+        return (f'HF_頁を足す {name}_頁名, {name}_頁題, CStr({nm}), CStr({cap})' + send,
+                '・'.join(x for x in (w1, w2) if x) or None)
+    if rest.startswith('('):
+        e = _paren_end(rest, 0)
+        tail = re.fullmatch(r'\s*\.\s*Caption\s*=\s*(.+)', rest[e + 1:], re.I) if e > 0 else None
+        if tail:
+            idx, w1 = _tr_expr(rest[1:e], ctx, mode)
+            rhs, w2 = _tr_expr(tail.group(1), ctx, mode)
+            return (f'{name}_頁題(HF_頁の番号({name}_頁名, {idx})) = CStr({rhs})' + send,
+                    '・'.join(x for x in (w1, w2) if x) or None)
+    return None, f'{name}.{coll} のこの使い方は読み替えられない（数・見出し・番号・名前・Add・Clear だけ）'
 
 
 def _list_cells(code, ctx, mode, why):
@@ -3149,7 +3252,10 @@ def _tr_expr(code, ctx, mode):
         return 'HF_性質("__title")'
 
     code = re.sub(r'(?<![\w.])(?:Me|' + re.escape(ctx.form) + r')\s*\.\s*Caption(?!\w)', title, code, flags=re.I)
+    keep = []
+    code = _page_exprs(code, ctx, mode, why, keep)
     out = ctx.ref.sub(rep, _list_cells(code, ctx, mode, why))
+    out = re.sub(r'\x03(\d+)\x03', lambda m: keep[int(m.group(1))], out)
     if re.search(r'(?<![\w.])Me(?!\w)', out, re.I):
         why.append('Me（フォームそのもの）を使っている')
     elif re.search(r'(?<![\w.])' + re.escape(ctx.form) + r'(?!\w)', out):
@@ -3224,6 +3330,10 @@ def _tr_stmt(st, ctx, mode):
         rhs, why = _tr_expr(cap.group(1), ctx, mode)
         w = mode['write']
         return f'{w}("__title") = CStr({rhs}): HF_性質札.Item("__title") = {w}("__title")', why
+    pg = re.match(r'(?:(?:Me|' + form + r')\s*\.\s*)?(\w+)\s*\.\s*(Pages|Tabs)\b\s*(.*)$', s, re.I)
+    if pg and ctx.kinds.get(ctx.canon.get(pg.group(1).lower(), '')) in ('MultiPage', 'TabStrip'):
+        new, why = _page_stmt(ctx.canon[pg.group(1).lower()], pg.group(2), pg.group(3).strip(), ctx, mode)
+        return (st, why) if why else (new, None)
     dyn = _dyn_target(s, ctx, mode)
     if dyn:     # Me.Controls("btn" & i).Caption = … ・Set した変数.BackColor = … は "名前.性質" を式で組む
         key, rest_d, why0 = dyn
@@ -3606,6 +3716,39 @@ def _canon_names(d, names):
         out[nk] = v
     return out
 
+
+_PAGE_HELPERS = '''
+' タブ・ページの一覧（元の X.Pages・X.Tabs）。名前と見出しの並びをこのモジュールが持つ
+Private Function HF_頁の数(ByVal 並び As Variant) As Long
+    If IsArray(並び) Then HF_頁の数 = UBound(並び) - LBound(並び) + 1
+End Function
+
+' 番号か名前で指したタブ・ページ → 番号（0 始まり。名前が無ければ -1）
+Private Function HF_頁の番号(ByVal 名 As Variant, ByVal 指す As Variant) As Long
+    Dim i As Long
+    If VarType(指す) <> vbString Then
+        HF_頁の番号 = CLng(指す)
+        Exit Function
+    End If
+    HF_頁の番号 = -1
+    For i = 0 To HF_頁の数(名) - 1
+        If StrComp(CStr(名(LBound(名) + i)), CStr(指す), vbTextCompare) = 0 Then
+            HF_頁の番号 = i
+            Exit Function
+        End If
+    Next i
+End Function
+
+Private Sub HF_頁を足す(ByRef 名 As Variant, ByRef 題 As Variant, ByVal 新名 As String, ByVal 新題 As String)
+    Dim n As Long
+    n = HF_頁の数(名)
+    If n = 0 Then
+        名 = Array(新名): 題 = Array(新題)
+    Else
+        ReDim Preserve 名(0 To n): ReDim Preserve 題(0 To n)
+        名(n) = 新名: 題(n) = 新題
+    End If
+End Sub'''
 
 _LIST_HELPERS = '''
 ' 一覧（元の ListBox・ComboBox の List・AddItem・RemoveItem・ListCount）を 0 始まりの配列で持つ手伝い。
@@ -4221,6 +4364,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         for n in moved:
             moved[n] = [rec.sub('', x) for x in moved[n]]
     lists = [n for n in ctx.lists if any(f'{n}_並び' in x or f'{n}_選び' in x for b in moved.values() for x in b)]
+    pages = [n for n in ctx.pages if any(f'{n}_頁' in x for b in moved.values() for x in b)]
     field_events = [e for e in field_events if e[2] in moved]
     on = {}
     for k, dom, n in field_events:
@@ -4255,6 +4399,8 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         if uses_props:
             lines.append("Private HF_性質の元 As Object   ' 欄の性質の控え（HF_性質札・この窓で書いた Caption・Visible・Tag など）")
         lines += [f"Private {n}_並び As Variant, {n}_選び As Long   ' 元の {n}.List と ListIndex" for n in lists]
+        lines += [f"Private {n}_頁名 As Variant, {n}_頁題 As Variant   ' 元の {n}.{'Tabs' if ctx.kinds[n] == 'TabStrip' else 'Pages'} の名前と見出し"
+                  for n in pages]
         own = [d for d in decls if d.strip() and not d.strip().startswith("'")
                and not re.match(r'\s*Option\b', d, re.I)]
         if own:
@@ -4279,6 +4425,10 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                 on = {'Visible': c.get('visible') is not False, 'Enabled': c.get('enabled') is not False,
                       'Locked': bool(c.get('locked'))}[p]
                 lines.append(f'    HF_性質札.Item({q(n + "." + p)}) = {q("1" if on else "0")}')
+    for n in pages:    # タブ・ページの一覧は元のフォームで決めてあった物から（開くたびに）
+        pg = ctx.ctl.get(n, {}).get('pages') or []
+        lines.append(f"    {n}_頁名 = Array({', '.join(q(p['name']) for p in pg)})   ' 元の {n} のタブ・ページの名前")
+        lines.append(f"    {n}_頁題 = Array({', '.join(q(str(p.get('caption') or p['name'])) for p in pg)})")
     if 'UserForm_Initialize' not in moved:
         lines += _commented(events.get('UserForm_Initialize'), '    ', '元の UserForm_Initialize')
     lines.append('    Set 値 = CreateObject("Scripting.Dictionary")')
@@ -4421,6 +4571,8 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                 lines += [''] + moved[n]
     if lists:
         lines += _LIST_HELPERS.split('\n')
+    if pages:
+        lines += _PAGE_HELPERS.split('\n')
     if any('HF_今(' in ln for ln in lines):
         lines += _NOW_HELPER.split('\n')
     if uses_props:
