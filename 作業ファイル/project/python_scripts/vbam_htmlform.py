@@ -1970,6 +1970,13 @@ def _find_page(port, want, skip=()):
         return None
 
 
+# 窓の欄の値（data-ctl を持つ欄の value か文字。ボタンは除く）を読む script。子の窓に初めの値が渡ったかを、決定せずに見るため
+_SNAP_JS = ('(() => { const o = {}; for (const el of document.querySelectorAll("[data-ctl]")) { if (el.tagName === "BUTTON") continue; '
+            'const t = el.tagName; let v = (t === "INPUT" || t === "SELECT" || t === "TEXTAREA") ? el.value : el.textContent; '
+            'v = String(v == null ? "" : v).trim().replace(/\\s+/g, " "); if (v) o[el.dataset.ctl] = v.slice(0, 60); } '
+            'return JSON.stringify({title: document.title, values: o}); })()')
+
+
 def _press_by_cdp(stop, info, port):
     """マクロが試しの口で開いた窓へ、CDP で Ctrl+Enter を送る（人がキーで決定するのと同じ通り道）。
     押されていない画面はクリップボードに書けずに止まり、窓を手前に出してキーを送る手は
@@ -1998,7 +2005,7 @@ def _press_page(stop, info, ws):
     # 答えは押せない間も読む（__close の答えはすぐ窓が閉じ、押せるようになるを待つと拾えない・12/18 実機）
     probe = ("(window.htmlFormLastAnswer ? 'A' + JSON.stringify(window.htmlFormLastAnswer) : 'N')"
              " + (document.readyState === 'complete' && window.htmlFormReady !== false ? '1' : '0')")
-    seen = None
+    seen, snapped = None, False
     try:
         cdp = _Cdp(ws)
     except (OSError, ValueError) as e:
@@ -2017,6 +2024,13 @@ def _press_page(stop, info, ws):
                 continue
             if stop.wait(0.3):   # 画面の script が値を入れ終わるのを待つ
                 return
+            if not snapped:      # この窓が出した値を 1 回だけ控える（押す前。子の窓に渡った値を見る）
+                snapped = True
+                try:
+                    got = cdp.call('Runtime.evaluate', {'expression': _SNAP_JS, 'returnByValue': True})
+                    info.setdefault('windows', []).append(json.loads(got['result']['result']['value']))
+                except (KeyError, TypeError, ValueError):
+                    pass
             cdp.call('Input.dispatchKeyEvent', {'type': 'rawKeyDown', **key})
             cdp.call('Input.dispatchKeyEvent', {'type': 'keyUp', **key})
             info['pressed'] = True
@@ -5690,6 +5704,9 @@ def _run_test(macro, pairs, cancel, keep, steps=(), auto_dialog=None, input_text
         print(f"✗ 結末: {result or '（なし）'}")
         ok = False
 
+    for w in info.get('windows', [])[1:]:     # 決定で開いた子の窓が、開いたときに出していた値（初めの値が渡ったか）
+        shown = '、'.join(f'{k}={v}' for k, v in list(w.get('values', {}).items())[:12])
+        print(f"子の窓「{w.get('title', '')}」が出した値: " + (shown or '（空）'))
     for a in info.get('answers', []):
         name = a.pop('__ask', '')
         print(f"頼み「{name}」の答え: " + ('、'.join(f'{k}={v}' for k, v in a.items()) or '（空）'))
