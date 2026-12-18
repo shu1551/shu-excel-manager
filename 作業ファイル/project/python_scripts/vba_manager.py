@@ -1074,6 +1074,8 @@ def build_parser():
     p.add_argument("--overwrite", action="store_true", help="同じ名前の HTML を作り直す（控えを取る）")
     p.add_argument("--png", action="store_true", help="作った画面を写真に")
     p.add_argument("--test", dest="test_flag", action="store_true", help="続けて html-form-test で決定まで通す")
+    p.add_argument("--with-modules", dest="with_modules", action="store_true",
+                   help="元のブックにだけある、写した手続きが使うモジュール（それが使う物も）を一緒に写す")
     p = sub.add_parser("html-form-from-table", help="表の見出しと中身から HTML の入力フォームと 1 行足すマクロを作る")
     p.add_argument("posargs", nargs="*", help="[table_name | range]")
     p.add_argument("--name", default=None, help="フォームの名前（既定はテーブル名かシート名）")

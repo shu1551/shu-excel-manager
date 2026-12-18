@@ -403,6 +403,50 @@ def test_compile_fix_drops_only_lines_in_moved_procs():
     assert "' [通らない] End If" in new and "' [通らない] c" in new
 
 
+def test_form_public_declarations_become_private_in_the_module():
+    vba = hf.userform_macro('HF_試', '試をHTMLで開く', '試の応答', '試.html', 'F', 'b.xlsm',
+                            [{'name': 'btnOK', 'type': 'CommandButton', 'caption': 'OK'}], ['btnOK'], {}, None,
+                            {'btnOK_Click': {'scope': 'Private', 'kind': 'Sub', 'name': 'btnOK_Click', 'head': 'Private Sub btnOK_Click()',
+                                             'body': ['    mテスト中 = True']}},
+                            ['Option Explicit', 'Public mテスト中 As Boolean', 'Global Const 版 = 1', 'Dim n As Long'], {})
+    assert 'Private mテスト中 As Boolean' in vba and 'Private Const 版 = 1' in vba and 'Dim n As Long' in vba
+    assert 'Public mテスト中' not in vba
+
+
+def test_module_deps_follows_names_into_the_modules_it_needs():
+    cands = {
+        'コンボ道具': (1, 'Option Explicit\nPublic 下書き As String, 列(1 To 3) As Long\nPublic Const 版 = "1"\n'
+                       'Public Function 棚か(n)\n    棚か = 棚帳.ある(n)\nEnd Function\nPrivate Sub 内だけ()\nEnd Sub\n'),
+        '棚帳': (1, 'Function ある(n)\n    Dim x As New 勘定\nEnd Function\n'),
+        '勘定': (2, 'Public Sub 数える()\nEnd Sub\n'),
+        '掛け直し場': (1, 'Public Sub 掛け直し()\nEnd Sub\n'),
+        '使わない': (1, 'Public Sub 別()\nEnd Sub\n'),
+        '別フォーム': (3, ''),
+    }
+    assert hf.public_names(cands['コンボ道具'][1]) == {'下書き', '列', '版', '棚か'}
+    assert hf.module_deps('x = コンボ道具.棚か(1)\n', cands) == ['コンボ道具', '棚帳', '勘定']
+    assert hf.module_deps('下書き = "使わない"\n', cands)[0] == 'コンボ道具'          # 裸の Public 変数・字の中は当てない
+    assert '使わない' not in hf.module_deps('下書き = "使わない"\n', cands)
+    assert hf.module_deps('Application.OnTime Now, "\'" & ThisWorkbook.Name & "\'!掛け直し"\n', cands) == ['掛け直し場']
+    assert hf.module_deps('別フォーム.Show\nobj.別 1\n', cands) == []      # フォームはたどらない・.別 は他の物の中身
+    assert hf.module_deps('MsgBox 1\n', cands) == []
+    # その場で宣言した名前（引数・Dim・モジュールの Private）は、ほかのモジュールの Public な名前と取り違えない
+    own = ('Private 版 As String\nSub a(下書き As String)\n    下書き = 版\nEnd Sub\n'
+           'Sub b()\n    Dim 列 As Long: 列 = 1\nEnd Sub\nSub c()\n    下書き = "x"\nEnd Sub\n')
+    assert hf.module_deps(own.split('Sub c')[0], cands) == []
+    assert hf.module_deps(own, cands) == ['コンボ道具', '棚帳', '勘定']            # c の下書きは宣言していない
+    assert 'x' not in hf._free_names('Dim x As 勘定: Set x = New 勘定\n') and '勘定' in hf._free_names('Dim x As 勘定\n')
+
+
+def test_drop_foreign_catches_forms_called_without_a_dot():
+    code = ('Private Function 名前を聞く() As String\n    With 名前入力フォーム\n        .Show\n    End With\n'
+            '    Unload 名前入力フォーム\nEnd Function\n')
+    new, out = hf.drop_foreign(code, ['名前を聞く'], {'名前入力フォーム'}, '元.xlam')
+    assert len(out) >= 2 and all('名前入力フォーム' in why for _p, _l, why in out)
+    live = [ln for ln in new.split('\n') if ln.strip() and not ln.strip().startswith("'")]
+    assert not any('名前入力フォーム' in ln for ln in live)
+
+
 def test_drop_foreign_comments_calls_into_modules_left_in_the_source_book():
     text = ('Public Sub 開く()\n    道具.x\nEnd Sub\n\nPrivate Sub 走査()\n    n = 0\n'
             '    If a = 1 _\n       And Not 道具.棚か(a) Then\n        n = 1\n    End If\nEnd Sub\n\n'

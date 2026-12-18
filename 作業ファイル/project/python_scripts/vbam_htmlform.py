@@ -3520,7 +3520,7 @@ Private Function HF_性質(ByVal 鍵 As String) As String
 End Function'''
 
 
-def compile_fix(text, loc, moved):
+def compile_fix(text, loc, moved, any_vis=False):
     """全体コンパイルが落ちた行が写した手続きの中なら、コメントに落とす → (新しい中身 or None, 落とした行)。
     囲みの行（If・For …）なら手続きの中身ごと落とす（1 行だけ落とすと囲みが崩れる）"""
     proc = (loc or {}).get('proc') or ''
@@ -3528,7 +3528,7 @@ def compile_fix(text, loc, moved):
         return None, ''
     lines = text.split('\n')
     start = next((i for i, ln in enumerate(lines)
-                  if (m := _PROC_HEAD.match(ln)) and m.group(1) == 'Private' and m.group(3) == proc), None)
+                  if (m := _PROC_HEAD.match(ln)) and (any_vis or m.group(1) == 'Private') and m.group(3) == proc), None)
     if start is None:
         return None, ''
     end = next((i for i in range(start + 1, len(lines)) if _PROC_END.match(lines[i])), len(lines))
@@ -3611,7 +3611,7 @@ def _block_span(lines, stmt, last, end):
     return None
 
 
-def drop_foreign(text, moved, missing, owner, macros=()):
+def drop_foreign(text, moved, missing, owner, macros=(), any_vis=False):
     """写した手続きの中で、元のブックにだけあるモジュール・フォーム（missing）を「名前.」で呼ぶ行を ' [通らない] に落とす
     → (新しい中身, [(手続き, 行, 訳)])。Option Explicit の無いモジュールでは全体コンパイルが通ってしまい、
     開いたときに実行時エラー 424 で止まる（12/18 秀コンボのショートカット管理）。あるときはコンパイルを回して 1 行ずつ
@@ -3619,7 +3619,9 @@ def drop_foreign(text, moved, missing, owner, macros=()):
     if not (missing or macros) or not moved:
         return text, []
     alt = lambda ns: '|'.join(re.escape(n) for n in sorted(ns, key=len, reverse=True))   # noqa: E731
-    rx = re.compile(r'(?<![\w.])(' + alt(missing) + r')\s*\.', re.I) if missing else None
+    # 「名前.」のほか、With 名前・Unload 名前・Load 名前（フォームを点なしで呼ぶ形。12/18 プリンタ管理の 名前入力フォーム）
+    rx = re.compile(r'(?<![\w.])(' + alt(missing) + r')\s*\.|^\s*(?:With|Unload|Load)\s+(' + alt(missing) + r')\b',
+                    re.I) if missing else None
     # 元のブックのマクロを字で呼ぶ所（Application.OnTime Now, "'" & ThisWorkbook.Name & "'!名前"・Run・OnKey）。
     # ThisWorkbook がこのブックに変わるので、開いたり閉じたりしたときに Excel が「実行できません」で止まる（12/18）
     rs = re.compile(r'(?:^|[!.])(' + alt(macros) + r')$', re.I) if macros else None
@@ -3630,14 +3632,14 @@ def drop_foreign(text, moved, missing, owner, macros=()):
         for ln in text.split('\n'):
             m = _PROC_HEAD.match(ln)
             if m:
-                cur = m.group(3) if m.group(1) == 'Private' and m.group(3) in moved else None
+                cur = m.group(3) if (any_vis or m.group(1) == 'Private') and m.group(3) in moved else None
             elif _PROC_END.match(ln):
                 cur = None
             elif cur and ln.strip() and not ln.strip().startswith("'"):
                 code, _c, strs = _mask(ln)
                 mm = rx.search(code) if rx else None
                 if mm:
-                    hit = (cur, ln.strip(), mm.group(1))
+                    hit = (cur, ln.strip(), mm.group(1) or mm.group(2))
                     break
                 if rs and by_str.search(code):
                     ms = next((x for x in (rs.search(s[1:-1].strip()) for s in strs) if x), None)
@@ -3646,12 +3648,203 @@ def drop_foreign(text, moved, missing, owner, macros=()):
                         break
         if not hit:
             break
-        new, bad = compile_fix(text, {'proc': hit[0], 'text': hit[1]}, moved)
+        new, bad = compile_fix(text, {'proc': hit[0], 'text': hit[1]}, moved, any_vis)
         if new is None or new == text:
             break
         text = new
-        out.append((hit[0], bad, f'元のブック（{owner}）の「{hit[2]}」を呼んでいる（このブックに無い。同じブックに置けば通る）'))
+        out.append((hit[0], bad, f'元のブック（{owner}）の「{hit[2]}」を呼んでいる（このブックに無い）'))
     return text, out
+
+
+_PUB_DECL = re.compile(r'^(?:Public|Global)\s+(?!(?:Static\s+)?(?:Sub|Function|Property)\b)(.+)$', re.I)
+_PROP_NAME = re.compile(r'^\s*(?:(Private|Public|Friend)\s+)?(?:Static\s+)?Property\s+(?:Get|Let|Set)\s+(\w+)', re.I)
+
+
+def _top_commas(s):
+    """かっこの外のコンマで分ける（Public a As Long, b(1 To 3) As String）"""
+    out, depth, cur = [], 0, ''
+    for ch in s:
+        depth += (ch == '(') - (ch == ')')
+        if ch == ',' and depth == 0:
+            out.append(cur)
+            cur = ''
+        else:
+            cur += ch
+    return out + [cur]
+
+
+def public_names(code):
+    """標準モジュールの中身 → ほかのモジュールから名前だけで呼べる物（Public の手続き・変数・定数・Enum・Type・Declare）"""
+    names, in_proc = set(), False
+    for ln in str(code or '').replace('\r\n', '\n').split('\n'):
+        m = _PROC_HEAD.match(ln) or _PROP_NAME.match(ln)
+        if m:
+            in_proc = True
+            if (m.group(1) or '').lower() != 'private':
+                names.add(m.group(m.lastindex))
+            continue
+        if _PROC_END.match(ln):
+            in_proc = False
+            continue
+        if in_proc:
+            continue
+        c = _mask(ln)[0].strip()
+        e = re.match(r'^(?:Public\s+)?(?:Enum|Type)\s+([^\W\d]\w*)', c, re.I) \
+            or re.match(r'^(?:Public\s+)?Declare\s+(?:PtrSafe\s+)?(?:Sub|Function)\s+([^\W\d]\w*)', c, re.I)
+        if e:
+            names.add(e.group(1))
+            continue
+        d = _PUB_DECL.match(c)
+        if d:
+            rest = re.sub(r'^Const\s+', '', d.group(1), flags=re.I)
+            for part in _top_commas(rest):
+                t = re.match(r'\s*(?:WithEvents\s+)?([^\W\d]\w*)', part)
+                if t:
+                    names.add(t.group(1))
+    return names
+
+
+_DECL_HEAD = re.compile(r'^(?:(?:Private|Public|Global)\s+Const|Dim|Static|Private|Public|Global|Const|ReDim(?:\s+Preserve)?)\s+'
+                        r'(?!(?:Static\s+)?(?:Sub|Function|Property|Declare|Enum|Type)\b)(.+)$', re.I)
+
+
+def _declared(code_line):
+    """文字列を伏せた 1 行 → そこで宣言した名前（Dim a As X, b: Const c = 1 など。: で並んだ文も）"""
+    out = set()
+    for st in code_line.split(':'):
+        d = _DECL_HEAD.match(st.strip())
+        if d:
+            for part in _top_commas(d.group(1)):
+                t = re.match(r'\s*(?:WithEvents\s+)?([^\W\d]\w*)', part)
+                if t:
+                    out.add(t.group(1).lower())
+    return out
+
+
+def _free_names(code):
+    """VBA の中身 → その場で宣言していない名前（小文字）。手続きの引数・手続きの中の Dim・モジュールの宣言は外す
+    （コンボ道具の局所変数「値」「行数」を、ほかのモジュールの Public 変数と取り違えていた。12/18）。
+    字の中のマクロ名（OnTime・Run）も返す"""
+    lines = str(code or '').replace('\r\n', '\n').split('\n')
+    blocks, mod, cur = [], [], None
+    for ln in lines:
+        if _PROC_HEAD.match(ln) or _PROP_NAME.match(ln):
+            cur = [ln]
+            blocks.append(cur)
+        elif cur is not None:
+            cur.append(ln)
+            if _PROC_END.match(ln):
+                cur = None
+        else:
+            mod.append(ln)
+    masked = lambda ls: [_mask(x) for x in ls]   # noqa: E731
+    mod_m = masked(mod)
+    mod_names = set().union(*(_declared(c) for c, _cm, _s in mod_m)) if mod_m else set()
+    by_str = re.compile(r'\b(?:OnTime|OnKey|Run|OnAction|OnUndo|OnRepeat)\b', re.I)
+    out = set()
+
+    def take(ms, local):
+        for c, _cm, strs in ms:
+            for tok in re.findall(r'(?<![.\w])[^\W\d]\w*', c):
+                if tok.lower() not in local:
+                    out.add(tok.lower())
+            if by_str.search(c):
+                for s in strs:
+                    word = re.split(r'[!.]', s[1:-1].strip())[-1]
+                    if word:
+                        out.add(word.lower())
+    take(mod_m, set())     # モジュールの宣言の As クラス名は拾う（宣言した名前そのものは下で外れる）
+    out -= mod_names
+    for b in blocks:
+        ms = masked(b)
+        head = ms[0][0]
+        params = set()
+        pm = re.search(r'\((.*)\)', head)
+        if pm:
+            for part in _top_commas(pm.group(1)):
+                t = re.match(r'\s*(?:Optional\s+)?(?:ByVal\s+|ByRef\s+)?(?:ParamArray\s+)?([^\W\d]\w*)', part, re.I)
+                if t:
+                    params.add(t.group(1).lower())
+        local = params | mod_names | set().union(*(_declared(c) for c, _cm, _s in ms[1:]))
+        take(ms, local)
+    return out
+
+
+def module_deps(text, cands):
+    """text（写した VBA）が使う、元のブックにだけあるモジュールを、その中身もたどって集める → 名前の並び（見つけた順）。
+    cands = {モジュール名: (種類 1 標準・2 クラス・3 フォーム, 中身)}。モジュール名そのもの（コンボ道具.・As クラス・New・フォーム名.）、
+    標準モジュールの Public な名前、OnTime・Run・OnKey で字で呼ぶマクロ名で当てる（12/18「コンボ道具も一緒に移せるように」）"""
+    index = {}
+    for n, (kind, code) in cands.items():
+        index.setdefault(n.lower(), set()).add(n)
+        if kind == 1:
+            for s in public_names(code):
+                index.setdefault(s.lower(), set()).add(n)
+    def refs(code):
+        hit = set()
+        for tok in _free_names(code):
+            hit |= index.get(tok, set())
+        return hit
+
+    # フォーム（種類 3）はたどらない・写さない（HTML に変える相手。たどると秀コンボは 32 個＝ほぼ丸ごとになった、12/18）
+    need, queue = [], [text]
+    while queue:
+        for n in sorted(refs(queue.pop(0))):
+            if n not in need and cands[n][0] != 3:
+                need.append(n)
+                queue.append(cands[n][1])
+    return need
+
+
+def _copy_modules_from(owner, wb, names, missing=(), macros=()):
+    """元のブックのモジュール（names）を書き出して今のブックに取り込む（元は読むだけ）。写す前に、写さない物（missing・
+    写さないフォームなど）を呼ぶ行を写しの方で ' [通らない] に落とす。元の参照設定で今のブックに無い物も足す
+    → (写した名前, [(名前, 落ちた訳)], 足した参照, [(モジュール.手続き, 行, 訳)])"""
+    import contextlib
+    import io
+    from vbam_core import _import_module_verified
+    from vbam_devtools import _export_to_temp
+    done, bad, refs, dropped = [], [], [], []
+    tmp = tempfile.mkdtemp(prefix='hf_mods_')
+    try:
+        for n in names:
+            try:
+                path = _export_to_temp(owner.VBProject.VBComponents(n), tmp)
+                with open(path, 'rb') as f:
+                    raw = f.read().decode('cp932')
+                text = raw.replace('\r\n', '\n')
+                procs = [m.group(3) for ln in text.split('\n') if (m := _PROC_HEAD.match(ln))]
+                new, out = drop_foreign(text, procs, set(missing), owner.Name, set(macros), any_vis=True)
+                # ショートカットの属性は外す（写しは裏の部品。キーの持ち主は元のブックのまま。開き直したときに写しがキーを奪わない）
+                new = re.sub(r'(?m)^Attribute\s+\S+\.VB_ProcData\.VB_Invoke_Func\s*=.*\n', '', new)
+                if new != text:
+                    with open(path, 'wb') as f:
+                        f.write(new.replace('\n', '\r\n').encode('cp932'))
+                dropped += [(f'{n}.{p}', ln, why) for p, ln, why in out]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    comp = _import_module_verified(wb, path, n)
+                with contextlib.suppress(Exception):   # 目印: 後の変換でも、写した物だけを直してよいと分かるように
+                    comp.CodeModule.InsertLines(1, f"{_COPIED_MARK}{owner.Name} から写した（{date.today().isoformat()}・元はそのまま）")
+                done.append(n)
+            except Exception as e:
+                bad.append((n, str(e)))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if done:
+        try:
+            have = {str(r.Guid).lower() for r in wb.VBProject.References if str(r.Guid or '')}
+            for r in owner.VBProject.References:
+                g = str(r.Guid or '')
+                if r.BuiltIn or not g or g.lower() in have:
+                    continue
+                try:
+                    wb.VBProject.References.AddFromGuid(g, r.Major, r.Minor)
+                    refs.append(str(r.Name))
+                except Exception as e:
+                    bad.append((f'参照 {r.Name}', str(e)))
+        except Exception:
+            pass
+    return done, bad, refs, dropped
 
 
 def userform_macro(module, macro, answer, html_file, form, book, controls, asks=(), events=None, closed=None,
@@ -3808,8 +4001,10 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                and not re.match(r'\s*Option\b', d, re.I)]
         if own:
             lines.append("' 元のフォームの宣言部")
+            # フォームの Public はフォームのメンバー（フォーム名.名前）。標準モジュールで Public のままだとブック全体の名前になり、
+            # ほかの生成モジュールや一緒に写したモジュールと名前がぶつかる（12/18 mテスト中）→ Private にする
             lines += [f"' [移せない] {d.strip()}" if re.search(r'\bWithEvents\b|^\s*(?:Public\s+)?Event\b|^\s*Implements\b', d, re.I)
-                      else d for d in own]
+                      else re.sub(r'^(\s*)(?:Public|Global)\b', r'\1Private', d, flags=re.I) for d in own]
         lines.append('')
     lines += [f'Public Sub {macro}()'] + ([] if moved else ['    Dim 値 As Object, 結果 As Object']) + (
         ['    Dim HF_閉じ止め As Integer'] if 'UserForm_QueryClose' in closers and not closed else []) + [
@@ -4009,7 +4204,37 @@ def _uf_extras(comp, controls):
     return controls
 
 
-def _compile_until_clean(xl, wb, module, vba, moved, limit=25):
+_COPIED_MARK = "' html-form-from-userform がフォームの続きとして "
+
+
+def _is_copied(wb, name):
+    """html-form-from-userform --with-modules が写したモジュールか（頭の目印で見る。使う人が書いた物は触らない）"""
+    try:
+        cm = wb.VBProject.VBComponents(name).CodeModule
+        return _COPIED_MARK in str(cm.Lines(1, min(3, cm.CountOfLines)))
+    except Exception:
+        return False
+
+
+def _fix_copied_in_place(wb, name, res):
+    """一緒に写したモジュールで全体コンパイルが落ちた行を、その場で ' [通らない] にする（クラスを標準モジュールとして
+    入れ直さないよう、変わった行だけ ReplaceLine）→ 落とした行 or None"""
+    try:
+        cm = wb.VBProject.VBComponents(name).CodeModule
+        old = str(cm.Lines(1, cm.CountOfLines)).replace('\r\n', '\n').split('\n')
+    except Exception:
+        return None
+    procs = [m.group(3) for ln in old if (m := _PROC_HEAD.match(ln))]
+    new, bad = compile_fix('\n'.join(old), res, procs, any_vis=True)
+    if new is None:
+        return None
+    for i, (a, b) in enumerate(zip(old, new.split('\n'))):
+        if a != b:
+            cm.ReplaceLine(i + 1, b)
+    return bad
+
+
+def _compile_until_clean(xl, wb, module, vba, moved, limit=25, copied=()):
     """取り込んだ後に全体コンパイルし、写した手続きの中で落ちた行をコメントに落として入れ直す。
     先に html-form-from-userform が作ったほかのモジュールで落ちたときも、その写した手続きの行を同じように落とす
     （2 つを変換したとき、お互いが全体コンパイルを止め合って直せなくならないように。12/18 秀コンボの 22 個で実際に起きた）。
@@ -4023,6 +4248,12 @@ def _compile_until_clean(xl, wb, module, vba, moved, limit=25):
         if res.get('ok') is not False:
             return dropped, None
         m = res.get('module')
+        if m in copied or _is_copied(wb, m):
+            bad = _fix_copied_in_place(wb, m, res)
+            if bad is None:
+                return dropped, res.get('detail') or '写したモジュールの落ちた行を直せない'
+            dropped.append((f"{m}.{res.get('proc')}", bad, str(res.get('detail') or '').rsplit('―', 1)[-1].strip()))
+            continue
         if m not in texts:
             other = _generated_text(wb, m)
             if other is None:
@@ -4124,21 +4355,28 @@ def cmd_html_form_from_userform(args):
     except UnicodeEncodeError as e:
         print(f"エラー: VBA に入れられない文字があります（{e.object[e.start:e.end]}）")
         return False
-    foreign = []
+    foreign, deps, copied, copy_bad, refs_added, copy_dropped = [], [], [], [], [], []
     if owner is not None and owner.Name != wb.Name:
         try:
             here = {c.Name.lower() for c in wb.VBProject.VBComponents}
             gone = [c for c in owner.VBProject.VBComponents
                     if c.Type in (1, 2, 3) and c.Name.lower() not in here and c.Name != comp.Name]
-            missing = {c.Name for c in gone}
-            macros = set()     # 元のブックにだけある標準モジュールの Public な手続き（字で呼ばれるマクロ）
+            cands = {}
             for c in gone:
                 cm2 = c.CodeModule
-                if c.Type == 1 and cm2.CountOfLines:
-                    for ln in cm2.Lines(1, cm2.CountOfLines).split('\r\n'):
+                cands[c.Name] = (int(c.Type), cm2.Lines(1, cm2.CountOfLines) if cm2.CountOfLines else '')
+            deps = module_deps(vba, cands)
+            stay = [c for c in gone if c.Name not in deps] if getattr(args, 'with_modules', False) else gone
+            missing = {c.Name for c in stay}
+            macros = set()     # 元のブックにだけある標準モジュールの Public な手続き（字で呼ばれるマクロ）
+            for c in stay:
+                if c.Type == 1:
+                    for ln in cands[c.Name][1].split('\r\n'):
                         m = _PROC_HEAD.match(ln)
                         if m and (m.group(1) or '').lower() != 'private':
                             macros.add(m.group(3))
+            if deps and getattr(args, 'with_modules', False):
+                copied, copy_bad, refs_added, copy_dropped = _copy_modules_from(owner, wb, deps, missing, macros)
         except Exception:
             missing, macros = set(), set()
         vba, foreign = drop_foreign(vba, report.get('moved') or [], missing, owner.Name, macros)
@@ -4150,7 +4388,7 @@ def cmd_html_form_from_userform(args):
     if not _import_kept(wb, vba, module):
         print("エラー: 開くマクロを入れられませんでした")
         return False
-    dropped, compile_err = _compile_until_clean(xl, wb, module, vba, report.get('moved') or [])
+    dropped, compile_err = _compile_until_clean(xl, wb, module, vba, report.get('moved') or [], copied=copied)
 
     sec = round(time.time() - t0, 2)
     call_log_write('html-form-from-userform', args, sec=sec, ok=True)
@@ -4199,10 +4437,21 @@ def cmd_html_form_from_userform(args):
         print(f"読み替えられなかった行 {len(report['notes'])} 本（元の行をコメントで残した）:")
         for p, ln, why in report['notes'][:30]:
             print(f"  - {p}: {ln} ← {why}")
+    if copied:
+        print(f"一緒に写したモジュール {len(copied)} 個（{owner.Name} から・元は読むだけ）: {'・'.join(copied)}"
+              + (f"／足した参照設定: {'・'.join(refs_added)}" if refs_added else ''))
+    for n, why in copy_bad:
+        print(f"  - 写せなかった: {n} ← {why}")
+    if copy_dropped:
+        print(f"写したモジュールの中で、写さない物（フォームなど）を呼ぶ行 {len(copy_dropped)} 本（写しの方を ' [通らない] に落とした）:")
+        for p, ln, why in copy_dropped[:30]:
+            print(f"  - {p}: {ln} ← {why}")
     if foreign:
         print(f"元のブックにだけあるモジュール・フォームを呼ぶ行 {len(foreign)} 本（' [通らない] でコメントに落とした）:")
         for p, ln, why in foreign:
             print(f"  - {p}: {ln} ← {why}")
+    if deps and not copied:
+        print(f"  → --with-modules で一緒に写せば通る（要る物 {len(deps)} 個: {'・'.join(deps[:15])}{' ほか' if len(deps) > 15 else ''}）")
     if dropped:
         print(f"コンパイルが通らなかった行 {len(dropped)} 本（' [通らない] でコメントに落とした）:")
         for p, ln, why in dropped:
