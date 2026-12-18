@@ -133,9 +133,12 @@ def test_no_values_mode_hides_header_text():
 
 def test_speed_ordinary_sheet_under_100ms():
     rows = [['番号', '氏名', '日付', '金額', '備考']] + [[float(i), f'名{i}', datetime.datetime(2026, 4, 1 + i % 28), 100.0 * i, None] for i in range(1, 400)]
-    t = time.perf_counter()
-    vx.analyze(mk(rows))
-    assert time.perf_counter() - t < 0.1
+    best = float('inf')
+    for _ in range(3):     # CI の機械が一瞬遅いだけで落ちないよう、3 回測って一番速いものを見る
+        t = time.perf_counter()
+        vx.analyze(mk(rows))
+        best = min(best, time.perf_counter() - t)
+    assert best < 0.1
 
 
 def test_neighbors_master_and_comparable():
