@@ -70,7 +70,7 @@ VBA の側がモジュール `HtmlForm`、HTML の側が `<script>` の部品。
 py vba_manager.py html-form-from-table 日報!A1:E3 --png --test   # 表の見出しと中身から HTML と 1 行足すマクロを作り、写真を撮り、決定まで通す
 py vba_manager.py html-form-module [form.html]                    # 部品 HtmlForm を入れる・新しくする（HTML を渡すと部品の script も）
 py vba_manager.py html-form-shot form.html [名前=値 ...]           # 本物の窓と同じ中の大きさで写真に
-py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...] [--cancel] [--keep]   # 本物の窓で決定（かキャンセル）まで通し、変わったセルを返して元に戻す
+py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...] [--cancel] [--keep]   # 本物の窓で決定（かキャンセル）まで通し、変わったセルを返して元に戻す（キーの頼みは --ask "手続き名?__key=40"）
 ```
 
 - 今ある UserForm を置き換える: `py vba_manager.py html-form-from-userform フォーム名 [--ask ボタン名 ...] [--png] [--test]`。
@@ -78,11 +78,11 @@ py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...
   位置と大きさは元のまま（pt→px）、フレーム・マルチページは入れ子、元で見えない物は隠す。欄の name は元のコントロール名
   （`結果("txt名前")` が元の `Me.txt名前`）、オプションボタンは組の名前で選んだボタン名、押したボタンは `結果("押したボタン")`。
   Cancel か「閉じる・キャンセル」の字のボタンはキャンセル、`--ask` のボタンは開いたまま頼む、ほかは決定。初めの値は
-  `HTMLフォームを辞書で開く(パス, 辞書)` に元の値で並べる。TabStrip・Image・スピン等と KeyPress・MouseMove などのイベントは写さず、返事に並べる（手で足す）。
+  `HTMLフォームを辞書で開く(パス, 辞書)` に元の値で並べる。TabStrip・Image・スピン等と MouseDown などのイベントは写さず、返事に並べる（手で足す）。
 - 元のコードの読み替え: UserForm_Initialize・各ボタンの _Click・キャンセルのボタンの _Click と、そこから呼ぶフォーム内の
   Sub/Function・宣言部の変数を、動く VBA に読み替えて生成モジュールの Private の手続きに写す（元の名前のまま。開くマクロ・応答の関数・
-  閉じたときの Sub から呼ぶ）。欄の値は決定の形で `結果("名前")`、開いたまま頼む形と初めの値で `値("名前")`、欄に書くのは `答え("名前")`
-  （初めは `値`）。読み替えの範囲:
+  閉じたときの Sub から呼ぶ）。欄の値は決定の形で `結果("名前")`、初めの値で `値("名前")`、開いたまま頼む形で `HF_今("名前")`
+  （同じ頼みの中で書いた値があればそれを読む＝元のフォームと同じ）、欄に書くのは `答え("名前")`（初めは `値`）。読み替えの範囲:
   - 欄を読む `txt名前.Value`・`.Text`・`Me.txt名前`・裸の名前・`フォーム名.txt名前` → `CStr(値("txt名前"))`。チェックは `(値("chk") = "1")`、
     オプションボタンは `(値("組") = "opt名前")`。欄に書く `txt名前.Value = 式` → `答え("txt名前") = 式`（チェックは `IIf(式, "1", "0")`）。
   - `MsgBox 文, vbExclamation/vbCritical` → `答え("__error") = 文`、ほかの知らせ → `答え("__message")`。戻り値を使う MsgBox（vbYesNo 等）は残す。
@@ -90,6 +90,19 @@ py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...
   - `ctl.SetFocus` → `答え("__focus") = "ctl"`、`Unload Me`・`Me.Hide` → `答え("__close") = "1"`（決定・キャンセルの後なら要らないのでコメント）。
   - ListBox・ComboBox の一覧は `名前_並び`（0 始まりの配列）と `名前_選び`（ListIndex）をモジュールに持つ: `.AddItem`・`.RemoveItem`・`.Clear`・
     `.List(i)`・`.ListCount`・`.ListIndex`・`.Selected(i) = True` を読み替え、応答のたびに `名前_list` と選んでいる値を答えに入れる。
+    列のある一覧（ColumnCount 2 以上か、コードに `.List(行, 列)` がある）は 1 行を「列を Tab でつないだ字」で持ち、`.List(行, 列)` は
+    `HF_列(名前_並び(行), 列)`、`.List(行, 列) = 値` は `HF_列を置く`。窓では値が 1 列目、見せる字は列を並べたもの。
+  - 欄の性質 `.Caption`・`.Enabled`・`.Visible`・`.Locked`・`.BackColor`・`.ForeColor` に書く → `答え("名前.Caption") = …` 等（真偽は "1"/"0"、
+    色は Excel の色の数。システムの色は元に戻す）。HTML の物は `data-ctl="名前"` で当たる。
+  - MultiPage の `.Value`（今のページ）は読み書きとも `値("名前")`（0 始まり）。タブを押すと値が替わり、答えで入れるとそのページが出る。
+  - `.SelStart`・`.SelLength`（全選択など）→ `答え("__sel") = "欄"`・`__selstart`・`__sellength`（開いたときは `値(...)`）。
+  - IMEMode（デザイナーの設定と、コードで入れる行）→ `値("__ime")`／`答え("__ime")` = on・off・hiragana・katakana・katakanahalf・alphafull。
+    窓の中では切り替えられないので、窓が開いたとき（0.3・1・2 秒）と頼みの答えのたびに Excel が窓の IME を合わせる（欄ごとでなく窓ごと）。
+  - キーのイベント（`_KeyDown`・`_KeyUp`・`_KeyPress`）は、元のコードが扱うキー（vbKey の定数・Case・If の数）だけを開いたまま頼む形で写し、
+    欄に `data-keys="keydown:手続き名:13,38,40:stop"` を付ける。`KeyCode = 0` があればふだんの働きを止める（stop）。KeyCode・Shift は
+    `値("__key")`・`値("__shift")` で渡す。扱うキーが決まらない（どのキーでも動く）ものは移さず返事に並べる。日本語の変換中は送らない。
+  - ホイール・IMEMode だけの MouseMove 等は「要らないイベント」として返事に分ける（HTML の窓ではそのまま効く）。
+  - 行ラベル（`On Error GoTo ErrHandler` の飛び先 `ErrHandler:`）はそのまま残す。
   - キャンセルのボタンの中身は、窓が閉じて `結果` が Nothing のときに呼ぶ。
   - 欄のイベント（`_Change`・ボタン以外の `_Click`・`_AfterUpdate`・`_BeforeUpdate`・`_DblClick`・`_Exit`）は開いたまま頼む形で写し、
     HTML の欄に `data-on="change:手続き名 blur:手続き名"` を付ける（頼みの名は元の手続きの名前）。Change は打つたびでなく値が決まったとき
@@ -99,7 +112,7 @@ py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...
   - `UserForm_Activate` は Initialize の後に呼ぶ。開いたときの `ctl.SetFocus` は `値("__focus") = "ctl"`（窓が開いたときその欄に入る）。
   - `UserForm_QueryClose`・`UserForm_Terminate` は窓が閉じた後に呼ぶ（欄は読める・欄に書く行は `' [移せない]`）。CloseMode はキャンセル・×
     なら vbFormControlMenu、`__close`（元の Unload Me）や決定なら vbFormCode。Cancel で閉じるのを止めるのは効かない。
-  - 読み替えられない行（IMEMode・SelStart・Caption・Enabled 等の欄の性質、Me そのもの、Controls(名前)）は `' [移せない]` で元の行を
+  - 読み替えられない行（上に無い欄の性質、Me そのもの、Controls(名前)）は `' [移せない]` で元の行を
     残し、返事に行と理由を並べる。囲みの行（If・For・With 等）が読み替えられない・コントロールと同じ名前の変数がある・元のコードが
     値/答え/結果/頼み の名前を使う、のときは手続きごと今までどおりコメントで移す場所に添える。
   - 取り込んだ後に全体コンパイルし、写した手続きの中で通らない行（ほかのモジュールの変数など）は `' [通らない]` でコメントに落として

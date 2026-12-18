@@ -32,7 +32,7 @@ from urllib.parse import quote, urlencode
 from vbam_core import BACKUP_DIR, SCRIPT_DIR, call_log_write, check_vba_identifier, get_workbook
 
 MODULE_NAME = 'HtmlForm'
-MODULE_VERSION = '2026-12-18i'
+MODULE_VERSION = '2026-12-18j'
 TEMPLATE_FILE = 'htmlform_template.html'
 SHOT_FILE = os.path.join(SCRIPT_DIR, '_last_html_form.png')
 # --app の窓の枠（窓の大きさから中の大きさを出す。Windows 11 で resizeTo(460, 480) の中が 452×449・12/18 実測）
@@ -50,7 +50,7 @@ _VBA_MODULE = r'''Attribute VB_Name = "HtmlForm"
 Option Explicit
 
 ' ============================================================
-'  HTMLフォーム（部品）  版: 2026-12-18i
+'  HTMLフォーム（部品）  版: 2026-12-18j
 '  HTML 1 ファイルを Edge の小さな窓で開き、入力された値を受け取る。
 '  Excel マネージャーの html-form-module が入れ、新しくする部品（ここは書き換えない）。
 '
@@ -76,6 +76,9 @@ Option Explicit
 '    窓を開いたまま Excel も使え、頼みは "__応答" のマクロ、閉じたら 閉じたらのマクロ(結果 As Object) が呼ばれる
 '    （キャンセル・× は Nothing）。見張りは Excel が手すきのときに 0.25 秒ごとにクリップボードの番号だけを見る
 '    （Application.OnTime・外とは通信しない）。常駐の窓が無くなれば止まる。ブックを閉じる前は HTMLフォームの常駐を止める。
+'  ・日本語入力: 渡すものに "__ime", "on"（off・hiragana・katakana・katakanahalf・alphafull）を足すと、窓が開いたときに
+'    その IME に合わせる（元の IMEMode。Edge の HTML には IME を切り替える手が無いので Excel から窓に頼む）。
+'    開いたままの頼みの答えに "__ime" を入れても同じ。
 '  ・セルに書くのは HTMLフォームの値を書く（"日付"・"日時"・"時刻"・"数"・"割合"・"文字"）。
 '  ・HTML の側は htmlform_template.html の「部品」の script を使う。
 '  ・受け渡しにクリップボードを使う（受け取った後は空にする）。
@@ -95,9 +98,13 @@ Private Declare PtrSafe Function IsWindow Lib "user32" (ByVal hWnd As LongPtr) A
 Private Declare PtrSafe Function SetForegroundWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
 Private Declare PtrSafe Function PostMessageW Lib "user32" (ByVal hWnd As LongPtr, ByVal wMsg As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr) As Long
 Private Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal dwMilliseconds As Long)
+Private Declare PtrSafe Function ImmGetDefaultIMEWnd Lib "imm32" (ByVal hWnd As LongPtr) As LongPtr
+Private Declare PtrSafe Function SendMessageTimeoutW Lib "user32" (ByVal hWnd As LongPtr, ByVal wMsg As Long, ByVal wParam As LongPtr, _
+    ByVal lParam As LongPtr, ByVal fuFlags As Long, ByVal uTimeout As Long, ByRef lpdwResult As LongPtr) As LongPtr
 
 Private Const CF_UNICODETEXT As Long = 13
 Private Const WM_CLOSE As Long = &H10
+Private Const WM_IME_CONTROL As Long = &H283
 Private Const 窓を待つ秒 As Double = 30
 Private Const 入力を待つ秒 As Double = 3600
 Private Const 試しを待つ秒 As Double = 30
@@ -108,6 +115,7 @@ Public HTMLフォームの結末 As String
 Private 使用中 As Boolean
 Private 応答マクロ As String, 答えの置き場 As String
 Private 常駐 As Object, 見張りの時刻 As Date, 見張りの前の番号 As Long
+Private 開くときのIME As String, 頼みの窓 As LongPtr
 
 Public Function HTMLフォームを開く(ByVal HTMLのパス As String, ParamArray 渡すもの() As Variant) As Object
     Dim 組 As Variant, 試し As String
@@ -165,6 +173,9 @@ Public Function HTMLフォームを常駐で開く(ByVal HTMLのパス As String
     項("消えて") = 0
     項("始め") = Timer
     項("試し") = (Len(試し) > 0)
+    項("IME") = 開くときのIME
+    項("IME回") = 0
+    項("窓の時") = 0
     常駐.Add 目印, 項
     If Len(試し) > 0 Then 試しに書く "Resident", "1"
     HTMLフォームの結末 = "開いています"
@@ -176,7 +187,7 @@ End Function
 ' クリップボードの番号が変わったときだけ読む。窓が消えたら終える。常駐が無くなれば次を掛けない
 Public Sub HTMLフォームの常駐を見張る(Optional ByVal 内向き As Boolean)
     Dim 番号 As Long, 中身 As String, 読めた As Boolean, 鍵 As Variant, 項 As Object
-    Dim 頭 As String, 題 As String, 窓 As LongPtr
+    Dim 頭 As String, 題 As String, 窓 As LongPtr, 回 As Long
 
     見張りの時刻 = 0
     If 常駐 Is Nothing Then Exit Sub
@@ -194,6 +205,7 @@ Public Sub HTMLフォームの常駐を見張る(Optional ByVal 内向き As Boo
                     応答マクロ = 項("応答")
                     答えの置き場 = 項("置き場")
                     If Mid$(中身, Len(頭) + 1, 4) = "ASK:" Then
+                        頼みの窓 = 項("窓")
                         頼みに答える Mid$(中身, Len(頭) + 5)
                     Else
                         常駐を終える CStr(鍵), Mid$(中身, Len(頭) + 1)
@@ -212,6 +224,7 @@ Public Sub HTMLフォームの常駐を見張る(Optional ByVal 内向き As Boo
             窓 = Edgeの窓(題)
             If 窓 <> 0 Then
                 項("窓") = 窓
+                項("窓の時") = Timer
                 SetForegroundWindow 窓
             ElseIf 経過秒(項("始め")) > 窓を待つ秒 Then
                 HTMLフォームの結末 = "窓が開きませんでした"
@@ -226,6 +239,11 @@ Public Sub HTMLフォームの常駐を見張る(Optional ByVal 内向き As Boo
             End If
         ElseIf 項("試し") Then
             If 経過秒(項("始め")) > 試しを待つ秒 * 2 Then PostMessageW 項("窓"), WM_CLOSE, 0, 0
+        End If
+        If 項("窓") <> 0 And Len(項("IME")) > 0 Then
+            回 = 項("IME回")
+            If IMEの時か(項("窓の時"), 回) Then IMEを合わせる 項("窓"), 項("IME")
+            項("IME回") = 回
         End If
     Next 鍵
 次へ:
@@ -358,9 +376,12 @@ Private Function 窓を開く(ByVal HTMLのパス As String, ByVal 組 As Varian
     目印 = Format$(Now, "hhnnss") & Format$(Int(Rnd * 1000000), "000000")
     アドレス = ファイルのURL(HTMLのパス) & "#nonce=" & 目印
     応答マクロ = ""
+    開くときのIME = ""
     For i = LBound(組) To UBound(組) - 1 Step 2
         If CStr(組(i)) = "__応答" Then
             応答マクロ = CStr(組(i + 1))
+        ElseIf CStr(組(i)) = "__ime" Then
+            開くときのIME = CStr(組(i + 1))
         Else
             アドレス = アドレス & "&" & 符号化(CStr(組(i))) & "=" & 符号化(値の文字(組(i + 1)))
         End If
@@ -409,6 +430,10 @@ Private Sub 頼みに答える(ByVal 本文 As String)
         On Error GoTo 0
     End If
     If 答え Is Nothing Then Set 答え = CreateObject("Scripting.Dictionary")
+    If 答え.Exists("__ime") Then   ' 日本語入力は窓の中では切り替えられないので、ここで窓に頼む
+        IMEを合わせる 頼みの窓, CStr(答え("__ime"))
+        答え.Remove "__ime"
+    End If
     If Len(困り) > 0 Then 答え("__error") = 困り
     答えを書く 行(0), 答え
 End Sub
@@ -463,7 +488,7 @@ End Function
 ' 目印の付いた文字がクリップボードに来るまで待つ。来なければ空を返し、理由を結末に入れる
 Private Function 結果を待つ(ByVal 頭 As String, ByVal 題 As String, ByVal 待つ秒 As Double) As String
     Dim 始め As Double, 窓 As LongPtr, 前の番号 As Long, 番号 As Long
-    Dim 中身 As String, 読めた As Boolean, 消えて As Long
+    Dim 中身 As String, 読めた As Boolean, 消えて As Long, 窓の時 As Double, IME回 As Long
 
     始め = Timer
     前の番号 = GetClipboardSequenceNumber()
@@ -481,6 +506,7 @@ Private Function 結果を待つ(ByVal 頭 As String, ByVal 題 As String, ByVal
                     クリップボードを空にする
                     If Mid$(中身, Len(頭) + 1, 4) = "ASK:" Then
                         ' 開いたままの頼み。答えて、待ち続ける（待つ時間は数え直す）
+                        頼みの窓 = 窓
                         頼みに答える Mid$(中身, Len(頭) + 5)
                         前の番号 = GetClipboardSequenceNumber()
                         始め = Timer
@@ -495,6 +521,7 @@ Private Function 結果を待つ(ByVal 頭 As String, ByVal 題 As String, ByVal
         If 窓 = 0 Then
             窓 = Edgeの窓(題)
             If 窓 <> 0 Then
+                窓の時 = Timer
                 SetForegroundWindow 窓
             ElseIf 経過秒(始め) > 窓を待つ秒 Then
                 HTMLフォームの結末 = "窓が開きませんでした"
@@ -507,6 +534,8 @@ Private Function 結果を待つ(ByVal 頭 As String, ByVal 題 As String, ByVal
                 HTMLフォームの結末 = "閉じました"
                 Exit Function
             End If
+        ElseIf Len(開くときのIME) > 0 Then
+            If IMEの時か(窓の時, IME回) Then IMEを合わせる 窓, 開くときのIME
         End If
 
         If 経過秒(始め) > 待つ秒 Then
@@ -795,6 +824,34 @@ Private Sub 試しに書く(ByVal 名前 As String, ByVal 値 As String)
 書けない:
 End Sub
 
+' 窓の日本語入力を合わせる（元の IMEMode）。Edge の HTML には IME を切り替える手が無いので、窓の IME に頼む
+' 形: on・off・hiragana・katakana・katakanahalf・alphafull（応えない窓には 0.2 秒で見切る）
+Private Sub IMEを合わせる(ByVal 窓 As LongPtr, ByVal 形 As String)
+    Dim 入力 As LongPtr, 戻り As LongPtr, 開く As Long, 変換 As Long
+
+    If 窓 = 0 Or Len(形) = 0 Then Exit Sub
+    入力 = ImmGetDefaultIMEWnd(窓)
+    If 入力 = 0 Then Exit Sub
+    開く = 1
+    Select Case LCase$(形)
+        Case "off": 開く = 0
+        Case "hiragana": 変換 = 9
+        Case "katakana": 変換 = 11
+        Case "katakanahalf": 変換 = 3
+        Case "alphafull": 変換 = 8
+    End Select
+    SendMessageTimeoutW 入力, WM_IME_CONTROL, 6, 開く, 2, 200, 戻り          ' IMC_SETOPENSTATUS
+    If 変換 <> 0 Then SendMessageTimeoutW 入力, WM_IME_CONTROL, 2, 変換, 2, 200, 戻り   ' IMC_SETCONVERSIONMODE
+End Sub
+
+' 開いたばかりの窓に IME を合わせる時か（窓が見つかって 0.3・1・2 秒の 3 回。ページが読み込まれて欄に入るまでに戻されないように）
+Private Function IMEの時か(ByVal 窓の時 As Double, ByRef 回 As Long) As Boolean
+    If 回 >= 3 Then Exit Function
+    If 経過秒(窓の時) < Choose(回 + 1, 0.3, 1, 2) Then Exit Function
+    回 = 回 + 1
+    IMEの時か = True
+End Function
+
 Private Function 経過秒(ByVal 始め As Double) As Double
     経過秒 = Timer - 始め
     If 経過秒 < 0 Then 経過秒 = 経過秒 + 86400   ' 夜中の 0 時をまたいだとき
@@ -854,8 +911,15 @@ PART_SCRIPT = r'''<script>
      答えを受けたときに何かしたければ window.htmlFormOnAnswer = 答え => { ... }
    ・欄に data-on="change:頼み blur:頼み" を付けると、その時（値が決まった・欄を離れた・dblclick など）に開いたまま頼む
      （元のフォームの Change・Exit などのイベント）。頼んでいる間の次の頼みや決定は、済んでから送る
-   ・Excel から "__focus" で欄の名前を渡すと、開いたときにその欄に入る（元の SetFocus）
-   ・この script は Excel マネージャーの html-form-module <この HTML> で新しい版に入れ替えられる（版: 2026-12-18j） */
+   ・Excel から "__focus" で欄の名前を渡すと、開いたときにその欄に入る（元の SetFocus）。"__sel" の欄の "__selstart" から
+     "__sellength" 字を選ぶ（元の SelStart・SelLength。開いたままの頼みの答えでも同じ）
+   ・欄に data-keys="keydown:頼み:40,38,13:stop" を付けると、そのキーのときだけ開いたまま頼む（元の KeyDown・KeyUp・KeyPress。
+     __key にキーの番号、__shift に Shift 1・Ctrl 2・Alt 4 の和。stop は元の KeyCode = 0＝ふだんのキーの働きを止める。
+     Ctrl+Enter は決定のために取っておく）
+   ・"名前.Caption"・".Enabled"・".Visible"・".Locked"（1 / 0）・".BackColor"・".ForeColor"（Excel の色の数）を渡す・答えると、
+     data-ctl="名前" の物に当たる（元のコントロールの性質）。欄に値を入れたときは
+     その欄に htmlform:put を起こす（画面の script が受けるため。change は起こさない）
+   ・この script は Excel マネージャーの html-form-module <この HTML> で新しい版に入れ替えられる（版: 2026-12-18l） */
 (() => {
   const SEP = '\u001f';
   const params = new URLSearchParams(location.hash.slice(1));
@@ -872,15 +936,48 @@ PART_SCRIPT = r'''<script>
       if (el.type === 'checkbox') el.checked = value === '1' || value === 'true';
       else if (el.type === 'radio') el.checked = el.value === value;
       else el.value = value;
+      el.dispatchEvent(new Event('htmlform:put'));   // 画面の script が受けたいときに（change は起こさない）
     }
     return els;
   }
 
   function setList(name, value) {
-    const options = () => String(value).split(SEP).filter(Boolean).map(v => new Option(v));
+    // 列のある一覧（元の ColumnCount）は、列を Tab でつないだ 1 行。値は 1 列目、見せるのは列を並べた字
+    const options = () => String(value).split(SEP).filter(Boolean).map(v => {
+      const cols = v.split('\t');
+      return new Option(cols.join('\u3000'), cols[0]);
+    });
     for (const el of named(name)) {
       if (el.tagName === 'SELECT') el.replaceChildren(...options());
       else if (el.list) el.list.replaceChildren(...options());
+    }
+  }
+
+  // 欄の性質（元の Caption・Enabled・Visible・Locked・BackColor・ForeColor）: "名前.性質" で渡す・答える。
+  // 当てるのは data-ctl="名前" の物（元のコントロール 1 つ分の外側）。色は Excel の数（赤 + 緑×256 + 青×65536、システムの色は元に戻す）
+  const PROPS = ['Caption', 'Enabled', 'Visible', 'Locked', 'BackColor', 'ForeColor'];
+  const isProp = key => PROPS.some(p => key.endsWith('.' + p));
+  const color = v => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > 0xFFFFFF) return '';
+    return '#' + [n & 255, (n >> 8) & 255, (n >> 16) & 255].map(x => x.toString(16).padStart(2, '0')).join('');
+  };
+  function prop(key, value) {
+    const at = key.lastIndexOf('.');
+    const name = key.slice(0, at), p = key.slice(at + 1), v = String(value).split(SEP).join('\n');
+    for (const box of document.querySelectorAll('[data-ctl]')) {
+      if (box.dataset.ctl !== name) continue;
+      const inner = box.matches('input, select, textarea, button') ? box : box.querySelector('input, select, textarea, button');
+      if (p === 'Caption') {
+        const cap = box.querySelector(':scope > .cap');
+        if (cap) cap.textContent = v;
+        else if (inner && inner !== box) { for (const t of [...box.childNodes]) if (t.nodeType === 3) t.remove(); box.append(v); }
+        else if (!box.matches('input, select, textarea')) box.textContent = v;
+      } else if (p === 'Enabled') { if (inner) inner.disabled = v !== '1'; }
+      else if (p === 'Visible') box.style.display = v === '1' ? '' : 'none';
+      else if (p === 'Locked') { if (inner) inner.readOnly = v === '1'; }
+      else if (p === 'BackColor') box.style.backgroundColor = color(v);
+      else if (p === 'ForeColor') box.style.color = color(v);
     }
   }
 
@@ -888,7 +985,8 @@ PART_SCRIPT = r'''<script>
   for (const [key, value] of params) if (key.endsWith('_list')) setList(key.slice(0, -5), value);
   for (const [key, value] of params) {
     if (key === 'nonce' || key.startsWith('__') || key.endsWith('_list')) continue;
-    put(key, value);
+    if (isProp(key)) prop(key, value);
+    else put(key, value);
   }
 
   // Excel マネージャーの試し（html-form-test）の値を入れる。合わない所は、押されたときに理由として返す
@@ -957,15 +1055,28 @@ PART_SCRIPT = r'''<script>
     document.head.appendChild(s);
   });
 
+  // 選ぶ所（元の SelStart・SelLength）: name の欄の start 字目から length 字。start が無ければ今の位置から
+  function select(name, start, length) {
+    const el = name ? named(name)[0] : null;
+    if (!el || typeof el.setSelectionRange !== 'function') return;
+    const n = el.value.length;
+    const s = Math.min(n, Math.max(0, start === undefined || start === null || start === '' ? el.selectionStart : +start || 0));
+    const e = Math.min(n, s + Math.max(0, +(length || 0)));
+    try { el.setSelectionRange(s, e); } catch (_) { return; }
+    if (el.tagName === 'TEXTAREA') el.scrollTop = s >= n ? el.scrollHeight : (s === 0 ? 0 : el.scrollTop);
+  }
+
   function apply(data) {
     for (const [k, v] of Object.entries(data)) if (k.endsWith('_list')) setList(k.slice(0, -5), v);
     if (data.__clear === '1') form.reset();
     for (const [k, v] of Object.entries(data)) {
-      if (!k.startsWith('__') && !k.endsWith('_list')) put(k, String(v).split(SEP).join('\n'));
+      if (isProp(k)) prop(k, v);
+      else if (!k.startsWith('__') && !k.endsWith('_list')) put(k, String(v).split(SEP).join('\n'));
     }
     say(data.__error || data.__message || '');
     const next = data.__focus ? named(data.__focus)[0] : (data.__clear === '1' ? form.querySelector('input, select, textarea') : null);
     next?.focus();
+    if (data.__sel) select(data.__sel, data.__selstart, data.__sellength);
     if (typeof window.htmlFormOnAnswer === 'function') window.htmlFormOnAnswer(data);
   }
 
@@ -1065,6 +1176,19 @@ PART_SCRIPT = r'''<script>
       if (at > 0) el.addEventListener(pair.slice(0, at), () => ask(pair.slice(at + 1)));
     }
   }
+  // 欄のキー（元の KeyDown・KeyUp・KeyPress）: data-keys="keydown:頼み:40,38,13:stop"。そのキーのときだけ頼む
+  for (const el of form.querySelectorAll('[data-keys]')) {
+    for (const it of el.dataset.keys.split(/\s+/).filter(Boolean)) {
+      const [type, name, codes, stop] = it.split(':');
+      const want = (codes || '').split(',').map(Number);
+      el.addEventListener(type, e => {
+        const code = type === 'keypress' ? (e.charCode || e.keyCode) : e.keyCode;
+        if (e.isComposing || code === 229 || !want.includes(code) || (code === 13 && e.ctrlKey)) return;
+        if (stop) { e.preventDefault(); e.stopPropagation(); }
+        ask(name, { __key: String(code), __shift: String((e.shiftKey ? 1 : 0) + (e.ctrlKey ? 2 : 0) + (e.altKey ? 4 : 0)) });
+      });
+    }
+  }
   document.addEventListener('keydown', e => {
     if (e.isComposing) return;  // 日本語の変換中の Enter・Esc は変換のためのもの
     if (e.key === 'Escape') send('CANCEL');
@@ -1085,9 +1209,10 @@ PART_SCRIPT = r'''<script>
   async function testPress() {
     if (testProblem) return fail(testProblem);
     if (steps.length) {
-      const name = steps.shift();
+      // 「頼み?__key=40」のように添えるものも書ける（キーの頼みの試し）
+      const [name, more] = steps.shift().split('?');
       const b = [...document.querySelectorAll('[data-ask]')].find(x => x.dataset.ask === name);
-      const data = await ask(name, null, b ? b.hasAttribute('data-check') : false);
+      const data = await ask(name, more ? [...new URLSearchParams(more)] : null, b ? b.hasAttribute('data-check') : false);
       if (!data) { if (!busy) fail('頼み「' + name + '」: ' + (message ? message.textContent : '答えがありません')); return; }
       if (data.__error) fail('頼み「' + name + '」: ' + data.__error);
       return;
@@ -1117,6 +1242,7 @@ PART_SCRIPT = r'''<script>
   setTimeout(fit, 200);
   const first = params.get('__focus');
   ((first && named(first)[0]) || form.querySelector('[autofocus]') || form.querySelector('input, select, textarea'))?.focus();
+  if (params.get('__sel')) select(params.get('__sel'), params.get('__selstart'), params.get('__sellength'));
   window.htmlFormReady = true;
 })();
 </script>'''
@@ -2240,12 +2366,22 @@ _TABS_SCRIPT = '''<script>
 /* マルチページのタブ（html-form-from-userform が作った） */
 for (const mp of document.querySelectorAll('.mp')) {
   const tabs = [...mp.querySelectorAll(':scope > .tabs button')];
+  // 今のページは隠し欄（元の MultiPage1.Value）。タブを押すと change（元の MultiPage1_Change）、Excel が値を入れるとそのページへ
+  const value = mp.querySelector(':scope > input[type="hidden"]');
   const show = k => {
+    k = String(k);
+    if (!tabs.some(b => b.dataset.tab === k)) k = '0';
     for (const p of mp.querySelectorAll(':scope > .mpage')) p.hidden = p.dataset.page !== k;
     for (const b of tabs) b.classList.toggle('on', b.dataset.tab === k);
+    if (value) value.value = k;
   };
-  for (const b of tabs) b.addEventListener('click', () => show(b.dataset.tab));
-  show('0');
+  for (const b of tabs) b.addEventListener('click', () => {
+    const was = value ? value.value : '';
+    show(b.dataset.tab);
+    if (value && value.value !== was) value.dispatchEvent(new Event('change'));
+  });
+  if (value) value.addEventListener('htmlform:put', () => show(value.value));
+  show(value ? value.value || '0' : '0');
 }
 </script>'''
 
@@ -2292,11 +2428,12 @@ def _labels_for(group, ids):
     return out
 
 
-def userform_html(title, info, controls, asks=(), on=None):
+def userform_html(title, info, controls, asks=(), on=None, keys=None):
     """UserForm の配置（form_inspect.collect_controls に style・password・value などを足した物）→ (HTML, 写せなかった物)。
     位置は元のまま（pt → px）、フレームとマルチページは入れ子、ボタンは button_role の役にする。
-    on は {欄の名前: 'change:頼み blur:頼み'}（写した Change・Exit などのイベント → data-on）"""
-    on = on or {}
+    on は {欄の名前: 'change:頼み blur:頼み'}（写した Change・Exit などのイベント → data-on）、
+    keys は {欄の名前: 'keydown:頼み:40,13:stop'}（写した KeyDown など → data-keys）"""
+    on, keys = on or {}, keys or {}
     names = {c['name'] for c in controls if c.get('name')}
     page_of = {}
     for c in controls:
@@ -2332,8 +2469,8 @@ def userform_html(title, info, controls, asks=(), on=None):
         return f' style="{s}{extra}"'
 
     def ev(c):   # 写したイベント（Change・Exit など）は、その時に開いたまま頼む
-        v = on.get(c['name'])
-        return f' data-on="{_esc(v)}"' if v else ''
+        v, k = on.get(c['name']), keys.get(c['name'])
+        return (f' data-on="{_esc(v)}"' if v else '') + (f' data-keys="{_esc(k)}"' if k else '')
 
     def ak(c):   # 元の Accelerator（Alt+字で押す・移る）
         a = str(c.get('accel') or '').strip()[:1]
@@ -2349,54 +2486,59 @@ def userform_html(title, info, controls, asks=(), on=None):
             cap = _esc(c.get('caption') or '', False)
             if k == 'Label':
                 if c['name'] in tie:
-                    out.append(f'{pad}<label class="lbl" for="{tie[c["name"]]}"{ak(c)}{box(c)}>{cap}</label>')
+                    out.append(f'{pad}<label class="lbl" for="{tie[c["name"]]}" data-ctl="{n}"{ak(c)}{box(c)}>{cap}</label>')
                 else:
-                    out.append(f'{pad}<div class="lbl"{box(c)}>{cap}</div>')
+                    out.append(f'{pad}<div class="lbl" data-ctl="{n}"{box(c)}>{cap}</div>')
             elif k == 'TextBox':
                 val = _esc(c.get('value') or '')
                 if c.get('multiline'):
-                    out.append(f'{pad}<textarea id="{i}" name="{n}"{ev(c)}{box(c)}>{_esc(c.get("value") or "", False)}</textarea>')
+                    out.append(f'{pad}<textarea id="{i}" name="{n}" data-ctl="{n}"{ev(c)}{box(c)}>{_esc(c.get("value") or "", False)}</textarea>')
                 else:
                     typ = 'password' if c.get('password') else 'text'
-                    out.append(f'{pad}<input type="{typ}" id="{i}" name="{n}" value="{val}"{ev(c)}{box(c)}>')
+                    out.append(f'{pad}<input type="{typ}" id="{i}" name="{n}" value="{val}" data-ctl="{n}"{ev(c)}{box(c)}>')
             elif k == 'ComboBox':
                 if c.get('style') == 2:
-                    out.append(f'{pad}<select id="{i}" name="{n}"{ev(c)}{box(c)}></select>')
+                    out.append(f'{pad}<select id="{i}" name="{n}" data-ctl="{n}"{ev(c)}{box(c)}></select>')
                 else:
-                    out.append(f'{pad}<input type="text" id="{i}" name="{n}" list="{i}_list" value="{_esc(c.get("value") or "")}"{ev(c)}{box(c)}>')
+                    out.append(f'{pad}<input type="text" id="{i}" name="{n}" list="{i}_list" value="{_esc(c.get("value") or "")}" data-ctl="{n}"{ev(c)}{box(c)}>')
                     out.append(f'{pad}<datalist id="{i}_list"></datalist>')
             elif k == 'ListBox':
                 rows = max(2, int(float(c.get('height') or 30) // ((c.get('font_size') or 9) * 1.4)))
-                out.append(f'{pad}<select id="{i}" name="{n}" size="{rows}"{ev(c)}{box(c)}></select>')
+                out.append(f'{pad}<select id="{i}" name="{n}" size="{rows}" data-ctl="{n}"{ev(c)}{box(c)}></select>')
             elif k in ('CheckBox', 'ToggleButton'):
                 on_ = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
-                out.append(f'{pad}<label class="chk"{box(c)}><input type="checkbox" id="{i}" name="{n}"{on_}{ev(c)}{ak(c)}>{cap}</label>')
+                out.append(f'{pad}<label class="chk" data-ctl="{n}"{box(c)}><input type="checkbox" id="{i}" name="{n}"{on_}{ev(c)}{ak(c)}>{cap}</label>')
             elif k == 'OptionButton':
                 group_name = _esc(c.get('group') or c.get('parent') or 'option')
                 on_ = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
-                out.append(f'{pad}<label class="chk"{box(c)}><input type="radio" id="{i}" name="{group_name}" value="{n}"{on_}{ev(c)}{ak(c)}>{cap}</label>')
+                out.append(f'{pad}<label class="chk" data-ctl="{n}"{box(c)}><input type="radio" id="{i}" name="{group_name}" value="{n}"{on_}{ev(c)}{ak(c)}>{cap}</label>')
             elif k == 'CommandButton':
                 role = button_role(c, asks)
                 # 元の Default のボタンは data-default（入力欄で Enter を押すとこれを押す）。開いたまま頼むボタンでも
                 dflt = ' data-default' if c.get('default') and role != 'cancel' else ''
                 if role == 'ask':
-                    out.append(f'{pad}<button type="button" id="{i}" data-ask="{n}"{dflt}{ak(c)}{box(c)}>{cap}</button>')
+                    out.append(f'{pad}<button type="button" id="{i}" data-ask="{n}" data-ctl="{n}"{dflt}{ak(c)}{box(c)}>{cap}</button>')
                 elif role == 'cancel':
-                    out.append(f'{pad}<button type="button" id="{i}" data-cancel{ak(c)}{box(c)}>{cap}</button>')
+                    out.append(f'{pad}<button type="button" id="{i}" data-cancel data-ctl="{n}"{ak(c)}{box(c)}>{cap}</button>')
                 else:
                     cls = ' class="default"' if c['name'] == default else ''
                     dflt = ' data-default' if c['name'] == default else ''
-                    out.append(f'{pad}<button type="submit" id="{i}"{cls}{dflt}{ak(c)}{box(c)} '
+                    out.append(f'{pad}<button type="submit" id="{i}" data-ctl="{n}"{cls}{dflt}{ak(c)}{box(c)} '
                                f'onclick="this.form.elements[\'{_PRESSED}\'].value=\'{n}\'">{cap}</button>')
             elif k == 'Frame':
-                out.append(f'{pad}<div class="frame" id="{i}"{box(c)}>')
+                out.append(f'{pad}<div class="frame" id="{i}" data-ctl="{n}"{box(c)}>')
                 if cap:
                     out.append(f'{pad}  <span class="cap">{cap}</span>')
                 out += emit(c['name'], depth + 1)
                 out.append(f'{pad}</div>')
             elif k == 'MultiPage':
                 pages = c.get('pages') or []
-                out.append(f'{pad}<div class="mp" id="{i}"{box(c)}>')
+                out.append(f'{pad}<div class="mp" id="{i}" data-ctl="{n}"{box(c)}>')
+                try:
+                    now = int(c.get('value') or 0)
+                except (TypeError, ValueError):
+                    now = 0
+                out.append(f'{pad}  <input type="hidden" name="{n}" value="{now}"{ev(c)}>')
                 out.append(f'{pad}  <div class="tabs">' + ''.join(
                     f'<button type="button" data-tab="{j}">{_esc(p.get("caption") or p["name"], False)}</button>'
                     for j, p in enumerate(pages)) + '</div>')
@@ -2478,18 +2620,60 @@ _MODES = {
     # focus 'value': 開くときに渡す "__focus"（初めに入る欄）
     'init': {'read': '値', 'write': '値', 'close': None, 'focus': 'value', 'msg': False},
     'submit': {'read': '結果', 'write': '結果', 'close': 'drop', 'focus': 'drop', 'msg': False},
-    'ask': {'read': '値', 'write': '答え', 'close': 'answer', 'focus': 'answer', 'msg': True},
+    # 頼みの中では、書いた値をすぐ読み直せるように HF_今（答えにあれば答え、無ければ値。元のフォームと同じ）
+    'ask': {'read': 'HF_今', 'write': '答え', 'close': 'answer', 'focus': 'answer', 'msg': True},
     'cancel': {'read': None, 'write': None, 'close': 'drop', 'focus': 'drop', 'msg': False},
-    'helper': {'read': '値', 'write': '答え', 'close': 'answer', 'focus': 'answer', 'msg': True},
-    'helper_closed': {'read': '値', 'write': '答え', 'close': 'drop', 'focus': 'drop', 'msg': False},
+    'helper': {'read': 'HF_今', 'write': '答え', 'close': 'answer', 'focus': 'answer', 'msg': True},
+    'helper_closed': {'read': 'HF_今', 'write': '答え', 'close': 'drop', 'focus': 'drop', 'msg': False},
     # 窓が閉じた後（元の QueryClose・Terminate）: 欄は読めるが、書く先の窓はもう無い
     'closing': {'read': '値', 'write': None, 'close': 'drop', 'focus': 'drop', 'msg': False},
 }
 # 欄のイベント → HTML のどの時に頼むか（Change は打つたびでなく値が決まったとき。Cancel のあるものは欄に留める）
 _FIELD_EVENTS = {'Change': 'change', 'Click': 'change', 'AfterUpdate': 'change', 'BeforeUpdate': 'change',
                  'DblClick': 'dblclick', 'Exit': 'blur'}
-_FIELD_EVENT_KINDS = ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'OptionButton')
-_EVENT_WHEN = {'change': '値が決まったとき', 'blur': '欄を離れたとき', 'dblclick': 'ダブルクリックしたとき'}
+_FIELD_EVENT_KINDS = ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'OptionButton', 'MultiPage')
+_EVENT_WHEN = {'change': '値が決まったとき', 'blur': '欄を離れたとき', 'dblclick': 'ダブルクリックしたとき',
+               'keydown': 'キーを押したとき', 'keyup': 'キーを離したとき', 'keypress': '字を打ったとき'}
+# キーのイベント: 元のコードが扱うキーだけを頼む（どのキーでも動くものは、打つたびに Excel に頼むことになるので移さない）
+_KEY_EVENTS = {'KeyDown': 'keydown', 'KeyUp': 'keyup', 'KeyPress': 'keypress'}
+_VB_KEYS = {'return': 13, 'enter': 13, 'escape': 27, 'tab': 9, 'back': 8, 'space': 32, 'delete': 46, 'insert': 45,
+            'up': 38, 'down': 40, 'left': 37, 'right': 39, 'pageup': 33, 'pagedown': 34, 'home': 36, 'end': 35,
+            'add': 107, 'subtract': 109, 'multiply': 106, 'divide': 111, 'decimal': 110,
+            **{f'f{i}': 111 + i for i in range(1, 17)}, **{chr(c).lower(): c for c in range(65, 91)},
+            **{str(i): 48 + i for i in range(10)}, **{f'numpad{i}': 96 + i for i in range(10)}}
+# 元の IMEMode → 窓に合わせる日本語入力（'' は合わせない）
+_IME_MODES = {'fmimemodenocontrol': '', 'fmimemodeon': 'on', 'fmimemodeoff': 'off', 'fmimemodedisable': 'off',
+              'fmimemodehiragana': 'hiragana', 'fmimemodekatakana': 'katakana', 'fmimemodekatakanahalf': 'katakanahalf',
+              'fmimemodealphafull': 'alphafull', 'fmimemodealpha': 'off'}
+_IME_BY_NUMBER = ['', 'on', 'off', 'off', 'hiragana', 'katakana', 'katakanahalf', 'alphafull', 'off']
+# 窓に頼める欄の性質（"名前.性質" で渡す・答える）
+_PROPS = ('Caption', 'Enabled', 'Visible', 'Locked', 'BackColor', 'ForeColor')
+# 行ラベル（ErrHandler: など）と紛らわしい語
+_NOT_LABELS = {'else', 'end', 'exit', 'next', 'loop', 'resume', 'return', 'stop', 'wend', 'case', 'rem'}
+
+
+def _key_codes(body):
+    """KeyDown などの中身 → (扱うキーの番号, ふだんの働きを止めるか)。vbKey〜 と Case の数・条件の数を拾う"""
+    code = '\n'.join(_mask(ln.strip())[0] for ln in _logical(body))
+    found = []
+    for m in re.finditer(r'\bvbKey(\w+)', code, re.I):
+        k = _VB_KEYS.get(m.group(1).lower())
+        if k:
+            found.append(k)
+    for m in re.finditer(r'^\s*Case\s+([\d\s,]+)$', code, re.I | re.M):
+        found += [int(x) for x in re.findall(r'\d+', m.group(1))]
+    for m in re.finditer(r'\b(?:KeyCode|KeyAscii)\s*(?:=|<>)\s*(\d+)\b(?=[^\n]*\bThen\b)', code, re.I):
+        found.append(int(m.group(1)))
+    stop = bool(re.search(r'(?:^|:|\bThen)\s*(?:KeyCode|KeyAscii)\s*=\s*0\b', code, re.I | re.M))
+    return sorted({k for k in found if k}), stop
+
+
+def _needless(body):
+    """MouseMove などが、HTML の窓では要らないものだけ（一覧のホイール・IMEMode の入れ直し）か"""
+    lines = [_mask(ln.strip())[0].strip() for ln in _logical(body)]
+    lines = [x for x in lines if x and not x.startswith("'")]
+    return bool(lines) and all(re.search(r'ホイール|Wheel|IMEMode', x, re.I) or re.fullmatch(r'End\s+If|On\s+Error\b.*', x, re.I)
+                               for x in lines)
 _CLOSERS = ('UserForm_QueryClose', 'UserForm_Terminate')
 
 
@@ -2583,6 +2767,8 @@ class _Ctx:
         self.groups = {c['name']: (c.get('group') or c.get('parent') or 'option')
                        for c in controls if uf_kind(c) == 'OptionButton'}
         self.form, self.lists = form, []
+        # 列のある一覧（ColumnCount が 2 以上）。コードに List(行, 列) があれば userform_macro が足す
+        self.multi = {c['name'] for c in controls if (c.get('columns') or 1) > 1}
         alt = '|'.join(re.escape(n) for n in sorted(self.kinds, key=len, reverse=True)) or '(?!)'
         pre = r'(?:(?:Me|' + re.escape(form) + r')\s*\.\s*)?'
         self.ref = re.compile(r'(?<![\w.])' + pre + r'(' + alt + r')(?!\w)(?:\s*\.\s*(\w+))?', re.I)
@@ -2591,6 +2777,45 @@ class _Ctx:
     def use_list(self, name):
         if name not in self.lists:
             self.lists.append(name)
+
+
+def _paren_end(code, j):
+    """code[j] の '(' に対する ')' の位置（無ければ -1。文字列は印にしてある）"""
+    depth = 0
+    for k in range(j, len(code)):
+        if code[k] == '(':
+            depth += 1
+        elif code[k] == ')':
+            depth -= 1
+            if depth == 0:
+                return k
+    return -1
+
+
+def _list_cells(code, ctx, mode, why):
+    """式の中の 名前.List(行, 列)（列のある一覧は 1 つの引数も）→ HF_列(名前_並び(行), 列)"""
+    out, pos = [], 0
+    for m in ctx.ref.finditer(code):
+        if m.start() < pos or (m.group(2) or '').lower() != 'list':
+            continue
+        j = m.end()
+        while j < len(code) and code[j] == ' ':
+            j += 1
+        k = _paren_end(code, j) if j < len(code) and code[j] == '(' else -1
+        if k < 0:
+            continue
+        name = ctx.canon[m.group(1).lower()]
+        args = _split_top(code[j + 1:k], ',')
+        if not (len(args) == 2 or (len(args) == 1 and name in ctx.multi)):
+            continue
+        ctx.use_list(name)
+        row, w1 = _tr_expr(args[0].strip(), ctx, mode)
+        col, w2 = _tr_expr(args[1].strip(), ctx, mode) if len(args) == 2 else ('0', None)
+        why += [w for w in (w1, w2) if w]
+        out.append(code[pos:m.start()] + f'HF_列({name}_並び({row}), {col})')
+        pos = k + 1
+    out.append(code[pos:])
+    return ''.join(out)
 
 
 def _tr_expr(code, ctx, mode):
@@ -2617,6 +2842,8 @@ def _tr_expr(code, ctx, mode):
         if k == 'ListBox':
             ctx.use_list(name)
             return f'HF_項目({name}_並び, {name}_選び)'
+        if k == 'MultiPage' and read is not None:    # 今のページ（0 始まり）
+            return f'CLng("0" & {read}("{name}"))'
         if read is None:
             why.append(f'{name} を閉じた後に読んでいる（窓が閉じたら欄の値は無い）')
             return m.group(0)
@@ -2629,7 +2856,7 @@ def _tr_expr(code, ctx, mode):
         why.append(f'{name}（{k or "不明"}）は値を持たない')
         return m.group(0)
 
-    out = ctx.ref.sub(rep, code)
+    out = ctx.ref.sub(rep, _list_cells(code, ctx, mode, why))
     if re.search(r'(?<![\w.])Me(?!\w)', out, re.I):
         why.append('Me（フォームそのもの）を使っている')
     elif re.search(r'(?<![\w.])' + re.escape(ctx.form) + r'(?!\w)', out):
@@ -2663,6 +2890,33 @@ def _tr_stmt(st, ctx, mode):
         if mode['focus'] == 'value':
             return f'{mode["write"]}("__focus") = "{name}"', None
         return st, '初めの焦点は画面が決める（SetFocus は移せない）'
+    ime = re.fullmatch(r'\.\s*IMEMode\s*=\s*(\w+)', rest, re.I) if name else None
+    if ime:
+        v = ime.group(1).lower()
+        v = _IME_BY_NUMBER[int(v)] if v.isdigit() and int(v) < len(_IME_BY_NUMBER) else _IME_MODES.get(v)
+        if v is None:
+            return st, f'IMEMode の値 {ime.group(1)} が分からない'
+        if not v or mode['focus'] in ('drop', None):
+            return None, None
+        # 日本語入力は Excel が窓に合わせる（開くときは 値、開いたままなら 答え）。欄ごとでなく窓ごと
+        return f'{mode["write"]}("__ime") = "{v}"', None
+    prop = re.fullmatch(r'\.\s*(Caption|Enabled|Visible|Locked|BackColor|ForeColor)\s*=\s*(.+)', rest, re.I) if name else None
+    if prop:   # 欄の性質は "名前.性質" で窓に頼む（窓がもう無ければ要らない）
+        if mode['focus'] == 'drop':
+            return None, None
+        p = next(x for x in _PROPS if x.lower() == prop.group(1).lower())
+        rhs, why = _tr_expr(prop.group(2), ctx, mode)
+        val = f'IIf({rhs}, "1", "0")' if p in ('Enabled', 'Visible', 'Locked') else f'CStr({rhs})'
+        return f'{mode["write"]}("{name}.{p}") = {val}', why
+    sel = re.fullmatch(r'\.\s*Sel(Start|Length)\s*=\s*(.+)', rest, re.I) if name else None
+    if sel and k in ('TextBox', 'ComboBox'):
+        if mode['focus'] == 'drop':
+            return None, None
+        if mode['focus'] is None:
+            return st, '選ぶ所は開いている窓にしか頼めない'
+        rhs, why = _tr_expr(sel.group(2), ctx, mode)
+        w = mode['write']
+        return f'{w}("__sel") = "{name}": {w}("__sel{sel.group(1).lower()}") = {rhs}', why
     if name and re.match(r'\.\s*IMEMode\b', rest, re.I):
         return st, 'Edge の HTML には IME を切り替える手が無い（字の種類は人が切り替える）'
     mb = re.fullmatch(r'(?:Call\s+)?MsgBox\b\s*(.*)', s, re.I)
@@ -2676,6 +2930,19 @@ def _tr_stmt(st, ctx, mode):
             key = '__error' if re.search(r'vb(?:Exclamation|Critical)', btn, re.I) else '__message'
             prompt, why = _tr_expr(parts[0].strip(), ctx, mode)
             return f'答え("{key}") = {prompt}', why
+    if name and k in ('ListBox', 'ComboBox') and re.match(r'\.\s*List\s*\(', rest, re.I):
+        # 元の List(行, 列) = 値（列のある一覧は List(行) = 値 も）→ その行の列を置き替える
+        j = rest.index('(')
+        e = _paren_end(rest, j)
+        tail = re.fullmatch(r'\s*=\s*(.+)', rest[e + 1:]) if e > 0 else None
+        args = _split_top(rest[j + 1:e], ',') if tail else []
+        if tail and (len(args) == 2 or (len(args) == 1 and name in ctx.multi)):
+            ctx.use_list(name)
+            row, w1 = _tr_expr(args[0].strip(), ctx, mode)
+            col, w2 = _tr_expr(args[1].strip(), ctx, mode) if len(args) == 2 else ('0', None)
+            rhs, w3 = _tr_expr(tail.group(1), ctx, mode)
+            return (f'{name}_並び({row}) = HF_列を置く({name}_並び({row}), {col}, {rhs})',
+                    '・'.join(w for w in (w1, w2, w3) if w) or None)
     if name and k in ('ListBox', 'ComboBox'):
         op = re.fullmatch(r'\.\s*(AddItem|RemoveItem|Clear)\b\s*(.*)', rest, re.I)
         if op:
@@ -2708,6 +2975,8 @@ def _tr_stmt(st, ctx, mode):
             return f'{w}("{name}") = IIf({rhs}, "1", "0")', why
         if k == 'OptionButton' and rhs.strip().lower() == 'true':
             return f'{w}("{ctx.groups[name]}") = "{name}"', why
+        if k == 'MultiPage':
+            return f'{w}("{name}") = CStr({rhs})', why
         return st, f'{name}（{k or "不明"}）への書き込みは読み替えられない'
     return _tr_expr(st, ctx, mode)
 
@@ -2718,6 +2987,13 @@ def _tr_line(line, ctx, mode):
     code, comment, strs = _mask(line.strip())
     if not code.strip():
         return line, None
+    lab = re.match(r'(\w+):(?!=)\s*(.*)$', code.strip())
+    if lab and lab.group(1).lower() not in _NOT_LABELS and lab.group(1).lower() not in ctx.canon:
+        # 行ラベル（On Error GoTo の飛び先）はそのまま。続きの文があればそちらを読み替える
+        if not lab.group(2).strip():
+            return line, None
+        new, why = _tr_line(pad + _unmask(lab.group(2), strs) + (' ' + comment if comment else ''), ctx, mode)
+        return (line, why) if why else (f'{pad}{lab.group(1)}: {new.strip()}', None)
     if re.match(r'\s*With\b', code, re.I) and (ctx.ref.search(code) or re.search(r'\bMe\b', code, re.I)):
         return line, 'With でコントロールやフォームを囲んでいる（中の .名前 が読み替えられない）'
     head, rest = '', code
@@ -2797,9 +3073,11 @@ def _reserved_used(procs, decls):
 
 
 _LIST_HELPERS = '''
-' 一覧（元の ListBox・ComboBox の List・AddItem・RemoveItem・ListCount）を 0 始まりの配列で持つ手伝い
+' 一覧（元の ListBox・ComboBox の List・AddItem・RemoveItem・ListCount）を 0 始まりの配列で持つ手伝い。
+' 列のある一覧は 1 行を「列を Tab でつないだ字」で持ち（元の List(行, 列) は HF_列・HF_列を置く）、1 列目が値
 Private Function HF_並び(ByVal 元 As Variant) As Variant
     Dim 中身 As Variant, 並び() As Variant, v As Variant, n As Long
+    Dim r As Long, c As Long, 行 As String, 列数 As Long
     If IsObject(元) Then 中身 = 元.Value Else 中身 = 元
     If Not IsArray(中身) Then
         If IsEmpty(中身) Or IsNull(中身) Then
@@ -2809,6 +3087,22 @@ Private Function HF_並び(ByVal 元 As Variant) As Variant
         Else
             HF_並び = Array(中身)
         End If
+        Exit Function
+    End If
+    On Error Resume Next
+    列数 = UBound(中身, 2) - LBound(中身, 2) + 1
+    On Error GoTo 0
+    If 列数 > 0 Then       ' 範囲・2 次元の配列: 1 行ずつ、列は Tab でつなぐ
+        ReDim 並び(0 To UBound(中身, 1) - LBound(中身, 1))
+        For r = LBound(中身, 1) To UBound(中身, 1)
+            行 = ""
+            For c = LBound(中身, 2) To UBound(中身, 2)
+                If c > LBound(中身, 2) Then 行 = 行 & vbTab
+                If Not IsError(中身(r, c)) Then 行 = 行 & CStr(中身(r, c))
+            Next c
+            並び(r - LBound(中身, 1)) = 行
+        Next r
+        HF_並び = 並び
         Exit Function
     End If
     n = -1
@@ -2868,7 +3162,7 @@ Private Function HF_位置(ByVal 並び As Variant, ByVal 名 As String) As Long
     Dim i As Long
     HF_位置 = -1
     For i = 0 To HF_件数(並び) - 1
-        If CStr(並び(LBound(並び) + i)) = 名 Then
+        If HF_列(並び(LBound(並び) + i), 0) = 名 Then
             HF_位置 = i
             Exit Function
         End If
@@ -2876,7 +3170,36 @@ Private Function HF_位置(ByVal 並び As Variant, ByVal 名 As String) As Long
 End Function
 
 Private Function HF_項目(ByVal 並び As Variant, ByVal 番 As Long) As String
-    If 番 >= 0 And 番 < HF_件数(並び) Then HF_項目 = CStr(並び(LBound(並び) + 番))
+    If 番 >= 0 And 番 < HF_件数(並び) Then HF_項目 = HF_列(並び(LBound(並び) + 番), 0)
+End Function
+
+' 1 行（列は Tab でつなぐ）の n 列目（0 始まり。元の List(行, n)）
+Private Function HF_列(ByVal 行 As Variant, ByVal n As Long) As String
+    Dim 列() As String
+    列 = Split(CStr(行), vbTab)
+    If n >= 0 And n <= UBound(列) Then HF_列 = 列(n)
+End Function
+
+' 1 行の n 列目を置き替えた行（元の List(行, n) = 値）
+Private Function HF_列を置く(ByVal 行 As Variant, ByVal n As Long, ByVal v As Variant) As String
+    Dim 列() As String
+    列 = Split(CStr(行), vbTab)
+    If UBound(列) < n Then ReDim Preserve 列(0 To n)
+    列(n) = CStr(v)
+    HF_列を置く = Join(列, vbTab)
+End Function'''
+
+
+_NOW_HELPER = '''
+' 欄の今の値（この頼みの中で書いた値があればそれ。元のフォームでは書いた値をすぐ読み直せる）
+Private Function HF_今(ByVal 名 As String) As Variant
+    If Not 答え Is Nothing Then
+        If 答え.Exists(名) Then
+            HF_今 = 答え(名)
+            Exit Function
+        End If
+    End If
+    If Not 値 Is Nothing Then HF_今 = 値(名)
 End Function'''
 
 
@@ -2921,7 +3244,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                  for n, b in events.items()}
     decls = decls or []
     report = {} if report is None else report
-    fills = [c for c in controls if uf_kind(c) in ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton')]
+    fills = [c for c in controls if uf_kind(c) in ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'MultiPage')]
     buttons = [c for c in controls if uf_kind(c) == 'CommandButton']
     submits = [] if closed else [c for c in buttons if button_role(c, asks) == 'submit']
     asked = [c for c in buttons if button_role(c, asks) == 'ask']
@@ -2929,6 +3252,10 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
 
     # 読み替え: 押したボタンの _Click・初めの UserForm_Initialize・キャンセルの _Click、そこから呼ぶ手続き
     ctx, notes, moved, modes = _Ctx(controls, form), [], {}, {}
+    every = '\n'.join(_mask(ln)[0] for p in procs.values() for ln in p['body'])
+    for n, kd in ctx.kinds.items():
+        if kd in ('ListBox', 'ComboBox') and re.search(r'(?<![\w.])' + re.escape(n) + r'\s*\.\s*List\s*\([^()\n]*,', every, re.I):
+            ctx.multi.add(n)
     blocked = _reserved_used(procs, decls)
 
     def move(name, mode):
@@ -2943,8 +3270,8 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         if body is None:
             return False
         head = re.sub(r'^\s*(?:(?:Private|Public|Friend)\s+)?', 'Private ', p['head'])
-        # Exit・DblClick などの Cancel（MSForms.ReturnBoolean）は、ただの Boolean で受けて呼び元が見る
-        head = re.sub(r'\b(?:ByVal\s+)?(\w+)\s+As\s+(?:MSForms\s*\.\s*)?ReturnBoolean\b', r'\1 As Boolean', head, flags=re.I)
+        # Exit・DblClick の Cancel・KeyDown の KeyCode（MSForms.ReturnBoolean / ReturnInteger）は、ただの型で受けて呼び元が見る
+        head = re.sub(r'\b(?:ByVal\s+)?(\w+)\s+As\s+(?:MSForms\s*\.\s*)?Return(Boolean|Integer)\b', r'\1 As \2', head, flags=re.I)
         moved[name], modes[name] = [head] + body + [f'End {p["kind"]}'], mode
         return True
 
@@ -2959,12 +3286,24 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
     # 欄のイベント（Change・Exit など）は、その時に開いたまま頼む。窓が閉じたとき（QueryClose・Terminate）は閉じた後に
     low = {k.lower(): k for k in procs}
     field_events = []   # (欄の名前, HTML の時, 手続きの名前)
+    key_events = []     # (欄の名前, HTML の時, 手続きの名前, キーの番号, ふだんの働きを止めるか)
     for c in controls:
         if uf_kind(c) in _FIELD_EVENT_KINDS:
             for ev, dom in _FIELD_EVENTS.items():
                 n = low.get(f"{c['name']}_{ev}".lower())
                 if n and move(n, 'ask'):
                     field_events.append((c['name'], dom, n))
+            for ev, dom in _KEY_EVENTS.items():
+                n = low.get(f"{c['name']}_{ev}".lower())
+                if not n:
+                    continue
+                codes, stop = _key_codes(procs[n]['body'])
+                if not codes:
+                    notes.append((n, '（手続きごと）', 'どのキーでも動く（打つたびに Excel に頼むことになる）ので移さない'))
+                elif move(n, 'ask'):
+                    key_events.append((c['name'], dom, n, codes, stop))
+    needless = [n for n in procs if re.search(r'_Mouse(?:Move|Down|Up)$', n, re.I) and _is_event(n, ctx.kinds)
+                and _needless(procs[n]['body'])]
     for n in _CLOSERS:
         move(n, 'closing')
     helpers = [n for n in procs if not _is_event(n, ctx.kinds)]
@@ -2997,9 +3336,14 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
     on = {}
     for k, dom, n in field_events:
         on[k] = (on.get(k, '') + f' {dom}:{n}').strip()
+    key_events = [e for e in key_events if e[2] in moved]
+    keys = {}
+    for k, dom, n, codes, stop in key_events:
+        keys[k] = (keys.get(k, '') + f" {dom}:{n}:{','.join(map(str, codes))}" + (':stop' if stop else '')).strip()
     closers = [n for n in _CLOSERS if n in moved]
-    asking = bool(asked or field_events)
-    report.update(moved=list(moved), notes=notes, lists=lists, events=on, field_events=field_events)
+    asking = bool(asked or field_events or key_events)
+    report.update(moved=list(moved), notes=notes, lists=lists, events=on, field_events=field_events,
+                  keys=keys, key_events=key_events, needless=needless)
 
     def closing(how):   # 窓が閉じたときに元の QueryClose・Terminate を呼ぶ行（値・答え は呼ぶ前に決めておく）
         return [f"UserForm_QueryClose HF_閉じ止め, {how}   ' 元の UserForm_QueryClose（下に写した。閉じるのは止められない）"
@@ -3034,6 +3378,8 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         k, v = uf_kind(c), c.get('value')
         if k in ('CheckBox', 'ToggleButton'):
             lines.append(f'    値({q(c["name"])}) = {q("1" if v in (True, 1, -1, "1", "True") else "0")}')
+        elif k == 'MultiPage':
+            lines.append(f'    値({q(c["name"])}) = {q(str(v if isinstance(v, int) else 0))}   \' 今のページ（元の {c["name"]}.Value）')
         else:
             lines += _vb_assign(f'値({q(c["name"])})', '' if v is None else v, '    ')
         if k in ('ComboBox', 'ListBox'):
@@ -3049,6 +3395,21 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         lines.append(f'    値({q(g)}) = {q(on)}')
     for n in lists:
         lines += [f'    {n}_並び = HF_並び(値({q(n + "_list")}))', f'    {n}_選び = HF_位置({n}_並び, CStr(値({q(n)})))']
+    # デザイナーで決めた IMEMode: 初めに入る欄のものを、窓が開いたときに合わせる（コードの IMEMode があればそちら）
+    texts = [c for c in fills if uf_kind(c) in ('TextBox', 'ComboBox') and c.get('visible') is not False]
+    first = min(texts, key=lambda c: c.get('tab_index') if c.get('tab_index') is not None else 999, default=None)
+    ime = _IME_BY_NUMBER[first['ime']] if first and isinstance(first.get('ime'), int) and 0 <= first['ime'] < len(_IME_BY_NUMBER) else ''
+    where = f'{first["name"]} の IMEMode' if ime else ''
+    for n in needless if not ime else ():      # 上に乗せたときに IME を入れ直す MouseMove は、開くときに合わせれば足りる
+        m = re.search(r'\.\s*IMEMode\s*=\s*(\w+)', '\n'.join(procs[n]['body']), re.I)
+        if m:
+            v = m.group(1).lower()
+            ime = _IME_BY_NUMBER[int(v)] if v.isdigit() and int(v) < len(_IME_BY_NUMBER) else _IME_MODES.get(v, '')
+            where = f'{n} で入れ直していた IMEMode'
+            if ime:
+                break
+    if ime:
+        lines.append(f'    値("__ime") = {q(ime)}   \' {where}（窓が開いたら Excel が日本語入力を合わせる）')
     starts = [n for n in ('UserForm_Initialize', 'UserForm_Activate') if n in moved]
     if starts:
         lines.append('    Set 答え = 値')
@@ -3111,6 +3472,8 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
             lines += [f'    {n}_選び = HF_位置({n}_並び, CStr(値({q(n)})))' for n in lists]
             if any(re.search(r'\(\s*[^)\s]', procs[n]['head']) for _k, _d, n in field_events):
                 lines.append('    Dim HF_止め As Boolean   \' 元の Cancel（True なら欄に留める）')
+            if key_events:
+                lines.append('    Dim HF_キー As Integer   \' 元の KeyCode・KeyAscii（窓が押されたキーの番号を渡す）')
         else:
             lines += [f'Public Function {answer}(ByVal 頼み As String, ByVal 値 As Object) As Object',
                       '    Dim 答え As Object', '    Set 答え = CreateObject("Scripting.Dictionary")']
@@ -3130,6 +3493,11 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                 lines.append(f"            HF_止め = False: {n} HF_止め{stay}   ' 元の {n}（下に写した）")
             else:
                 lines.append(f"            {n}   ' 元の {n}（下に写した）")
+        for k, dom, n, codes, _stop in key_events:
+            lines.append(f"        Case {q(n)}   ' {k} で{_EVENT_WHEN[dom]}（キー {','.join(map(str, codes))}）")
+            two = procs[n]['head'].count(',') >= 1
+            lines.append(f'            HF_キー = CInt("0" & 値("__key")): {n} HF_キー' + (', CInt("0" & 値("__shift"))' if two else '')
+                         + f"   ' 元の {n}（下に写した）")
         lines.append('    End Select')
         for n in lists:
             lines.append(f'    答え({q(n + "_list")}) = {n}_並び')
@@ -3143,11 +3511,14 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                 lines += [''] + moved[n]
     if lists:
         lines += _LIST_HELPERS.split('\n')
+    if any('HF_今(' in ln for ln in lines):
+        lines += _NOW_HELPER.split('\n')
     return '\n'.join(lines) + '\n'
 
 
-_UF_EXTRA = {'ComboBox': ('Style', 'RowSource', 'Value'), 'ListBox': ('RowSource',), 'TextBox': ('PasswordChar', 'Value'),
-             'CheckBox': ('Value',), 'ToggleButton': ('Value',), 'OptionButton': ('Value',)}
+_UF_EXTRA = {'ComboBox': ('Style', 'RowSource', 'Value', 'IMEMode', 'ColumnCount'), 'ListBox': ('RowSource', 'ColumnCount'),
+             'TextBox': ('PasswordChar', 'Value', 'IMEMode'),
+             'CheckBox': ('Value',), 'ToggleButton': ('Value',), 'OptionButton': ('Value',), 'MultiPage': ('Value',)}
 
 
 def _uf_extras(comp, controls):
@@ -3174,6 +3545,10 @@ def _uf_extras(comp, controls):
             elif p == 'Accelerator':
                 if str(v or '').strip():
                     c['accel'] = str(v).strip()[:1]
+            elif p == 'IMEMode':
+                c['ime'] = int(v or 0)
+            elif p == 'ColumnCount':
+                c['columns'] = int(v or 1)
             else:
                 c['value'] = v
     return controls
@@ -3265,7 +3640,7 @@ def cmd_html_form_from_userform(args):
     report = {}
     vba = userform_macro(module, macro, answer, html_file, comp.Name, owner.Name if owner else wb.Name,
                          controls, asks, events, closed, procs, decls, report)
-    doc, skipped = userform_html(title, info, controls, asks, report.get('events'))
+    doc, skipped = userform_html(title, info, controls, asks, report.get('events'), report.get('keys'))
     try:
         vba.encode('cp932')
     except UnicodeEncodeError as e:
@@ -3309,6 +3684,15 @@ def cmd_html_form_from_userform(args):
     if report.get('field_events'):
         print('欄のイベント: ' + '・'.join(f'{n}（{_EVENT_WHEN[d]}）' for _k, d, n in report['field_events'])
               + ' を、その時に開いたまま頼む形で写した（Change は打つたびでなく、値が決まったとき）')
+    if report.get('key_events'):
+        print('キーのイベント: ' + '・'.join(f"{n}（キー {','.join(map(str, cs))}{'・ふだんの働きを止める' if st else ''}）"
+                                     for _k, _d, n, cs, st in report['key_events'])
+              + ' を、そのキーのときだけ開いたまま頼む形で写した')
+    if report.get('needless'):
+        print(f"要らないイベント: {'・'.join(report['needless'])}（HTML の窓では一覧のホイールがそのまま効き、"
+              "IME は窓が開いたときに Excel が合わせる）")
+    if '("__ime")' in vba:
+        print('日本語入力（IMEMode）: 窓が開いたときと頼みの答えで、Excel が窓の IME を合わせる（欄ごとでなく窓ごと）')
     closers = [n for n in _CLOSERS if n in report['moved']]
     if closers:
         print(f"元の {'・'.join(closers)}: 窓が閉じた後に呼ぶ（閉じるのを Cancel で止めるのは効かない）")
@@ -3326,7 +3710,7 @@ def cmd_html_form_from_userform(args):
         print("全体コンパイル: 通りました")
     pressed = {c['name'] + '_Click' for c in controls if uf_kind(c) == 'CommandButton'}
     others = sorted(n for n in procs if _is_event(n, names) and n not in report['moved']
-                    and n != 'UserForm_Initialize' and n not in pressed)
+                    and n != 'UserForm_Initialize' and n not in pressed and n not in report.get('needless', []))
     if others:
         print(f"移していないイベント: {'・'.join(others[:12])}{' ほか' if len(others) > 12 else ''}（KeyPress・MouseMove などは HTML の script で）")
     if resident:
