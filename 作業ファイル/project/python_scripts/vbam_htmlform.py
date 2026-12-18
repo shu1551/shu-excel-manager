@@ -958,7 +958,7 @@ PART_SCRIPT = r'''<script>
   // 色は Excel の数（赤 + 緑×256 + 青×65536、システムの色は元に戻す）。字の大きさは元と同じ pt（画面の px は 4/3 倍）
   // スピンボタンの Min・Max・SmallChange（"名前.Min" で渡すと、隠し欄の範囲が替わる）
   const PROPS = ['Caption', 'Enabled', 'Visible', 'Locked', 'BackColor', 'ForeColor', 'Font.Bold', 'Font.Italic', 'Font.Size', 'Font.Name',
-                 'Min', 'Max', 'SmallChange'];
+                 'Min', 'Max', 'SmallChange', 'Left', 'Top', 'Width', 'Height', 'PasswordChar'];
   const propOf = key => PROPS.find(p => key.length > p.length + 1 && key.endsWith('.' + p));
   const isProp = key => !!propOf(key);
   const color = v => {
@@ -985,6 +985,11 @@ PART_SCRIPT = r'''<script>
       else if (p === 'Font.Italic') box.style.fontStyle = v === '1' ? 'italic' : 'normal';
       else if (p === 'Font.Size') { const n = Number(v); if (n > 0) box.style.fontSize = Math.round(n * 4 / 3) + 'px'; }
       else if (p === 'Font.Name') box.style.fontFamily = v ? '"' + v.replace(/"/g, '') + '", sans-serif' : '';
+      else if (p === 'Left' || p === 'Top' || p === 'Width' || p === 'Height') {    // 位置・大きさは元と同じ pt（画面の px は 4/3 倍）
+        const n = Number(v);
+        if (Number.isFinite(n)) box.style[p.toLowerCase()] = Math.round(n * 4 / 3) + 'px';
+      }
+      else if (p === 'PasswordChar') { if (inner && inner.tagName === 'INPUT') inner.type = v ? 'password' : 'text'; }
       else if (p === 'Min' || p === 'Max' || p === 'SmallChange') {
         const h = box.querySelector('input[type="hidden"]');
         if (h) h.dataset[p === 'SmallChange' ? 'step' : p.toLowerCase()] = v;
@@ -994,6 +999,7 @@ PART_SCRIPT = r'''<script>
 
   // 選択肢を先に入れてから値を入れる（値の方が先だと select に入らない）
   for (const [key, value] of params) if (key.endsWith('_list')) setList(key.slice(0, -5), value);
+  if (params.has('__title')) document.title = params.get('__title');   // 窓の題（元の UserForm_Initialize の Me.Caption = …）
   for (const [key, value] of params) {
     if (key === 'nonce' || key.startsWith('__') || key.endsWith('_list')) continue;
     if (isProp(key)) prop(key, value);
@@ -1078,6 +1084,7 @@ PART_SCRIPT = r'''<script>
   }
 
   function apply(data) {
+    if (data.__title !== undefined) document.title = String(data.__title);   // 窓の題（元の Me.Caption = …）
     for (const [k, v] of Object.entries(data)) if (k.endsWith('_list')) setList(k.slice(0, -5), v);
     if (data.__clear === '1') form.reset();
     for (const [k, v] of Object.entries(data)) {
@@ -2759,7 +2766,10 @@ _IME_MODES = {'fmimemodenocontrol': '', 'fmimemodeon': 'on', 'fmimemodeoff': 'of
               'fmimemodealphafull': 'alphafull', 'fmimemodealpha': 'off'}
 _IME_BY_NUMBER = ['', 'on', 'off', 'off', 'hiragana', 'katakana', 'katakanahalf', 'alphafull', 'off']
 # 窓に頼める欄の性質（"名前.性質" で渡す・答える）
-_PROPS = ('Caption', 'Enabled', 'Visible', 'Locked', 'BackColor', 'ForeColor', 'Font.Bold', 'Font.Italic', 'Font.Size', 'Font.Name')
+_PROPS = ('Caption', 'Enabled', 'Visible', 'Locked', 'BackColor', 'ForeColor', 'Font.Bold', 'Font.Italic', 'Font.Size', 'Font.Name',
+          'Left', 'Top', 'Width', 'Height', 'PasswordChar')
+# 書いても HTML の窓では変わらない性質（一覧の高さの切り詰め・開いた候補の幅・複数行の欄の捲り棒は、HTML が自分でやる）
+_HTML_NOOP_PROPS = ('IntegralHeight', 'ListWidth', 'ScrollBars')
 _PROP_RX = r'(Caption|Enabled|Visible|Locked|BackColor|ForeColor|Font\s*\.\s*(?:Bold|Italic|Size|Name))'
 _BOOL_PROPS = ('Enabled', 'Visible', 'Locked', 'Font.Bold', 'Font.Italic')
 # コントロールの型（引数・変数の型。MSForms. は付いても付かなくても。ReturnBoolean などは別）
@@ -3036,6 +3046,8 @@ class _Ctx:
         self.form, self.lists, self.alias = form, [], {}
         self.ctl = {c['name']: c for c in controls if c.get('name')}
         self.prop_reads = set()      # 読んだ欄の性質 (名前, Caption など)。開くときに元のフォームの値を控えに入れる
+        self.noop = False            # 今の行に「HTML では変わらない性質」の書き込みがあった（行ごと消すときの訳）
+        self.title = ''              # 元のフォームの Caption（Me.Caption を読むときの初めの値）
         # 列のある一覧（ColumnCount が 2 以上）。コードに List(行, 列) があれば userform_macro が足す
         self.multi = {c['name'] for c in controls if (c.get('columns') or 1) > 1}
         alt = '|'.join(re.escape(n) for n in sorted(self.kinds, key=len, reverse=True)) or '(?!)'
@@ -3132,6 +3144,11 @@ def _tr_expr(code, ctx, mode):
         why.append(f'{name}（{k or "不明"}）は値を持たない')
         return m.group(0)
 
+    def title(_m):   # 窓の題（元の Me.Caption）は窓の題の控えを読む
+        ctx.prop_reads.add(('__title', 'Caption'))
+        return 'HF_性質("__title")'
+
+    code = re.sub(r'(?<![\w.])(?:Me|' + re.escape(ctx.form) + r')\s*\.\s*Caption(?!\w)', title, code, flags=re.I)
     out = ctx.ref.sub(rep, _list_cells(code, ctx, mode, why))
     if re.search(r'(?<![\w.])Me(?!\w)', out, re.I):
         why.append('Me（フォームそのもの）を使っている')
@@ -3200,6 +3217,13 @@ def _tr_stmt(st, ctx, mode):
         if mode['close'] == 'drop':
             return None, None
         return st, '開くときに閉じる手は移せない'
+    cap = re.fullmatch(r'(?:Me|' + form + r')\s*\.\s*Caption\s*=\s*(.+)', s, re.I)
+    if cap:      # 窓の題（元の Me.Caption = …）。窓がもう無ければ要らない
+        if mode['focus'] == 'drop' or mode['write'] is None:
+            return None, None
+        rhs, why = _tr_expr(cap.group(1), ctx, mode)
+        w = mode['write']
+        return f'{w}("__title") = CStr({rhs}): HF_性質札.Item("__title") = {w}("__title")', why
     dyn = _dyn_target(s, ctx, mode)
     if dyn:     # Me.Controls("btn" & i).Caption = … ・Set した変数.BackColor = … は "名前.性質" を式で組む
         key, rest_d, why0 = dyn
@@ -3253,6 +3277,12 @@ def _tr_stmt(st, ctx, mode):
             return None, None
         # 日本語入力は Excel が窓に合わせる（開くときは 値、開いたままなら 答え）。欄ごとでなく窓ごと
         return f'{mode["write"]}("__ime") = "{v}"', None
+    if name and re.fullmatch(r'\.\s*(?:' + '|'.join(_HTML_NOOP_PROPS) + r')\s*=\s*.+', rest, re.I):
+        ctx.noop = True          # HTML では変わらない性質（一覧の高さの切り詰めなど）は要らない
+        return None, None
+    geo = re.fullmatch(r'\.\s*(Left|Top|Width|Height|PasswordChar)\s*=\s*(.+)', rest, re.I) if name else None
+    if geo:      # 位置・大きさ（pt）と伏せ字は "名前.性質" で窓に頼む
+        return _prop_write(f'"{name}"', geo.group(1), geo.group(2), ctx, mode)
     prop = re.fullmatch(r'\.\s*' + _PROP_RX + r'\s*=\s*(.+)', rest, re.I) if name else None
     if prop:   # 欄の性質は "名前.性質" で窓に頼む（窓がもう無ければ要らない）
         return _prop_write(f'"{name}"', prop.group(1), prop.group(2), ctx, mode)
@@ -3370,12 +3400,14 @@ def _tr_line(line, ctx, mode):
     head, rest = '', code
     m = re.match(r'(If\s+.+?\s+Then)\s+(\S.*)$', code, re.I)           # 1 行の If
     whys = []
+    ctx.noop = False
     if m:
         head, why = _tr_expr(m.group(1), ctx, mode)
         whys.append(why)
         rest = m.group(2)
     parts = []
-    for part in re.split(r'\s+Else\s+', rest, flags=re.I) if m else [rest]:
+    branches = re.split(r'\s+Else\s+', rest, flags=re.I) if m else [rest]
+    for part in branches:
         stmts = []
         for st in _split_top(part, ':'):
             new, why = _tr_stmt(st, ctx, mode)
@@ -3383,8 +3415,11 @@ def _tr_line(line, ctx, mode):
             if new is not None:
                 stmts.append(new.strip())
         if not stmts:
-            if not m:      # 文ごと要らない（窓はもう閉じている）
-                return f"{pad}' （元: {line.strip()}）← 窓はもう閉じているので要らない", None
+            # 文ごと要らない（窓はもう閉じているか、HTML では変わらない性質）。1 行の If は、枝が 1 つで条件に呼び出しが
+            # 無い（消しても何も起きなくならない）ときだけ行ごと消す（If m閉じ要求 Then Unload Me など）
+            if not m or (len(branches) == 1 and '(' not in m.group(1)):
+                because = 'HTML の窓では要らない' if ctx.noop else '窓はもう閉じているので要らない'
+                return f"{pad}' （元: {line.strip()}）← {because}", None
             whys.append('1 行の If の中が、もう閉じた窓への手だけになる')
         parts.append(': '.join(s for s in stmts if s))
     why = '・'.join(w for w in whys if w) or None
@@ -4043,7 +4078,7 @@ def _copy_modules_from(owner, wb, names, missing=(), macros=()):
 
 
 def userform_macro(module, macro, answer, html_file, form, book, controls, asks=(), events=None, closed=None,
-                   procs=None, decls=None, report=None):
+                   procs=None, decls=None, report=None, title=None):
     """開くマクロの VBA。初めの値は Dictionary で渡し（欄が多くても行の継続に当たらない）、押したボタンごとに
     元の _Click（とそこから呼ぶフォームの手続き）を読み替えて Private の手続きに写す。読み替えられない手続きは
     今までどおりコメントで添える。asks のボタンは開いたまま答える関数へ。report に 写した名前・残した行 を入れる"""
@@ -4068,6 +4103,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
 
     # 読み替え: 押したボタンの _Click・初めの UserForm_Initialize・キャンセルの _Click、そこから呼ぶ手続き
     ctx, notes, moved, modes = _Ctx(controls, form), [], {}, {}
+    ctx.title = str(title or '')
     every = '\n'.join(_mask(ln)[0] for p in procs.values() for ln in p['body'])
     for n, kd in ctx.kinds.items():
         if kd in ('ListBox', 'ComboBox') and re.search(r'(?<![\w.])' + re.escape(n) + r'\s*\.\s*List\s*\([^()\n]*,', every, re.I):
@@ -4235,7 +4271,9 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         lines.append("    Set HF_性質の元 = Nothing   ' 欄の性質の控え（開くたびに元のフォームの値から）")
         for n, p in sorted(ctx.prop_reads):
             c = ctx.ctl.get(n, {})
-            if p == 'Caption':
+            if n == '__title':      # 窓の題（元の Me.Caption）
+                lines += _vb_assign('HF_性質札.Item("__title")', ctx.title, '    ')
+            elif p == 'Caption':
                 lines += _vb_assign(f'HF_性質札.Item({q(n + ".Caption")})', str(c.get('caption') or ''), '    ')
             elif p != 'Tag':
                 on = {'Visible': c.get('visible') is not False, 'Enabled': c.get('enabled') is not False,
@@ -4575,7 +4613,7 @@ def cmd_html_form_from_userform(args):
 
     report = {}
     vba = userform_macro(module, macro, answer, html_file, comp.Name, owner.Name if owner else wb.Name,
-                         controls, asks, events, closed, procs, decls, report)
+                         controls, asks, events, closed, procs, decls, report, title=title)
     doc, skipped = userform_html(title, info, controls, asks, report.get('events'), report.get('keys'), report.get('allow'), report.get('hover'))
     try:
         vba.encode('cp932')

@@ -86,10 +86,36 @@ def test_userform_keeps_default_accel_multiline_and_close():
     assert '値("txt分類") = "範囲"\n    値("txt分類") = 値("txt分類") & vbCrLf & "AI"' in vba
     assert 'Case "btnOK"   \' O K' in vba and 'btnOK_Click   \' 元の btnOK_Click' in vba
     assert '    a = Array(1, _\n        2)' in vba                # 読み替えない行の継続は元の改行のまま
-    # With Me の中は Me.性質 に開いて行ごとに見る（窓の題は変えられないのでその行だけ残す）
+    # With Me の中は Me.性質 に開いて行ごとに見る（窓の題は __title で窓に頼む）
     assert _moved(vba, 'btnOK_Click') == ["' （元: With Me）← 中の .性質 は Me.性質 に開いた",
-                                          "' [移せない] Me.Caption = \"a\" & \"b\"", "' （元: End With）"]
+                                          '答え("__title") = CStr("a" & "b")', "' （元: End With）"]
     assert all(line.count('"') % 2 == 0 for line in vba.splitlines() if not line.lstrip().startswith("'"))
+
+
+def test_userform_title_geometry_and_needless_lines_move():
+    """Me.Caption は窓の題（__title・読むときは元の題から）、Left・Width・PasswordChar は "名前.性質"、
+    IntegralHeight・ListWidth は HTML では要らない、閉じた後の「If 変数 Then Unload Me」は行ごと要らない"""
+    ctrls = [
+        {'name': 'txt', 'type': 'TextBox', 'left': 8, 'top': 8, 'width': 60, 'height': 18, 'value': ''},
+        {'name': 'btnOK', 'type': 'CommandButton', 'left': 8, 'top': 40, 'width': 60, 'height': 20, 'caption': '頭'},
+        {'name': 'btnGo', 'type': 'CommandButton', 'left': 80, 'top': 40, 'width': 60, 'height': 20, 'caption': '決定'},
+    ]
+    report = {}
+    vba = hf.userform_macro('HF_題', '題をHTMLで開く', '題の応答', '題.html', '題', 'b.xlsm', ctrls, ['btnOK'],
+                            {'UserForm_Initialize': ['    Me.Caption = "題: " & Me.Caption',
+                                                     '    txt.Left = 30: txt.IntegralHeight = False', '    txt.PasswordChar = "*"'],
+                             'btnOK_Click': ['    txt.Width = 120', '    txt.ListWidth = 300'],
+                             'btnGo_Click': ['    If m Then Unload Me', '    Range("A1").Value = 1']}, report=report, title='元の題')
+    assert 'HF_性質札.Item("__title") = "元の題"' in vba
+    assert '値("__title") = CStr("題: " & HF_性質("__title"))' in vba
+    assert '値("txt.Left") = CStr(30)' in vba and '値("txt.PasswordChar") = CStr("*")' in vba and 'IntegralHeight' not in vba.split("' （元")[0]
+    ok_lines = _moved(vba, 'btnOK_Click')
+    assert ok_lines[0].startswith('答え("txt.Width") = CStr(120)')
+    assert ok_lines[1] == "' （元: txt.ListWidth = 300）← HTML の窓では要らない"
+    assert _moved(vba, 'btnGo_Click')[0] == "' （元: If m Then Unload Me）← 窓はもう閉じているので要らない"
+    assert not report['notes']
+    doc, _ = hf.userform_html('題', {'inside_width': 200, 'inside_height': 100}, ctrls, ['btnOK'])
+    assert "if (data.__title !== undefined) document.title" in doc and "'Left', 'Top', 'Width', 'Height', 'PasswordChar'" in doc
 
 
 def test_part_hints_name_the_real_command():
@@ -349,7 +375,7 @@ def test_userform_lists_helpers_and_declarations_move():
 
 def test_userform_falls_back_to_comments_when_it_cannot_move():
     """囲みの行が移せない・名前がぶつかる・呼ぶ手続きを移せないときは、今までどおりコメントで添える"""
-    code = ('Private Sub btn保存_Click()\n    If Me.Caption = "x" Then\n        Range("A1").Value = 1\n    End If\nEnd Sub\n'
+    code = ('Private Sub btn保存_Click()\n    If Me.Width = 1 Then\n        Range("A1").Value = 1\n    End If\nEnd Sub\n'
             'Private Sub btn引く_Click()\n    Range("A2").Value = 2\n    If True Then\n        手伝い\n    End If\nEnd Sub\n'
             'Private Sub 手伝い()\n    For Each c In Me.Controls\n        c.Value = ""\n    Next\nEnd Sub\n')
     decls, procs = hf.form_procs(code)
@@ -357,7 +383,7 @@ def test_userform_falls_back_to_comments_when_it_cannot_move():
     vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
                             _uf_controls(), ['btn引く'], hf.event_bodies(code), None, procs, decls, report)
     assert report['moved'] == ['btn引く_Click'] and 'Private Sub 手伝い' not in vba
-    assert "'   If Me.Caption = \"x\" Then" in vba                 # 囲みの行が移せない → 手続きごとコメント
+    assert "'   If Me.Width = 1 Then" in vba                 # 囲みの行が移せない → 手続きごとコメント
     assert _moved(vba, 'btn引く_Click') == ['Range("A2").Value = 2', 'If True Then', "' [移せない] 手伝い", 'End If']
     reasons = {p: w for p, _ln, w in report['notes']}
     assert 'Me' in reasons['btn保存_Click'] and '手伝い' in reasons['btn引く_Click'] and 'Me' in reasons['手伝い']
