@@ -84,9 +84,11 @@ def test_userform_keeps_default_accel_multiline_and_close():
                             {'UserForm_Initialize': ['    a = Array(1, _', '        2)'],
                              'btnOK_Click': ['    With Me', '        .Caption = "a" & _', '            "b"', '    End With']})
     assert '値("txt分類") = "範囲"\n    値("txt分類") = 値("txt分類") & vbCrLf & "AI"' in vba
-    assert 'Case "btnOK"   \' O K' in vba and '「O K」を受け取りました' in vba
-    assert '    a = Array(1, 2)' in vba                          # 行の継続はつないで写す
-    assert "'   .Caption = \"a\" & _（次の行へ続く）" in vba       # 移せない手続きはコメントのまま
+    assert 'Case "btnOK"   \' O K' in vba and 'btnOK_Click   \' 元の btnOK_Click' in vba
+    assert '    a = Array(1, _\n        2)' in vba                # 読み替えない行の継続は元の改行のまま
+    # With Me の中は Me.性質 に開いて行ごとに見る（窓の題は変えられないのでその行だけ残す）
+    assert _moved(vba, 'btnOK_Click') == ["' （元: With Me）← 中の .性質 は Me.性質 に開いた",
+                                          "' [移せない] Me.Caption = \"a\" & \"b\"", "' （元: End With）"]
     assert all(line.count('"') % 2 == 0 for line in vba.splitlines() if not line.lstrip().startswith("'"))
 
 
@@ -349,7 +351,7 @@ def test_userform_falls_back_to_comments_when_it_cannot_move():
     """囲みの行が移せない・名前がぶつかる・呼ぶ手続きを移せないときは、今までどおりコメントで添える"""
     code = ('Private Sub btn保存_Click()\n    If Me.Caption = "x" Then\n        Range("A1").Value = 1\n    End If\nEnd Sub\n'
             'Private Sub btn引く_Click()\n    Range("A2").Value = 2\n    If True Then\n        手伝い\n    End If\nEnd Sub\n'
-            'Private Sub 手伝い()\n    With txt名前\n        .Value = ""\n    End With\nEnd Sub\n')
+            'Private Sub 手伝い()\n    For Each c In Me.Controls\n        c.Value = ""\n    Next\nEnd Sub\n')
     decls, procs = hf.form_procs(code)
     report = {}
     vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
@@ -358,12 +360,19 @@ def test_userform_falls_back_to_comments_when_it_cannot_move():
     assert "'   If Me.Caption = \"x\" Then" in vba                 # 囲みの行が移せない → 手続きごとコメント
     assert _moved(vba, 'btn引く_Click') == ['Range("A2").Value = 2', 'If True Then', "' [移せない] 手伝い", 'End If']
     reasons = {p: w for p, _ln, w in report['notes']}
-    assert 'Me' in reasons['btn保存_Click'] and '手伝い' in reasons['btn引く_Click'] and 'With' in reasons['手伝い']
+    assert 'Me' in reasons['btn保存_Click'] and '手伝い' in reasons['btn引く_Click'] and 'Me' in reasons['手伝い']
     code2 = 'Private Sub btn保存_Click()\n    Dim 結果 As Long\n    結果 = 1\nEnd Sub\n'
     decls, procs = hf.form_procs(code2)
     report = {}
+    vba2 = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
+                             _uf_controls(), [], hf.event_bodies(code2), None, procs, decls, report)
+    assert report['moved'] == ['btn保存_Click'] and report['renamed'] == {'結果': '結果_元'}   # 自分で決めた名前は変えて写す
+    assert _moved(vba2, 'btn保存_Click') == ['Dim 結果_元 As Long', '結果_元 = 1']
+    code3 = 'Private Sub btn保存_Click()\n    結果 = 1\nEnd Sub\n'          # 決めていない（ほかのモジュールの）名前は止める
+    decls, procs = hf.form_procs(code3)
+    report = {}
     hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
-                      _uf_controls(), [], hf.event_bodies(code2), None, procs, decls, report)
+                      _uf_controls(), [], hf.event_bodies(code3), None, procs, decls, report)
     assert report['moved'] == [] and '結果' in report['notes'][0][2]
 
 
@@ -372,9 +381,114 @@ def test_compile_fix_drops_only_lines_in_moved_procs():
     new, bad = hf.compile_fix(text, {'proc': 'btn_Click', 'text': 'a = 1'}, ['btn_Click'])
     assert bad == 'a = 1' and "    ' [通らない] a = 1\n    If b Then" in new
     new, bad = hf.compile_fix(text, {'proc': 'btn_Click', 'text': 'If b Then'}, ['btn_Click'])
-    assert "    ' [通らない] If b Then\n        ' [通らない] c\n    ' [通らない] End If" in new and "' [通らない] a = 1" in new
+    assert "    a = 1\n    ' [通らない] If b Then\n        ' [通らない] c\n    ' [通らない] End If\nEnd Sub" in new   # 囲みだけ
+    nest = 'Private Sub btn_Click()\n    For i = 1 To 2\n        If a Then\n            If b Then x\n        End If\n    Next i\n    z = 1\nEnd Sub\n'
+    new, _ = hf.compile_fix(nest, {'proc': 'btn_Click', 'text': 'For i = 1 To 2'}, ['btn_Click'])
+    assert "' [通らない] Next i\n    z = 1" in new
+    new, _ = hf.compile_fix(nest, {'proc': 'btn_Click', 'text': 'If a Then'}, ['btn_Click'])
+    assert "    For i = 1 To 2\n        ' [通らない] If a Then" in new and "' [通らない] End If\n    Next i" in new
+    new, _ = hf.compile_fix(nest, {'proc': 'btn_Click', 'text': 'End If'}, ['btn_Click'])   # 囲みの途中は中身ごと
+    assert "' [通らない] z = 1" in new
     assert hf.compile_fix(text, {'proc': '開く', 'text': 'x'}, ['btn_Click']) == (None, '')
+    cont = 'Private Sub btn_Click()\n    s = "a" & _\n        "b"\n    t = 1\nEnd Sub\n'
+    new, bad = hf.compile_fix(cont, {'proc': 'btn_Click', 'text': '"b"'}, ['btn_Click'])   # 継続の行は文ごと
+    assert "' [通らない] s = \"a\" & _\n        ' [通らない] \"b\"\n    t = 1" in new
+    # 頭の行（引数の型）が通らないときは手続きごと落とす
+    new, bad = hf.compile_fix(text, {'proc': 'btn_Click', 'text': 'Private Sub btn_Click()'}, ['btn_Click'])
+    assert "' [通らない] Private Sub btn_Click()" in new and "' [通らない] End Sub" in new and 'Public Sub 開く()' in new
     assert hf.compile_fix(text, {'proc': 'btn_Click', 'text': 'zzz'}, ['btn_Click']) == (None, '')
+    # If … _ で分けた条件の 2 行目で落ちても、If の囲みごと落とす（End If だけ残さない）
+    two = 'Private Sub btn_Click()\n    If a = 1 _\n       And Not 道具.判定(a) Then\n        c\n    End If\nEnd Sub\n'
+    new, _ = hf.compile_fix(two, {'proc': 'btn_Click', 'text': 'And Not 道具.判定(a) Then'}, ['btn_Click'])
+    assert "' [通らない] End If" in new and "' [通らない] c" in new
+
+
+def test_drop_foreign_comments_calls_into_modules_left_in_the_source_book():
+    text = ('Public Sub 開く()\n    道具.x\nEnd Sub\n\nPrivate Sub 走査()\n    n = 0\n'
+            '    If a = 1 _\n       And Not 道具.棚か(a) Then\n        n = 1\n    End If\nEnd Sub\n\n'
+            'Private Sub btn_Click()\n    s = "道具.字"\n    フォーム二.Show\n    私の道具.y\n    t = 1\nEnd Sub\n')
+    new, out = hf.drop_foreign(text, ['走査', 'btn_Click'], {'道具', 'フォーム二'}, '元.xlam')
+    assert [(p, w.split('」')[0].split('「')[1]) for p, _l, w in out] == [('走査', '道具'), ('btn_Click', 'フォーム二')]
+    assert '    道具.x' in new                                  # 写した手続きでないので触らない
+    assert "    n = 0\n    ' [通らない] If a = 1 _" in new and "    ' [通らない] End If\nEnd Sub" in new
+    assert '    s = "道具.字"' in new and "' [通らない] フォーム二.Show" in new
+    assert '    私の道具.y' in new and '    t = 1' in new         # 名前の一部だけが同じな物は落とさない
+    assert hf.drop_foreign(text, ['走査'], set(), '元.xlam') == (text, [])
+    # 元のブックのマクロを字で呼ぶ（OnTime・Run）行も落とす。ただの字や、このブックにあるマクロはそのまま
+    term = ('Private Sub UserForm_Terminate()\n    Application.OnTime Now, "\'" & ThisWorkbook.Name & "\'!掛け直し"\n'
+            '    Application.Run "掛け直し"\n    Application.Run "ここのマクロ"\n    MsgBox "掛け直し"\nEnd Sub\n')
+    new, out = hf.drop_foreign(term, ['UserForm_Terminate'], set(), '元.xlam', {'掛け直し'})
+    assert len(out) == 2 and '掛け直し（マクロ）' in out[0][2]
+    assert "' [通らない] Application.OnTime" in new and "' [通らない] Application.Run \"掛け直し\"" in new
+    assert '    Application.Run "ここのマクロ"' in new and '    MsgBox "掛け直し"' in new
+
+
+def test_userform_with_dynamic_controls_fonts_and_names_move():
+    """12/18 秀コンボの 22 個を写して出た穴: With で囲んだコントロール・Me.Controls(式)・コントロールを入れる変数・Font・
+    大文字小文字の違うイベント名・読み替えと同じ名前・文の後の 1 行 If・コントロールを受け取る手続き・ボタンのダブルクリック"""
+    ctrls = [
+        {'name': 'btnA', 'type': 'CommandButton', 'left': 8, 'top': 8, 'width': 40, 'height': 20, 'caption': 'A'},
+        {'name': 'btnB', 'type': 'CommandButton', 'left': 60, 'top': 8, 'width': 40, 'height': 20, 'caption': '閉じる'},
+        {'name': 'lst一覧', 'type': 'ListBox', 'left': 8, 'top': 40, 'width': 90, 'height': 60},
+        {'name': 'txt名前', 'type': 'TextBox', 'left': 8, 'top': 110, 'width': 90, 'height': 18, 'value': ''},
+        {'name': 'lblMsg', 'type': 'Label', 'left': 8, 'top': 140, 'width': 90, 'height': 18, 'caption': ''},
+    ]
+    code = ('Option Explicit\nPrivate 答え As String\n'
+            'Private Sub UserForm_Initialize()\n    Dim n As Variant\n    For Each n In Array("btnA", "btnB")\n'
+            '        With Me.Controls(n)\n            .BackColor = RGB(1, 2, 3)\n            .Font.Bold = True\n        End With\n'
+            '    Next n\n    With lst一覧\n        .AddItem "a"\n        If .ListCount > 0 Then .ListIndex = 0\n    End With\n'
+            '    With Sheets(txt名前.Value)\n        .Range("A1").Value = 1\n    End With\nEnd Sub\n'
+            'Private Sub btnA_Click()\n    Dim btn As MSForms.CommandButton, i As Long\n    For i = 1 To 2\n'
+            '        Set btn = Me.Controls("btn" & Chr(64 + i))\n        btn.Caption = i\n        btn.Font.Size = 12\n    Next i\n'
+            '    答え = "x"\n    名前 = Trim$(txt名前.Text): If Len(名前) = 0 Then txt名前.SetFocus: Exit Sub\n'
+            '    lblMsg.Font.Name = "Meiryo"\n    If lblMsg.Visible Then btnA.Tag = btnB.Caption\nEnd Sub\n'
+            'Private Sub BTNB_click()\n    Unload Me\nEnd Sub\n'
+            'Private Sub 戻す(ByVal lb As MSForms.ListBox)\n    lb.ListIndex = 0\nEnd Sub\n'
+            'Private Sub btnA_DblClick(ByVal Cancel As MSForms.ReturnBoolean)\n    戻す lst一覧\n    Unload Me\nEnd Sub\n')
+    decls, procs = hf.form_procs(code)
+    report = {}
+    vba = hf.userform_macro('HF_試', '試をHTMLで開く', '試の応答', '試.html', '試', 'b.xlsm', ctrls, ['btnA'],
+                            hf.event_bodies(code), None, procs, decls, report)
+    assert vba.splitlines()[1] == 'Option Explicit' and 'Private 答え_元 As String' in vba
+    assert report['renamed'] == {'答え': '答え_元'}
+    init = _moved(vba, 'UserForm_Initialize')
+    assert '値(CStr(n) & ".BackColor") = CStr(RGB(1, 2, 3)): HF_性質札.Item(CStr(n) & ".BackColor") = 値(CStr(n) & ".BackColor")' in init
+    assert '値(CStr(n) & ".Font.Bold") = IIf(True, "1", "0"): HF_性質札.Item(CStr(n) & ".Font.Bold") = 値(CStr(n) & ".Font.Bold")' in init
+    assert 'lst一覧_並び = HF_足す(lst一覧_並び, "a")' in init and 'If HF_件数(lst一覧_並び) > 0 Then lst一覧_選び = 0' in init
+    assert 'With Sheets(CStr(値("txt名前")))' in init and '.Range("A1").Value = 1' in init
+    a = _moved(vba, 'btnA_Click')
+    assert 'Dim btn As String, i As Long' in a and 'btn = CStr("btn" & Chr(64 + i))' in a
+    assert '答え(btn & ".Caption") = CStr(i): HF_性質札.Item(btn & ".Caption") = 答え(btn & ".Caption")' in a
+    assert '答え(btn & ".Font.Size") = CStr(12): HF_性質札.Item(btn & ".Font.Size") = 答え(btn & ".Font.Size")' in a
+    assert '答え_元 = "x"' in a and '答え("lblMsg.Font.Name") = CStr("Meiryo"): HF_性質札.Item("lblMsg.Font.Name") = 答え("lblMsg.Font.Name")' in a
+    # 欄の性質を読む・Tag を持たせる → 控え（開くときに元のフォームの値）
+    assert 'If (HF_性質("lblMsg.Visible") = "1") Then HF_性質札.Item("btnA.Tag") = CStr(HF_性質("btnB.Caption"))' in a
+    assert 'Private HF_性質の元 As Object' in vba and '    HF_性質札.Item("btnB.Caption") = "閉じる"' in vba
+    assert '    HF_性質札.Item("lblMsg.Visible") = "1"' in vba and 'Private Function HF_性質(ByVal 鍵 As String) As String' in vba
+    assert '名前 = Trim$(CStr(HF_今("txt名前"))): If Len(名前) = 0 Then 答え("__focus") = "txt名前": Exit Sub' in a
+    assert 'btnB_Click' in report['moved'] and 'Private Sub btnB_Click()' in vba      # BTNB_click もボタン btnB の物
+    assert '戻す' not in report['moved']
+    assert any(p == '戻す' and '引数' in w for p, _l, w in report['notes'])
+    assert _moved(vba, 'btnA_DblClick') == ["' [移せない] 戻す HF_項目(lst一覧_並び, lst一覧_選び)", '答え("__close") = "1"']
+    assert ('btnA', 'dblclick', 'btnA_DblClick') in report['field_events']
+    doc, _ = hf.userform_html('試', {'inside_width': 200, 'inside_height': 200}, ctrls, ['btnA'], report['events'])
+    assert 'data-ask="btnA" data-ctl="btnA" data-on="dblclick:btnA_DblClick"' in doc
+    assert "'Font.Bold', 'Font.Italic', 'Font.Size', 'Font.Name'" in doc
+    # 元に Option Explicit が無ければ付けない（宣言していない変数を使っている）
+    code2 = 'Private Sub btnA_Click()\n    AAA = txt名前.Text\nEnd Sub\n'
+    decls, procs = hf.form_procs(code2)
+    vba = hf.userform_macro('HF_試', '試をHTMLで開く', '試の応答', '試.html', '試', 'b.xlsm', ctrls, ['btnA'],
+                            hf.event_bodies(code2), None, procs, decls, {})
+    assert vba.splitlines()[1].startswith("' ") and 'AAA = CStr(HF_今("txt名前"))' in vba
+    # 行の継続: 読み替えない行は元の改行のまま、読み替えて 1023 字を超える行は ' & _' で分ける
+    long = ' & _\n'.join(f'        "{"あ" * 300}{i}"' for i in range(4))
+    code3 = f'Private Sub btnA_Click()\n    s = "x" & _\n{long}\n    t = txt名前.Text & _\n{long}\nEnd Sub\n'
+    decls, procs = hf.form_procs(code3)
+    vba = hf.userform_macro('HF_試', '試をHTMLで開く', '試の応答', '試.html', '試', 'b.xlsm', ctrls, ['btnA'],
+                            hf.event_bodies(code3), None, procs, decls, {})
+    body = _moved(vba, 'btnA_Click')
+    assert body[0] == 's = "x" & _' and max(len(x) for x in vba.splitlines()) < 1023
+    assert any(x.startswith('t = CStr(HF_今("txt名前")) & ') and x.endswith(' & _') for x in body)
 
 
 _EVENT_CODE = '''Option Explicit

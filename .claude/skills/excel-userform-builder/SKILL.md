@@ -92,8 +92,20 @@ py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...
     `.List(i)`・`.ListCount`・`.ListIndex`・`.Selected(i) = True` を読み替え、応答のたびに `名前_list` と選んでいる値を答えに入れる。
     列のある一覧（ColumnCount 2 以上か、コードに `.List(行, 列)` がある）は 1 行を「列を Tab でつないだ字」で持ち、`.List(行, 列)` は
     `HF_列(名前_並び(行), 列)`、`.List(行, 列) = 値` は `HF_列を置く`。窓では値が 1 列目、見せる字は列を並べたもの。
-  - 欄の性質 `.Caption`・`.Enabled`・`.Visible`・`.Locked`・`.BackColor`・`.ForeColor` に書く → `答え("名前.Caption") = …` 等（真偽は "1"/"0"、
-    色は Excel の色の数。システムの色は元に戻す）。HTML の物は `data-ctl="名前"` で当たる。
+  - 欄の性質 `.Caption`・`.Enabled`・`.Visible`・`.Locked`・`.BackColor`・`.ForeColor`・`.Font.Bold`・`.Font.Italic`・`.Font.Size`（pt）・
+    `.Font.Name` に書く → `答え("名前.Caption") = …` 等（真偽は "1"/"0"、色は Excel の色の数。システムの色は元に戻す）。HTML の物は
+    `data-ctl="名前"` で当たる。`.Caption`・`.Tag`・`.Enabled`・`.Visible`・`.Locked` を読む所は `HF_性質("名前.Caption")`（この窓で書いた物、
+    無ければ開くときに入れた元のフォームの値）。`.Tag = 式` は窓に渡さず性質の控え（`HF_性質札`）にだけ置く。読む所が無いフォームでは控えを作らない。
+  - 名前を式で決めるコントロールも読み替える: `Me.Controls("btn" & i).Caption = …` → `答え("btn" & i & ".Caption")`、
+    `Set ctl = Me.Controls(式)`・`Set ctl = txt名前` は名前の文字列を入れる（`Dim ctl As MSForms.Control` 等は String に）、
+    `For Each ctl In Me.Controls` の ctl は名前のまま回す、`ctl.SetFocus` は `答え("__focus") = ctl`。
+  - `With txt名前`・`With Me.Controls(式)`・`With 変数`・`With Me`・その `.Font` は中の `.性質` を名前に開いて読み替え、
+    「' （元: With …）」と End With をコメントで残す。相手がコントロールでない With（`With Sheets(…)` 等）はそのまま、中の式だけ読み替える。
+  - 「文: If … Then 文」の 1 行 If は If の前で分けて読み替える。CommandButton の `_DblClick` も写す（`data-on="dblclick:…"`）。
+  - イベント名の大文字小文字（`BTNB_click`）はコントロール名とイベント名に合わせてから当てる。
+  - 元のフォームが 値・答え・結果・頼み・頼みの値 を自分で宣言していれば `値_元` 等に名前を変えて写し、返事に「名前を変えた」と出す。
+  - 元に Option Explicit が無いフォームは、生成モジュールにも付けない（宣言していない変数をそのまま使えるように）。
+  - 読み替えなかった続きの行（` _`）は元の改行のまま写し、読み替えた 1 行が 900 字を超えたら ` & _` で分ける（VBA の 1 行 1023 字の壁）。
   - MultiPage の `.Value`（今のページ）は読み書きとも `値("名前")`（0 始まり）。タブを押すと値が替わり、答えで入れるとそのページが出る。
   - `.SelStart`・`.SelLength`（全選択など）→ `答え("__sel") = "欄"`・`__selstart`・`__sellength`（開いたときは `値(...)`）。
   - IMEMode（デザイナーの設定と、コードで入れる行）→ `値("__ime")`／`答え("__ime")` = on・off・hiragana・katakana・katakanahalf・alphafull。
@@ -112,11 +124,18 @@ py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...
   - `UserForm_Activate` は Initialize の後に呼ぶ。開いたときの `ctl.SetFocus` は `値("__focus") = "ctl"`（窓が開いたときその欄に入る）。
   - `UserForm_QueryClose`・`UserForm_Terminate` は窓が閉じた後に呼ぶ（欄は読める・欄に書く行は `' [移せない]`）。CloseMode はキャンセル・×
     なら vbFormControlMenu、`__close`（元の Unload Me）や決定なら vbFormCode。Cancel で閉じるのを止めるのは効かない。
-  - 読み替えられない行（上に無い欄の性質、Me そのもの、Controls(名前)）は `' [移せない]` で元の行を
-    残し、返事に行と理由を並べる。囲みの行（If・For・With 等）が読み替えられない・コントロールと同じ名前の変数がある・元のコードが
-    値/答え/結果/頼み の名前を使う、のときは手続きごと今までどおりコメントで移す場所に添える。
+  - 読み替えられない行（上に無い欄の性質、Me そのもの、`Me.Controls.Add`）は `' [移せない]` で元の行を
+    残し、返事に行と理由を並べる。囲みの行（If・For・With 等）が読み替えられない・コントロールと同じ名前の変数がある、
+    のときは手続きごと今までどおりコメントで移す場所に添える。
+  - 元のブックにだけあるモジュール・フォームを `名前.` で呼ぶ行と、そこの Public なマクロを字で呼ぶ行（`Application.OnTime`・`Run`・`OnKey` の
+    `"'!名前"`）は、取り込む前に `' [通らない]` に落とし、「元のブックにだけある…」として返事に並べる（Option Explicit の無いモジュールでは
+    コンパイルが通って開くときに 424 や「マクロを実行できません」で止まるため）。同じブックにそのモジュールを置けば通る。
   - 取り込んだ後に全体コンパイルし、写した手続きの中で通らない行（ほかのモジュールの変数など）は `' [通らない]` でコメントに落として
-    入れ直す（囲みの行なら手続きの中身ごと）。返事に行と理由を並べる。
+    入れ直す。囲みの頭（If … Then・For・Do・While・Select Case・With。` _` で分けた条件の途中の行でも）ならその囲みだけ、囲みの途中
+    （Else・Next 等）なら手続きの中身ごと、手続きの頭の行（引数の型）なら手続きごと。先に作ったほかの生成モジュールで落ちても同じように直す。
+    入ったかは行の数で確かめる（ブックが保存できないときなどに、取り込みが黙って空振りしたのを「入った」と数えない）。返事に行と理由を並べる。
+  - 写さない物: `Me.Caption`（窓の題は Excel が窓を探す目印）・`.Top`・`.Height` などの位置と大きさ・`ListWidth`・`IntegralHeight`・
+    `PasswordChar`・`CurLine`・`LineCount`・MultiPage の `.Pages`・TabStrip・コントロールを引数で受け取る手続き。どれも `' [移せない]` で残し返事に並べる。
 - 常駐（モードレス）: `--resident` を付けると、閉じる以外のボタンは全部「開いたまま頼む」になり、マクロは
   `HTMLフォームを常駐で開く(パス, 辞書, "'ブック'!モジュール.名前を閉じた")` で窓を開いてすぐ戻る（窓を開いたまま Excel も使える）。
   見張りは Excel が手すきのとき 0.25 秒ごとにクリップボードの番号だけを見る（Application.OnTime・外と通信しない・窓が無くなれば止まる）。
