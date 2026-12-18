@@ -113,6 +113,7 @@ _TYPE_NORMALIZE = {
     "ICommandButton":   "CommandButton",
     "IOptionFrame":     "Frame",
     "IMultiPage":       "MultiPage",
+    "ITabStrip":        "TabStrip",
     "IPage":            "Page",
     "IImage":           "Image",
     "ISpinbutton":      "SpinButton",
@@ -380,6 +381,12 @@ def collect_controls(comp):
                 try:
                     d["pages"] = [{"name": p.Name, "caption": p.Caption}
                                   for p in ct.Pages]
+                except Exception:
+                    d["pages"] = []
+            if (d["type"] or "").startswith("TabStrip"):   # ページを持たないタブの帯（Tabs）
+                try:
+                    d["pages"] = [{"name": p.Name, "caption": p.Caption}
+                                  for p in ct.Tabs]
                 except Exception:
                     d["pages"] = []
         except Exception as e:

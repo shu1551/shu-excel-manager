@@ -662,6 +662,19 @@ def test_userform_keys_selection_ime_and_needless_events_move():
     assert all(line.count('"') % 2 == 0 for line in vba.splitlines() if not line.lstrip().startswith("'"))
 
 
+def test_userform_tabstrip_renders_tab_bar_only():
+    """TabStrip はページを持たないタブの帯（中の欄は上に重なる）。今のタブは隠し欄、Change はタブを押したときに開いたまま頼む"""
+    ctrls = [
+        {'name': 'ts', 'type': 'TabStrip', 'left': 0, 'top': 0, 'width': 200, 'height': 100, 'value': 1,
+         'pages': [{'name': 'Tab1', 'caption': '個人'}, {'name': 'Tab2', 'caption': '法人'}]},
+        {'name': 'lbl名', 'type': 'Label', 'left': 8, 'top': 30, 'width': 60, 'height': 18, 'caption': '氏名'},
+    ]
+    doc, skipped = hf.userform_html('t', {'inside_width': 220, 'inside_height': 120}, ctrls, on={'ts': 'change:ts_Change'})
+    assert skipped == []
+    assert 'class="mp ts"' in doc and 'name="ts" value="1" data-on="change:ts_Change"' in doc
+    assert doc.count('data-tab=') == 2 and '<div class="mpage"' not in doc
+
+
 def test_userform_multipage_value_and_label_caption_move():
     """マルチページの今のページは隠し欄（読む・書く・Change）、ラベルの字は "名前.Caption"。
     On Error と IMEMode だけの MouseMove は要らない仕分けで、その IMEMode は開くときに合わせる"""

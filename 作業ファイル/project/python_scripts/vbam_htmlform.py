@@ -2351,7 +2351,7 @@ def cmd_html_form_from_table(args):
 # 元のフォームの位置と大きさ（pt）をそのまま px に写す。欄の name は元のコントロール名（結果("txt名前") が Me.txt名前）
 _PT = 4 / 3
 _UF_KINDS = ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'OptionButton', 'ToggleButton', 'CommandButton',
-             'Label', 'Frame', 'MultiPage')
+             'Label', 'Frame', 'MultiPage', 'TabStrip')
 _CANCEL_WORDS = ('キャンセル', '閉じる', 'やめる', '中止', '戻る', 'cancel', 'close')
 _PRESSED = '押したボタン'
 
@@ -2382,6 +2382,9 @@ _UF_STYLE = '''<style>
   .mp > .tabs button.on { background: #2563eb; border-color: #2563eb; color: #fff; }
   .mpage { position: absolute; left: 0; top: 24px; right: 0; bottom: 0; }
   .mp.notabs > .mpage { top: 0; }
+  /* TabStrip: 中身を持たない（ほかの欄が上に重なる）。枠とタブの帯だけ描き、枠は下の欄を押せるよう素通しにする */
+  .mp.ts { pointer-events: none; }
+  .mp.ts > .tabs { pointer-events: auto; }
   .mp > .tabs[hidden] { display: none; }   /* 元の Style が fmTabStyleNone（タブを出さず、ボタン等でページを替える） */
   /* 知らせは窓の下に重ねて出す（常に帯の分を空けると、下に余計な空白が出る・12/18 実機） */
   [data-message] { position: fixed; left: 0; right: 0; bottom: 0; z-index: 9; color: #b91c1c; background: #fef2f2;
@@ -2559,10 +2562,11 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None):
                     out.append(f'{pad}  <span class="cap">{cap}</span>')
                 out += emit(c['name'], depth + 1)
                 out.append(f'{pad}</div>')
-            elif k == 'MultiPage':
+            elif k in ('MultiPage', 'TabStrip'):
                 pages = c.get('pages') or []
                 none = c.get('style') == 2   # fmTabStyleNone: タブを出さない
-                out.append(f'{pad}<div class="mp{" notabs" if none else ""}" id="{i}" data-ctl="{n}"{box(c)}>')
+                strip = k == 'TabStrip'      # ページを持たない（中の欄は元のコードの Change で出し入れする）
+                out.append(f'{pad}<div class="mp{" ts" if strip else ""}{" notabs" if none else ""}" id="{i}" data-ctl="{n}"{box(c)}>')
                 try:
                     now = int(c.get('value') or 0)
                 except (TypeError, ValueError):
@@ -2571,7 +2575,7 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None):
                 out.append(f'{pad}  <div class="tabs"{" hidden" if none else ""}>' + ''.join(
                     f'<button type="button" data-tab="{j}">{_esc(p.get("caption") or p["name"], False)}</button>'
                     for j, p in enumerate(pages)) + '</div>')
-                for j, p in enumerate(pages):
+                for j, p in enumerate([] if strip else pages):
                     out.append(f'{pad}  <div class="mpage" data-page="{j}">')
                     out += emit(p['name'], depth + 2)
                     out.append(f'{pad}  </div>')
@@ -2588,7 +2592,7 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None):
         if bottom > 0 and ih > bottom + margin:
             ih = bottom + margin
     body = emit(None, 2)
-    has_tabs = any(uf_kind(c) == 'MultiPage' for c in controls)
+    has_tabs = any(uf_kind(c) in ('MultiPage', 'TabStrip') for c in controls)
     doc = ('<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n'
            f'<!-- html-form-from-userform が UserForm の配置から作った（{date.today():%Y-%m-%d}）。欄の name は元のコントロール名 -->\n'
            '<title>' + _esc(title, False) + '</title>\n' + _UF_STYLE + '\n</head>\n'
@@ -2667,7 +2671,7 @@ _MODES = {
 # 欄のイベント → HTML のどの時に頼むか（Change は打つたびでなく値が決まったとき。Cancel のあるものは欄に留める）
 _FIELD_EVENTS = {'Change': 'change', 'Click': 'change', 'AfterUpdate': 'change', 'BeforeUpdate': 'change',
                  'DblClick': 'dblclick', 'Exit': 'blur'}
-_FIELD_EVENT_KINDS = ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'OptionButton', 'MultiPage')
+_FIELD_EVENT_KINDS = ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'OptionButton', 'MultiPage', 'TabStrip')
 _EVENT_WHEN = {'change': '値が決まったとき', 'blur': '欄を離れたとき', 'dblclick': 'ダブルクリックしたとき',
                'keydown': 'キーを押したとき', 'keyup': 'キーを離したとき', 'keypress': '字を打ったとき'}
 # キーのイベント: 元のコードが扱うキーだけを頼む（どのキーでも動くものは、打つたびに Excel に頼むことになるので移さない）
@@ -2932,7 +2936,7 @@ def _tr_expr(code, ctx, mode):
         if k == 'ListBox':
             ctx.use_list(name)
             return f'HF_項目({name}_並び, {name}_選び)'
-        if k == 'MultiPage' and read is not None:    # 今のページ（0 始まり）
+        if k in ('MultiPage', 'TabStrip') and read is not None:    # 今のページ（タブ・0 始まり）
             return f'CLng("0" & {read}("{name}"))'
         if read is None:
             why.append(f'{name} を閉じた後に読んでいる（窓が閉じたら欄の値は無い）')
@@ -3140,7 +3144,7 @@ def _tr_stmt(st, ctx, mode):
             return f'{w}("{name}") = IIf({rhs}, "1", "0")', why
         if k == 'OptionButton' and rhs.strip().lower() == 'true':
             return f'{w}("{ctx.groups[name]}") = "{name}"', why
-        if k == 'MultiPage':
+        if k in ('MultiPage', 'TabStrip'):
             return f'{w}("{name}") = CStr({rhs})', why
         return st, f'{name}（{k or "不明"}）への書き込みは読み替えられない'
     return _tr_expr(st, ctx, mode)
@@ -3865,7 +3869,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
     report = {} if report is None else report
     procs, decls, renamed = _rename_reserved(procs, decls)
     report['renamed'] = renamed
-    fills = [c for c in controls if uf_kind(c) in ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'MultiPage')]
+    fills = [c for c in controls if uf_kind(c) in ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'MultiPage', 'TabStrip')]
     buttons = [c for c in controls if uf_kind(c) == 'CommandButton']
     submits = [] if closed else [c for c in buttons if button_role(c, asks) == 'submit']
     asked = [c for c in buttons if button_role(c, asks) == 'ask']
@@ -4026,7 +4030,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         k, v = uf_kind(c), c.get('value')
         if k in ('CheckBox', 'ToggleButton'):
             lines.append(f'    値({q(c["name"])}) = {q("1" if v in (True, 1, -1, "1", "True") else "0")}')
-        elif k == 'MultiPage':
+        elif k in ('MultiPage', 'TabStrip'):
             lines.append(f'    値({q(c["name"])}) = {q(str(v if isinstance(v, int) else 0))}   \' 今のページ（元の {c["name"]}.Value）')
         else:
             lines += _vb_assign(f'値({q(c["name"])})', '' if v is None else v, '    ')
@@ -4168,7 +4172,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
 
 _UF_EXTRA = {'ComboBox': ('Style', 'RowSource', 'Value', 'IMEMode', 'ColumnCount'), 'ListBox': ('RowSource', 'ColumnCount'),
              'TextBox': ('PasswordChar', 'Value', 'IMEMode'),
-             'CheckBox': ('Value',), 'ToggleButton': ('Value',), 'OptionButton': ('Value',), 'MultiPage': ('Value', 'Style')}
+             'CheckBox': ('Value',), 'ToggleButton': ('Value',), 'OptionButton': ('Value',), 'MultiPage': ('Value', 'Style'), 'TabStrip': ('Value', 'Style')}
 
 
 def _uf_extras(comp, controls):
