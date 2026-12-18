@@ -675,6 +675,30 @@ def test_userform_tabstrip_renders_tab_bar_only():
     assert doc.count('data-tab=') == 2 and '<div class="mpage"' not in doc
 
 
+def test_key_allow_recognizes_only_the_range_discard_idiom():
+    ok = ['Private Sub t_KeyPress(ByVal KeyAscii As MSForms.ReturnInteger)',
+          '    If KeyAscii < 48 Or KeyAscii > 57 Then KeyAscii = 0',
+          'End Sub']
+    assert hf._key_allow(ok[1:2]) == (48, 57)
+    assert hf._key_allow(['If (KeyAscii < 48 Or KeyAscii > 57) And KeyAscii <> 8 Then', 'KeyAscii = 0', 'End If']) == (48, 57)
+    assert hf._key_allow(['If KeyAscii = 13 Then Call x']) is None          # これはキーの頭の扱い
+    assert hf._key_allow(['If KeyAscii < 48 Or KeyAscii > 57 Then KeyAscii = 0', 'Beep']) is None   # ほかの仕事がある
+
+
+def test_userform_spin_label_click_and_allow_render():
+    ctrls = [
+        {'name': 'spn', 'type': 'SpinButton', 'left': 90, 'top': 8, 'width': 18, 'height': 20, 'value': 3, 'min': 0.0, 'max': 9.0,
+         'small_change': 2.0},
+        {'name': 'txt', 'type': 'TextBox', 'left': 8, 'top': 8, 'width': 70, 'height': 20, 'value': ''},
+        {'name': 'lbl', 'type': 'Label', 'left': 8, 'top': 40, 'width': 60, 'height': 16, 'caption': '押す'},
+    ]
+    doc, skipped = hf.userform_html('t', {'inside_width': 200, 'inside_height': 80}, ctrls,
+                                    on={'spn': 'change:spn_Change', 'lbl': 'click:lbl_Click'}, allow={'txt': '48-57'})
+    assert skipped == []
+    assert 'class="spin"' in doc and 'name="spn" value="3" data-min="0" data-max="9" data-step="2" data-on="change:spn_Change"' in doc
+    assert 'data-ctl="lbl" data-on="click:lbl_Click"' in doc and 'data-allow="48-57"' in doc
+
+
 def test_userform_multipage_value_and_label_caption_move():
     """マルチページの今のページは隠し欄（読む・書く・Change）、ラベルの字は "名前.Caption"。
     On Error と IMEMode だけの MouseMove は要らない仕分けで、その IMEMode は開くときに合わせる"""

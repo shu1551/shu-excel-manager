@@ -955,7 +955,9 @@ PART_SCRIPT = r'''<script>
   // 欄の性質（元の Caption・Enabled・Visible・Locked・BackColor・ForeColor・Font.Bold・Font.Italic・Font.Size・Font.Name）:
   // "名前.性質" で渡す・答える。当てるのは data-ctl="名前" の物（元のコントロール 1 つ分の外側）。
   // 色は Excel の数（赤 + 緑×256 + 青×65536、システムの色は元に戻す）。字の大きさは元と同じ pt（画面の px は 4/3 倍）
-  const PROPS = ['Caption', 'Enabled', 'Visible', 'Locked', 'BackColor', 'ForeColor', 'Font.Bold', 'Font.Italic', 'Font.Size', 'Font.Name'];
+  // スピンボタンの Min・Max・SmallChange（"名前.Min" で渡すと、隠し欄の範囲が替わる）
+  const PROPS = ['Caption', 'Enabled', 'Visible', 'Locked', 'BackColor', 'ForeColor', 'Font.Bold', 'Font.Italic', 'Font.Size', 'Font.Name',
+                 'Min', 'Max', 'SmallChange'];
   const propOf = key => PROPS.find(p => key.length > p.length + 1 && key.endsWith('.' + p));
   const isProp = key => !!propOf(key);
   const color = v => {
@@ -982,6 +984,10 @@ PART_SCRIPT = r'''<script>
       else if (p === 'Font.Italic') box.style.fontStyle = v === '1' ? 'italic' : 'normal';
       else if (p === 'Font.Size') { const n = Number(v); if (n > 0) box.style.fontSize = Math.round(n * 4 / 3) + 'px'; }
       else if (p === 'Font.Name') box.style.fontFamily = v ? '"' + v.replace(/"/g, '') + '", sans-serif' : '';
+      else if (p === 'Min' || p === 'Max' || p === 'SmallChange') {
+        const h = box.querySelector('input[type="hidden"]');
+        if (h) h.dataset[p === 'SmallChange' ? 'step' : p.toLowerCase()] = v;
+      }
     }
   }
 
@@ -1192,6 +1198,13 @@ PART_SCRIPT = r'''<script>
         ask(name, { __key: String(code), __shift: String((e.shiftKey ? 1 : 0) + (e.ctrlKey ? 2 : 0) + (e.altKey ? 4 : 0)) });
       });
     }
+  }
+  // 欄に入れてよい字の範囲（元の KeyPress の「範囲の外は KeyAscii = 0」）: data-allow="48-57"。打てない字を捨てる（貼り付けも）
+  for (const el of form.querySelectorAll('[data-allow]')) {
+    const [lo, hi] = el.dataset.allow.split('-').map(Number);
+    const ok = ch => { const c = ch.charCodeAt(0); return c < 32 || (c >= lo && c <= hi); };
+    el.addEventListener('keypress', e => { if (!e.isComposing && e.charCode >= 32 && !(e.charCode >= lo && e.charCode <= hi)) e.preventDefault(); });
+    el.addEventListener('input', e => { if (e.isComposing) return; const v = [...el.value].filter(ok).join(''); if (v !== el.value) el.value = v; });
   }
   document.addEventListener('keydown', e => {
     if (e.isComposing) return;  // 日本語の変換中の Enter・Esc は変換のためのもの
@@ -2351,7 +2364,7 @@ def cmd_html_form_from_table(args):
 # 元のフォームの位置と大きさ（pt）をそのまま px に写す。欄の name は元のコントロール名（結果("txt名前") が Me.txt名前）
 _PT = 4 / 3
 _UF_KINDS = ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'OptionButton', 'ToggleButton', 'CommandButton',
-             'Label', 'Frame', 'MultiPage', 'TabStrip')
+             'Label', 'Frame', 'MultiPage', 'TabStrip', 'SpinButton')
 _CANCEL_WORDS = ('キャンセル', '閉じる', 'やめる', '中止', '戻る', 'cancel', 'close')
 _PRESSED = '押したボタン'
 
@@ -2382,6 +2395,10 @@ _UF_STYLE = '''<style>
   .mp > .tabs button.on { background: #2563eb; border-color: #2563eb; color: #fff; }
   .mpage { position: absolute; left: 0; top: 24px; right: 0; bottom: 0; }
   .mp.notabs > .mpage { top: 0; }
+  /* スピンボタン: ↑↓（横長なら←→）の 2 つ。値は隠し欄が持つ */
+  .spin { display: flex; flex-direction: column; gap: 1px; }
+  .spin.h { flex-direction: row; }
+  .spin button { flex: 1; padding: 0; font-size: 8px; line-height: 1; border-radius: 3px; font-weight: 400; }
   /* TabStrip: 中身を持たない（ほかの欄が上に重なる）。枠とタブの帯だけ描き、枠は下の欄を押せるよう素通しにする */
   .mp.ts { pointer-events: none; }
   .mp.ts > .tabs { pointer-events: auto; }
@@ -2414,6 +2431,31 @@ for (const mp of document.querySelectorAll('.mp')) {
   show(value ? value.value || '0' : '0');
 }
 </script>'''
+
+_SPIN_SCRIPT = '''<script>
+/* スピンボタン（html-form-from-userform が作った）: 隠し欄が値（元の SpinButton1.Value）。押すと SmallChange ずつ、Min〜Max の中で増減して change（元の _Change） */
+for (const sp of document.querySelectorAll('.spin')) {
+  const value = sp.querySelector('input[type="hidden"]');
+  if (!value) continue;
+  const num = (k, d) => { const n = parseFloat(value.dataset[k]); return Number.isFinite(n) ? n : d; };
+  const clamp = v => Math.min(num('max', 100), Math.max(num('min', 0), v));
+  for (const b of sp.querySelectorAll('button')) b.addEventListener('click', () => {
+    const was = value.value;
+    value.value = String(clamp((parseFloat(was) || 0) + num('step', 1) * Number(b.dataset.dir)));
+    if (value.value !== was) value.dispatchEvent(new Event('change'));
+  });
+  value.addEventListener('htmlform:put', () => { value.value = String(clamp(parseFloat(value.value) || 0)); });
+}
+</script>'''
+
+
+def _num(v):
+    """数を属性に入れる字に（整数の 0.0 は 0）"""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return 0
+    return int(f) if f.is_integer() else f
 
 
 def _px(v):
@@ -2458,12 +2500,12 @@ def _labels_for(group, ids):
     return out
 
 
-def userform_html(title, info, controls, asks=(), on=None, keys=None):
+def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None):
     """UserForm の配置（form_inspect.collect_controls に style・password・value などを足した物）→ (HTML, 写せなかった物)。
     位置は元のまま（pt → px）、フレームとマルチページは入れ子、ボタンは button_role の役にする。
     on は {欄の名前: 'change:頼み blur:頼み'}（写した Change・Exit などのイベント → data-on）、
     keys は {欄の名前: 'keydown:頼み:40,13:stop'}（写した KeyDown など → data-keys）"""
-    on, keys = on or {}, keys or {}
+    on, keys, allow = on or {}, keys or {}, allow or {}
     names = {c['name'] for c in controls if c.get('name')}
     page_of = {}
     for c in controls:
@@ -2500,7 +2542,9 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None):
 
     def ev(c):   # 写したイベント（Change・Exit など）は、その時に開いたまま頼む
         v, k = on.get(c['name']), keys.get(c['name'])
-        return (f' data-on="{_esc(v)}"' if v else '') + (f' data-keys="{_esc(k)}"' if k else '')
+        a = allow.get(c['name'])   # 元の KeyPress の「範囲の外の字は捨てる」（数字だけの欄など）
+        return ((f' data-on="{_esc(v)}"' if v else '') + (f' data-keys="{_esc(k)}"' if k else '')
+                + (f' data-allow="{_esc(a)}"' if a else ''))
 
     def ak(c):   # 元の Accelerator（Alt+字で押す・移る）
         a = str(c.get('accel') or '').strip()[:1]
@@ -2516,9 +2560,9 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None):
             cap = _esc(c.get('caption') or '', False)
             if k == 'Label':
                 if c['name'] in tie:
-                    out.append(f'{pad}<label class="lbl" for="{tie[c["name"]]}" data-ctl="{n}"{ak(c)}{box(c)}>{cap}</label>')
+                    out.append(f'{pad}<label class="lbl" for="{tie[c["name"]]}" data-ctl="{n}"{ev(c)}{ak(c)}{box(c)}>{cap}</label>')
                 else:
-                    out.append(f'{pad}<div class="lbl" data-ctl="{n}"{box(c)}>{cap}</div>')
+                    out.append(f'{pad}<div class="lbl" data-ctl="{n}"{ev(c)}{box(c)}>{cap}</div>')
             elif k == 'TextBox':
                 val = _esc(c.get('value') or '')
                 if c.get('multiline'):
@@ -2556,6 +2600,16 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None):
                     dflt = ' data-default' if c['name'] == default else ''
                     out.append(f'{pad}<button type="submit" id="{i}" data-ctl="{n}"{cls}{dflt}{ak(c)}{box(c)} '
                                f'onclick="this.form.elements[\'{_PRESSED}\'].value=\'{n}\'">{cap}</button>')
+            elif k == 'SpinButton':
+                horiz = float(c.get('width') or 0) > float(c.get('height') or 0)
+                attrs = ''.join(f' data-{a}="{_num(v)}"' for a, v in (('min', c.get('min')), ('max', c.get('max')),
+                                                                   ('step', c.get('small_change'))) if v is not None)
+                up, down = ('▶', '◀') if horiz else ('▲', '▼')
+                out.append(f'{pad}<div class="spin{" h" if horiz else ""}" id="{i}" data-ctl="{n}"{box(c)}>')
+                out.append(f'{pad}  <input type="hidden" name="{n}" value="{_num(c.get("value") or 0)}"{attrs}{ev(c)}>')
+                dirs = ((up, 1), (down, -1)) if not horiz else ((down, -1), (up, 1))
+                out.append(f'{pad}  ' + ''.join(f'<button type="button" data-dir="{d}" tabindex="-1">{g}</button>' for g, d in dirs))
+                out.append(f'{pad}</div>')
             elif k == 'Frame':
                 out.append(f'{pad}<div class="frame" id="{i}" data-ctl="{n}"{box(c)}>')
                 if cap:
@@ -2600,7 +2654,8 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None):
            f'  <div class="uf" style="width:{iw}px;height:{ih}px">\n' + '\n'.join(body) + '\n  </div>\n'
            f'  <input type="hidden" name="{_PRESSED}" value="{_esc(default)}">\n'
            '  <div data-message></div>\n</form>\n\n'
-           + (_TABS_SCRIPT + '\n' if has_tabs else '') + PART_SCRIPT + '\n</body>\n</html>\n')
+           + (_TABS_SCRIPT + '\n' if has_tabs else '')
+           + (_SPIN_SCRIPT + '\n' if any(uf_kind(c) == 'SpinButton' for c in controls) else '') + PART_SCRIPT + '\n</body>\n</html>\n')
     return doc, skipped
 
 
@@ -2670,9 +2725,11 @@ _MODES = {
 }
 # 欄のイベント → HTML のどの時に頼むか（Change は打つたびでなく値が決まったとき。Cancel のあるものは欄に留める）
 _FIELD_EVENTS = {'Change': 'change', 'Click': 'change', 'AfterUpdate': 'change', 'BeforeUpdate': 'change',
-                 'DblClick': 'dblclick', 'Exit': 'blur'}
-_FIELD_EVENT_KINDS = ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'OptionButton', 'MultiPage', 'TabStrip')
+                 'DblClick': 'dblclick', 'Exit': 'blur', 'Enter': 'focus', 'DropButtonClick': 'click'}
+_FIELD_EVENT_KINDS = ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'OptionButton', 'MultiPage', 'TabStrip',
+                      'SpinButton', 'Label')
 _EVENT_WHEN = {'change': '値が決まったとき', 'blur': '欄を離れたとき', 'dblclick': 'ダブルクリックしたとき',
+               'focus': '欄に入ったとき', 'click': 'クリックしたとき',
                'keydown': 'キーを押したとき', 'keyup': 'キーを離したとき', 'keypress': '字を打ったとき'}
 # キーのイベント: 元のコードが扱うキーだけを頼む（どのキーでも動くものは、打つたびに Excel に頼むことになるので移さない）
 _KEY_EVENTS = {'KeyDown': 'keydown', 'KeyUp': 'keyup', 'KeyPress': 'keypress'}
@@ -2715,6 +2772,24 @@ def _key_codes(body):
         found.append(int(m.group(1)))
     stop = bool(re.search(r'(?:^|:|\bThen)\s*(?:KeyCode|KeyAscii)\s*=\s*0\b', code, re.I | re.M))
     return sorted({k for k in found if k}), stop
+
+
+def _key_allow(body):
+    """KeyPress の中身が「範囲の外の字は KeyAscii = 0 で捨てる」だけなら (最小, 最大)（数字だけの欄など）。違えば None"""
+    lines = [_mask(ln.strip())[0].strip() for ln in _logical(body)]
+    lines = [x for x in lines if x and not x.startswith("'")]
+    head = (r'If\s+\(?\s*KeyAscii\s*<\s*(\d+)\s+Or\s+KeyAscii\s*>\s*(\d+)\s*\)?(?:\s+And\s+KeyAscii\s*<>\s*8)?\s+Then')
+    head2 = r'If\s+Not\s*\(\s*KeyAscii\s*>=\s*(\d+)\s+And\s+KeyAscii\s*<=\s*(\d+)\s*\)(?:\s+And\s+KeyAscii\s*<>\s*8)?\s+Then'
+    span, zero = None, False
+    for x in lines:
+        m = re.fullmatch(head + r'\s*(KeyAscii\s*=\s*0)?', x, re.I) or re.fullmatch(head2 + r'\s*(KeyAscii\s*=\s*0)?', x, re.I)
+        if m and span is None:
+            span, zero = (int(m.group(1)), int(m.group(2))), zero or bool(m.group(3))
+        elif re.fullmatch(r'KeyAscii\s*=\s*0', x, re.I):
+            zero = True
+        elif not re.fullmatch(r'End\s+If|On\s+Error\b.*', x, re.I):
+            return None
+    return span if span and zero and span[0] <= span[1] else None
 
 
 def _needless(body):
@@ -2938,6 +3013,8 @@ def _tr_expr(code, ctx, mode):
             return f'HF_項目({name}_並び, {name}_選び)'
         if k in ('MultiPage', 'TabStrip') and read is not None:    # 今のページ（タブ・0 始まり）
             return f'CLng("0" & {read}("{name}"))'
+        if k == 'SpinButton' and read is not None:                 # スピンの今の値（マイナスもある）
+            return f'CLng(Val({read}("{name}")))'
         if read is None:
             why.append(f'{name} を閉じた後に読んでいる（窓が閉じたら欄の値は無い）')
             return m.group(0)
@@ -3129,6 +3206,15 @@ def _tr_stmt(st, ctx, mode):
             ctx.use_list(name)
             idx, why = _tr_expr(sel.group(1), ctx, mode)
             return f'{name}_選び = {idx}', why
+    lim = re.fullmatch(r'\.\s*(Min|Max|SmallChange)\s*=\s*(.+)', rest, re.I) if name and k == 'SpinButton' else None
+    if lim:      # スピンの増減の範囲をコードで決めている。画面に "名前.Min" で渡す
+        if mode['focus'] == 'drop':
+            return None, None
+        if mode['write'] is None:
+            return st, f'{name} に閉じた後で書いている（窓はもう無い）'
+        rhs, why = _tr_expr(lim.group(2), ctx, mode)
+        pn = next(x for x in ('Min', 'Max', 'SmallChange') if x.lower() == lim.group(1).lower())
+        return f'{mode["write"]}("{name}.{pn}") = CStr({rhs})', why
     asg = re.fullmatch(r'(?:\.\s*(?:Value|Text))?\s*=\s*(.+)', rest, re.I) if name else None
     if asg:
         rhs, why = _tr_expr(asg.group(1), ctx, mode)
@@ -3144,7 +3230,7 @@ def _tr_stmt(st, ctx, mode):
             return f'{w}("{name}") = IIf({rhs}, "1", "0")', why
         if k == 'OptionButton' and rhs.strip().lower() == 'true':
             return f'{w}("{ctx.groups[name]}") = "{name}"', why
-        if k in ('MultiPage', 'TabStrip'):
+        if k in ('MultiPage', 'TabStrip', 'SpinButton'):
             return f'{w}("{name}") = CStr({rhs})', why
         return st, f'{name}（{k or "不明"}）への書き込みは読み替えられない'
     return _tr_expr(st, ctx, mode)
@@ -3869,7 +3955,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
     report = {} if report is None else report
     procs, decls, renamed = _rename_reserved(procs, decls)
     report['renamed'] = renamed
-    fills = [c for c in controls if uf_kind(c) in ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'MultiPage', 'TabStrip')]
+    fills = [c for c in controls if uf_kind(c) in ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'MultiPage', 'TabStrip', 'SpinButton')]
     buttons = [c for c in controls if uf_kind(c) == 'CommandButton']
     submits = [] if closed else [c for c in buttons if button_role(c, asks) == 'submit']
     asked = [c for c in buttons if button_role(c, asks) == 'ask']
@@ -3915,18 +4001,24 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
     low = {k.lower(): k for k in procs}
     field_events = []   # (欄の名前, HTML の時, 手続きの名前)
     key_events = []     # (欄の名前, HTML の時, 手続きの名前, キーの番号, ふだんの働きを止めるか)
+    allow, allow_procs = {}, []   # 欄 → 打てる字の範囲（元の KeyPress の字の範囲の制限）
     for c in controls:
         if uf_kind(c) in _FIELD_EVENT_KINDS:
             for ev, dom in _FIELD_EVENTS.items():
                 n = low.get(f"{c['name']}_{ev}".lower())
                 if n and move(n, 'ask'):
-                    field_events.append((c['name'], dom, n))
+                    # ラベルの Click は「値が決まったとき」ではなく押したとき
+                    field_events.append((c['name'], 'click' if (uf_kind(c) == 'Label' and ev == 'Click') else dom, n))
             for ev, dom in _KEY_EVENTS.items():
                 n = low.get(f"{c['name']}_{ev}".lower())
                 if not n:
                     continue
                 codes, stop = _key_codes(procs[n]['body'])
-                if not codes:
+                span = None if codes else _key_allow(procs[n]['body'])
+                if span and dom == 'keypress':     # 「範囲の外の字は捨てる」だけの KeyPress は、画面で捨てる（Excel には頼まない）
+                    allow[c['name']] = f'{span[0]}-{span[1]}'
+                    allow_procs.append(n)
+                elif not codes:
                     notes.append((n, '（手続きごと）', 'どのキーでも動く（打つたびに Excel に頼むことになる）ので移さない'))
                 elif move(n, 'ask'):
                     key_events.append((c['name'], dom, n, codes, stop))
@@ -3979,7 +4071,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
     closers = [n for n in _CLOSERS if n in moved]
     asking = bool(asked or field_events or key_events)
     report.update(moved=list(moved), notes=notes, lists=lists, events=on, field_events=field_events,
-                  keys=keys, key_events=key_events, needless=needless)
+                  keys=keys, key_events=key_events, needless=needless, allow=allow, allow_procs=allow_procs)
 
     def closing(how):   # 窓が閉じたときに元の QueryClose・Terminate を呼ぶ行（値・答え は呼ぶ前に決めておく）
         return [f"UserForm_QueryClose HF_閉じ止め, {how}   ' 元の UserForm_QueryClose（下に写した。閉じるのは止められない）"
@@ -4030,6 +4122,8 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         k, v = uf_kind(c), c.get('value')
         if k in ('CheckBox', 'ToggleButton'):
             lines.append(f'    値({q(c["name"])}) = {q("1" if v in (True, 1, -1, "1", "True") else "0")}')
+        elif k == 'SpinButton':
+            lines.append(f'    値({q(c["name"])}) = {q(str(_num(v or 0)))}')
         elif k in ('MultiPage', 'TabStrip'):
             lines.append(f'    値({q(c["name"])}) = {q(str(v if isinstance(v, int) else 0))}   \' 今のページ（元の {c["name"]}.Value）')
         else:
@@ -4172,7 +4266,8 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
 
 _UF_EXTRA = {'ComboBox': ('Style', 'RowSource', 'Value', 'IMEMode', 'ColumnCount'), 'ListBox': ('RowSource', 'ColumnCount'),
              'TextBox': ('PasswordChar', 'Value', 'IMEMode'),
-             'CheckBox': ('Value',), 'ToggleButton': ('Value',), 'OptionButton': ('Value',), 'MultiPage': ('Value', 'Style'), 'TabStrip': ('Value', 'Style')}
+             'CheckBox': ('Value',), 'ToggleButton': ('Value',), 'OptionButton': ('Value',), 'MultiPage': ('Value', 'Style'), 'TabStrip': ('Value', 'Style'),
+             'SpinButton': ('Value', 'Min', 'Max', 'SmallChange')}
 
 
 def _uf_extras(comp, controls):
@@ -4199,6 +4294,8 @@ def _uf_extras(comp, controls):
             elif p == 'Accelerator':
                 if str(v or '').strip():
                     c['accel'] = str(v).strip()[:1]
+            elif p in ('Min', 'Max', 'SmallChange'):
+                c['small_change' if p == 'SmallChange' else p.lower()] = v
             elif p == 'IMEMode':
                 c['ime'] = int(v or 0)
             elif p == 'ColumnCount':
@@ -4353,7 +4450,7 @@ def cmd_html_form_from_userform(args):
     report = {}
     vba = userform_macro(module, macro, answer, html_file, comp.Name, owner.Name if owner else wb.Name,
                          controls, asks, events, closed, procs, decls, report)
-    doc, skipped = userform_html(title, info, controls, asks, report.get('events'), report.get('keys'))
+    doc, skipped = userform_html(title, info, controls, asks, report.get('events'), report.get('keys'), report.get('allow'))
     try:
         vba.encode('cp932')
     except UnicodeEncodeError as e:
@@ -4426,6 +4523,9 @@ def cmd_html_form_from_userform(args):
         print('キーのイベント: ' + '・'.join(f"{n}（キー {','.join(map(str, cs))}{'・ふだんの働きを止める' if st else ''}）"
                                      for _k, _d, n, cs, st in report['key_events'])
               + ' を、そのキーのときだけ開いたまま頼む形で写した')
+    if report.get('allow_procs'):
+        print('欄の字の制限: ' + '・'.join(f'{k}（字コード {v}）' for k, v in report['allow'].items())
+              + ' を、画面で打てない字を捨てる形で写した（元の KeyPress。Excel には頼まない）')
     if report.get('needless'):
         print(f"要らないイベント: {'・'.join(report['needless'])}（HTML の窓では一覧のホイールがそのまま効き、"
               "IME は窓が開いたときに Excel が合わせる）")
@@ -4466,7 +4566,8 @@ def cmd_html_form_from_userform(args):
         print("全体コンパイル: 通りました")
     pressed = {c['name'] + '_Click' for c in controls if uf_kind(c) == 'CommandButton'}
     others = sorted(n for n in procs if _is_event(n, names) and n not in report['moved']
-                    and n != 'UserForm_Initialize' and n not in pressed and n not in report.get('needless', []))
+                    and n != 'UserForm_Initialize' and n not in pressed and n not in report.get('needless', [])
+                    and n not in report.get('allow_procs', []))
     if others:
         print(f"移していないイベント: {'・'.join(others[:12])}{' ほか' if len(others) > 12 else ''}（KeyPress・MouseMove などは HTML の script で）")
     if resident:
