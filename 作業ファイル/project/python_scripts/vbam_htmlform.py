@@ -35,8 +35,6 @@ MODULE_NAME = 'HtmlForm'
 MODULE_VERSION = '2026-12-18j'
 TEMPLATE_FILE = 'htmlform_template.html'
 SHOT_FILE = os.path.join(SCRIPT_DIR, '_last_html_form.png')
-# --app の窓の枠（窓の大きさから中の大きさを出す。Windows 11 で resizeTo(460, 480) の中が 452×449・12/18 実測）
-_FRAME_W, _FRAME_H = 8, 31
 PART_MARK = '/* ===== HTMLフォームの部品'
 SEP = '\x1f'
 _TMP_DIR = os.path.join(SCRIPT_DIR, '_htmlform_tmp')
@@ -919,7 +917,7 @@ PART_SCRIPT = r'''<script>
    ・"名前.Caption"・".Enabled"・".Visible"・".Locked"（1 / 0）・".BackColor"・".ForeColor"（Excel の色の数）を渡す・答えると、
      data-ctl="名前" の物に当たる（元のコントロールの性質）。欄に値を入れたときは
      その欄に htmlform:put を起こす（画面の script が受けるため。change は起こさない）
-   ・この script は Excel マネージャーの html-form-module <この HTML> で新しい版に入れ替えられる（版: 2026-12-18l） */
+   ・この script は Excel マネージャーの html-form-module <この HTML> で新しい版に入れ替えられる（版: 2026-12-18m） */
 (() => {
   const SEP = '\u001f';
   const params = new URLSearchParams(location.hash.slice(1));
@@ -1226,6 +1224,16 @@ PART_SCRIPT = r'''<script>
     form.requestSubmit();
   }
 
+  // data-width / data-height は中身の大きさ。窓の枚の厚みは表示倍率や Windows の設定で違うので決め打たず、
+  // 今の窓で測った枚（outer − inner）を足して合わせる（決め打ちの 8×31 では中が足りず右が切れた・12/18 実機）。
+  // 足りない分を足し続ける形は、Edge が知らせる中の大きさが遅れて窓が画面いっぱいまで広がった（12/18 実機）
+  function frame() {
+    const w = Math.min(screen.availWidth, (+document.body.dataset.width || 452) + outerWidth - innerWidth);
+    const h = Math.min(screen.availHeight, (+document.body.dataset.height || 609) + outerHeight - innerHeight);
+    if (Math.abs(w - outerWidth) < 2 && Math.abs(h - outerHeight) < 2) return;
+    resizeTo(w, h);
+    moveTo((screen.availWidth - w) / 2, (screen.availHeight - h) / 2);
+  }
   // 窓の大きさと位置。表示倍率が大きくても全部見えるように、窓に合わせて中身を縮める
   function fit() {
     document.body.style.zoom = 1;
@@ -1234,10 +1242,9 @@ PART_SCRIPT = r'''<script>
   }
   addEventListener('resize', fit);
   if (nonce) {
-    const w = +document.body.dataset.width || 460;
-    const h = Math.min(screen.availHeight, +document.body.dataset.height || 640);
-    resizeTo(w, h);
-    moveTo((screen.availWidth - w) / 2, (screen.availHeight - h) / 2);
+    frame();                   // 開いた窓の枚はもう測れる。大きさが反映された後にもう一度確かめる
+    setTimeout(frame, 300);    // 同じ大きさなら何もしないので、重ねても広がり続けない
+    setTimeout(frame, 1200);
   }
   setTimeout(fit, 200);
   const first = params.get('__focus');
@@ -1263,7 +1270,7 @@ _TEMPLATE_BODY = '''  <h1>HTMLフォームの雛形</h1>
 _TEMPLATE_NOTE = '''<!--
   HTMLフォームの雛形（Excel マネージャーの html-form-module が置いた）。
   ・<title> が窓の題。Excel はこの題で窓を見張るので、フォームごとに違う題にする
-  ・<body> の data-width / data-height が窓の大きさ（画面より高いときは中身を縮めて全部見せる）
+  ・<body> の data-width / data-height が窓の中の大きさ（枚は開いた窓で測って足す。画面より高いときは中身を縮めて全部見せる）
   ・欄は <form> の中に。下の「部品」の script は触らない（html-form-module <この HTML> で新しい版に替わる）
   ・Excel 側は HtmlForm モジュールの HTMLフォームを開く() で開き、返った値を HTMLフォームの値を書く で書く
 -->
@@ -2348,7 +2355,13 @@ _UF_STYLE = '''<style>
   input, select, textarea { font: inherit; padding: 1px 5px; border: 1px solid #94a3b8; border-radius: 4px; background: #fff; }
   textarea { resize: none; }
   :focus { outline: 2px solid #2563eb; outline-offset: 0; }
-  button { font: inherit; font-weight: 700; padding: 0 6px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; }
+  button { font: inherit; font-weight: 700; padding: 0 2px; white-space: nowrap; overflow: hidden; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; }
+  /* トグルボタン（元の ToggleButton）は押したままになるボタンの見た目。値は中のチェックで持つ */
+  .tgl { display: flex; align-items: center; justify-content: center; font-weight: 700; white-space: nowrap; overflow: hidden;
+         border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; user-select: none; }
+  .tgl input { position: absolute; opacity: 0; pointer-events: none; }
+  .tgl:has(input:checked) { border-color: #2563eb; box-shadow: inset 0 1px 3px rgba(0,0,0,.25); }
+  .tgl:has(input:focus-visible) { outline: 2px solid #2563eb; }
   button.default { background: #2563eb; border-color: #2563eb; color: #fff; }
   .chk { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
   .chk input { margin: 0; }
@@ -2359,7 +2372,12 @@ _UF_STYLE = '''<style>
   .mp > .tabs button { border-radius: 6px 6px 0 0; padding: 0 12px; }
   .mp > .tabs button.on { background: #2563eb; border-color: #2563eb; color: #fff; }
   .mpage { position: absolute; left: 0; top: 24px; right: 0; bottom: 0; }
-  [data-message] { color: #b91c1c; font-size: 13px; min-height: 20px; padding: 2px 10px; }
+  .mp.notabs > .mpage { top: 0; }
+  .mp > .tabs[hidden] { display: none; }   /* 元の Style が fmTabStyleNone（タブを出さず、ボタン等でページを替える） */
+  /* 知らせは窓の下に重ねて出す（常に帯の分を空けると、下に余計な空白が出る・12/18 実機） */
+  [data-message] { position: fixed; left: 0; right: 0; bottom: 0; z-index: 9; color: #b91c1c; background: #fef2f2;
+                   border-top: 1px solid #fecaca; font-size: 13px; padding: 4px 10px; }
+  [data-message]:empty { display: none; }
 </style>'''
 
 _TABS_SCRIPT = '''<script>
@@ -2507,7 +2525,8 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None):
                 out.append(f'{pad}<select id="{i}" name="{n}" size="{rows}" data-ctl="{n}"{ev(c)}{box(c)}></select>')
             elif k in ('CheckBox', 'ToggleButton'):
                 on_ = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
-                out.append(f'{pad}<label class="chk" data-ctl="{n}"{box(c)}><input type="checkbox" id="{i}" name="{n}"{on_}{ev(c)}{ak(c)}>{cap}</label>')
+                kls = 'tgl' if k == 'ToggleButton' else 'chk'
+                out.append(f'{pad}<label class="{kls}" data-ctl="{n}"{box(c)}><input type="checkbox" id="{i}" name="{n}"{on_}{ev(c)}{ak(c)}>{cap}</label>')
             elif k == 'OptionButton':
                 group_name = _esc(c.get('group') or c.get('parent') or 'option')
                 on_ = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
@@ -2533,13 +2552,14 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None):
                 out.append(f'{pad}</div>')
             elif k == 'MultiPage':
                 pages = c.get('pages') or []
-                out.append(f'{pad}<div class="mp" id="{i}" data-ctl="{n}"{box(c)}>')
+                none = c.get('style') == 2   # fmTabStyleNone: タブを出さない
+                out.append(f'{pad}<div class="mp{" notabs" if none else ""}" id="{i}" data-ctl="{n}"{box(c)}>')
                 try:
                     now = int(c.get('value') or 0)
                 except (TypeError, ValueError):
                     now = 0
                 out.append(f'{pad}  <input type="hidden" name="{n}" value="{now}"{ev(c)}>')
-                out.append(f'{pad}  <div class="tabs">' + ''.join(
+                out.append(f'{pad}  <div class="tabs"{" hidden" if none else ""}>' + ''.join(
                     f'<button type="button" data-tab="{j}">{_esc(p.get("caption") or p["name"], False)}</button>'
                     for j, p in enumerate(pages)) + '</div>')
                 for j, p in enumerate(pages):
@@ -2551,12 +2571,19 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None):
 
     iw = _px(info.get('inside_width') or info.get('width') or 300)
     ih = _px(info.get('inside_height') or info.get('height') or 200)
+    # 元のフォームの下の余りは、そのフォーム自身の左の余白と同じだけ残して詰める（デザイナーで大きめに取った分が空白になる）
+    tops = [c for c in kids.get(None, []) if c.get('visible', True) is not False]
+    if tops:
+        bottom = max(_px(c.get('top')) + _px(c.get('height')) for c in tops)
+        margin = min(_px(c.get('left')) for c in tops)
+        if bottom > 0 and ih > bottom + margin:
+            ih = bottom + margin
     body = emit(None, 2)
     has_tabs = any(uf_kind(c) == 'MultiPage' for c in controls)
     doc = ('<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n'
            f'<!-- html-form-from-userform が UserForm の配置から作った（{date.today():%Y-%m-%d}）。欄の name は元のコントロール名 -->\n'
            '<title>' + _esc(title, False) + '</title>\n' + _UF_STYLE + '\n</head>\n'
-           f'<body data-width="{max(240, iw) + _FRAME_W}" data-height="{ih + 26 + _FRAME_H}">\n<form>\n'
+           f'<body data-width="{max(240, iw)}" data-height="{ih}">\n<form>\n'
            f'  <div class="uf" style="width:{iw}px;height:{ih}px">\n' + '\n'.join(body) + '\n  </div>\n'
            f'  <input type="hidden" name="{_PRESSED}" value="{_esc(default)}">\n'
            '  <div data-message></div>\n</form>\n\n'
@@ -3518,7 +3545,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
 
 _UF_EXTRA = {'ComboBox': ('Style', 'RowSource', 'Value', 'IMEMode', 'ColumnCount'), 'ListBox': ('RowSource', 'ColumnCount'),
              'TextBox': ('PasswordChar', 'Value', 'IMEMode'),
-             'CheckBox': ('Value',), 'ToggleButton': ('Value',), 'OptionButton': ('Value',), 'MultiPage': ('Value',)}
+             'CheckBox': ('Value',), 'ToggleButton': ('Value',), 'OptionButton': ('Value',), 'MultiPage': ('Value', 'Style')}
 
 
 def _uf_extras(comp, controls):
@@ -3755,7 +3782,7 @@ def _shot(path, pairs, out):
     text = Path(path).read_text(encoding='utf-8')
     mw, mh = re.search(r'data-width="(\d+)"', text), re.search(r'data-height="(\d+)"', text)
     w, h = (int(mw.group(1)) if mw else 460), (int(mh.group(1)) if mh else 640)
-    vw, vh = max(w - _FRAME_W, 200), max(h - _FRAME_H, 200)
+    vw, vh = max(w, 200), max(h, 200)
     pairs = [(k, v.replace(',', SEP) if k.endswith('_list') else v) for k, v in pairs]
     url = Path(path).as_uri() + ('#' + urlencode(pairs, quote_via=quote) if pairs else '')
     out = out or SHOT_FILE
@@ -3805,7 +3832,7 @@ def _shot(path, pairs, out):
     if not os.path.exists(out):
         print(f"エラー: 写真を撮れませんでした（{why or '理由不明'}）")
         return False
-    print(f"写真: {out}（中 {vw}×{vh}。窓 {w}×{h} は HTML の data-width / data-height）")
+    print(f"写真: {out}（中 {vw}×{vh}。HTML の data-width / data-height。窓の枠は開いた窓で測って足す）")
     return True
 
 

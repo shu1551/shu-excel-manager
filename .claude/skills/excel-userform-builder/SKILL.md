@@ -139,7 +139,7 @@ py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...
 - VBA からは `Set 結果 = HTMLフォームを開く(パス, "名前", 値, "名前_list", 範囲か配列, ...)`。決定なら Dictionary、
   キャンセル・窓を閉じた・時間切れなら Nothing で、理由は `HTMLフォームの結末` に入る。書くのは `HTMLフォームの値を書く`。
 - 選択肢は `名前_list` で渡す（範囲・配列・`入力規則の選択肢(セル)`）。
-- `<title>` が窓の題。Excel はこの題で窓を見張るので、フォームごとに違う題にする。窓の大きさは `<body>` の `data-width` / `data-height`。
+- `<title>` が窓の題。Excel はこの題で窓を見張るので、フォームごとに違う題にする。窓の中の大きさは `<body>` の `data-width` / `data-height`（枠の厚みは決め打ちせず、開いた窓で測って足す）。UserForm から作るときは元の下の余りを左の余白と同じまで詰め、知らせの帯は窓の下に重ねて出す（高さを取らない）。ToggleButton はボタンの見た目、MultiPage の Style が fmTabStyleNone ならタブを出さない。
 - 部品の中の名前は日本語にする。英語の `path` などを宣言すると、VBA がブック全体の `.Path` を `.path` に書き換える（2026-12-18 実機）。
 - 押していない画面には、Edge がクリップボードへ書かせない。だから html-form-test は Edge を別の置き場で開き、
   CDP の口から Ctrl+Enter を送る（人がキーで決定するのと同じ通り道。窓が手前に無くても届く）。

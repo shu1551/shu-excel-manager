@@ -104,6 +104,9 @@ def test_template_has_part_with_test_hook():
     assert '試しの値("Port")' in src and 'Environ$("TEMP") & "\\htmlform_test"' in src and '--remote-debugging-port=' in src
     assert '<title>HTMLフォームの雛形</title>' in page
     assert 'navigator.clipboard.writeText' in page and 'setTimeout(() => window.close(), 500)' in page
+    # 枚の厚みは測って 1 回で合わせる（足りない分を足し続けると画面いっぱいまで広がった）
+    assert 'outerHeight - innerHeight' in page and 'setTimeout(frame, 300);' in page and 'resizeBy' not in page
+    assert '- 8' not in page and '- 31' not in page and '_FRAME_W' not in open(hf.__file__, encoding='utf-8').read()
 
 
 def test_update_part_replaces_only_the_part():
@@ -158,7 +161,11 @@ def test_userform_to_html_keeps_layout_names_and_roles():
     assert doc.index('class="frame"') < doc.index('value="opt正"') < doc.index('name="chk済"')   # フレームの中
     assert 'data-ask="btn引く"' in doc and 'data-cancel' in doc and 'class="default"' in doc
     assert '<input type="hidden" name="押したボタン" value="btn保存">' in doc
-    assert 'data-width="408" data-height="297"' in doc and 'height:24px;display:none">隠' in doc
+    assert 'data-width="400" data-height="240"' in doc and 'height:24px;display:none">隠' in doc   # 知らせの帯は重ねるので高さに足さない
+    assert '[data-message]:empty { display: none; }' in doc
+    # 元のフォームの下の余りは、そのフォームの左の余白（12pt＝16px）だけ残して詰める
+    tall, _ = hf.userform_html('登録', {'inside_width': 300, 'inside_height': 300}, _uf_controls(), ['btn引く'])
+    assert 'data-height="248"' in tall and 'style="width:400px;height:248px"' in tall
     events = hf.event_bodies('Private Sub btn保存_Click()\n    Range("A1").Value = Me.txt名前.Value\nEnd Sub\n'
                              'Private Sub UserForm_Initialize()\n    Me.txt名前.Value = "x"\nEnd Sub\n')
     vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
@@ -543,6 +550,9 @@ End Sub
     assert report['needless'] == ['txt探す_MouseMove'] and '    値("__ime") = "on"' in vba
     doc, _ = hf.userform_html('数', {'inside_width': 200, 'inside_height': 100}, ctrls, ['btn数える'], report['events'])
     assert '<input type="hidden" name="mp" value="1" data-on="change:mp_Change">' in doc
+    none, _ = hf.userform_html('数', {'inside_width': 200, 'inside_height': 100},
+                               [dict(c, style=2) if c['type'] == 'MultiPage' else c for c in ctrls], ['btn数える'])
+    assert '<div class="mp notabs"' in none and '<div class="tabs" hidden>' in none and '<div class="mp" id=' in doc
     assert 'data-ctl="lbl数"' in doc and 'data-ask="btn数える" data-ctl="btn数える"' in doc
     assert "addEventListener('htmlform:put'" in doc and 'if (isProp(key)) prop(key, value);' in doc
 
