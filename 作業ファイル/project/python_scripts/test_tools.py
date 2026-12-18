@@ -1260,6 +1260,9 @@ def test_injection_route_ledger():
         ('test_run_macro_trace.py', 'test_run_macro_zero_divide_trace'),
         ('test_run_macro_trace.py', 'test_run_macro_runtime_1004_trace'),
         ('test_run_macro_trace.py', 'test_run_macro_success_intact'),
+        # 2026-12-18: html-form-from-userform --with-modules。元のブックにある既存モジュールを書き出して今のブックに
+        # 写すだけ（名前は元ブックの VBComponents 由来＝外から任意の名前が流入しない。元は読むだけ）
+        ('vbam_htmlform.py', '_copy_modules_from'),
     }
     found = set()
     for fname in sorted(os.listdir(base)):

@@ -992,6 +992,72 @@ def _note_book(wb):
         pass
 
 
+def _recent_workbooks(limit=3):
+    """Excel の「最近使ったブック」（レジストリの File MRU）から、今もあるブックを新しい順に limit 件。読めなければ空。"""
+    import os
+    import re
+    try:
+        import winreg
+    except ImportError:
+        return []
+    found = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Office")
+        i = 0
+        while True:
+            try:
+                ver = winreg.EnumKey(root, i)
+            except OSError:
+                break
+            i += 1
+            try:
+                mru = winreg.OpenKey(root, ver + r"\Excel\User MRU")
+            except OSError:
+                continue
+            j = 0
+            while True:
+                try:
+                    ident = winreg.EnumKey(mru, j)
+                except OSError:
+                    break
+                j += 1
+                try:
+                    fk = winreg.OpenKey(mru, ident + r"\File MRU")
+                except OSError:
+                    continue
+                k = 0
+                while True:
+                    try:
+                        name, val, _t = winreg.EnumValue(fk, k)
+                    except OSError:
+                        break
+                    k += 1
+                    m = re.match(r"Item (\d+)$", name)
+                    if not m or not isinstance(val, str) or '*' not in val:
+                        continue
+                    path = val.split('*', 1)[1]
+                    if path.lower().endswith(('.xlsx', '.xlsm', '.xlsb', '.xls', '.xlam')) and os.path.exists(path):
+                        found.append((int(m.group(1)), path))
+    except Exception:
+        return []
+    out = []
+    for _n, p in sorted(found):
+        if p not in out:
+            out.append(p)
+    return out[:limit]
+
+
+def _recent_workbooks_hint():
+    """「Excel が起動していません」に添える、最近のブックと起こす 1 行（無ければ空）。"""
+    rec = _recent_workbooks()
+    if not rec:
+        return ""
+    lines = ["\n  ・最近使ったブック（開くのは使う人の合図のあと。道具は自分で起こしません）:"]
+    lines += [f"      {p}" for p in rec]
+    lines.append(f'  ・起こすなら: Start-Process "{rec[0]}"')
+    return "\n".join(lines)
+
+
 def _get_workbook_uncached(target_file_arg=None, load_addins=False, readonly=False):
     """
     target_file_arg が None/空 → アクティブExcelブックを自動使用
@@ -1013,7 +1079,8 @@ def _get_workbook_uncached(target_file_arg=None, load_addins=False, readonly=Fal
         if not _any_excel_process():
             raise Exception(
                 "Excel が起動していません。\n"
-                "  ・Excel で対象ブックを開いてから再実行してください。")
+                "  ・Excel で対象ブックを開いてから再実行してください。"
+                + _recent_workbooks_hint())
         # ROT 全インスタンス横断で、実ブックを持つ Excel を選ぶ(ゾンビ自動回避)
         # Excel が「今は応答できない」と断ってきたとき（未コンパイルで保存したブックを開いた直後に VBA が裏で
         # コンパイルしている間など）は、見つからないと言わずに少し待って聞き直す（2026-09-24）。
