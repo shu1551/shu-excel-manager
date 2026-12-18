@@ -1203,10 +1203,10 @@ PART_SCRIPT = r'''<script>
   for (const b of document.querySelectorAll('[data-cancel]')) b.addEventListener('click', () => send('CANCEL'));
   for (const b of document.querySelectorAll('[data-ask]')) b.addEventListener('click', () => ask(b.dataset.ask, null, b.hasAttribute('data-check')));
   // 欄のイベント（元の Change・Exit など）: data-on="change:頼み blur:頼み"。窓が答えで欄に入れたときは起きない
-  for (const el of form.querySelectorAll('[data-on]')) {
-    for (const pair of el.dataset.on.split(/\s+/).filter(Boolean)) {
+  for (const el of [form, ...form.querySelectorAll('[data-on]')]) {
+    for (const pair of (el.dataset.on || '').split(/\s+/).filter(Boolean)) {
       const at = pair.indexOf(':');
-      if (at > 0) el.addEventListener(pair.slice(0, at), () => ask(pair.slice(at + 1)));
+      if (at > 0) el.addEventListener(pair.slice(0, at), e => { if (e.type === 'contextmenu') e.preventDefault(); ask(pair.slice(at + 1)); });
     }
   }
   // 欄のキー（元の KeyDown・KeyUp・KeyPress）: data-keys="keydown:頼み:40,38,13:stop"。そのキーのときだけ頼む
@@ -2692,7 +2692,7 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None
     doc = ('<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n'
            f'<!-- html-form-from-userform が UserForm の配置から作った（{date.today():%Y-%m-%d}）。欄の name は元のコントロール名 -->\n'
            '<title>' + _esc(title, False) + '</title>\n' + _UF_STYLE + '\n</head>\n'
-           f'<body data-width="{max(240, iw)}" data-height="{ih}">\n<form>\n'
+           f'<body data-width="{max(240, iw)}" data-height="{ih}">\n<form' + (f' data-on="{_esc(on["__form"])}"' if on.get('__form') else '') + '>\n'
            f'  <div class="uf" style="width:{iw}px;height:{ih}px">\n' + '\n'.join(body) + '\n  </div>\n'
            f'  <input type="hidden" name="{_PRESSED}" value="{_esc(default)}">\n'
            '  <div data-message></div>\n</form>\n\n'
@@ -2772,6 +2772,7 @@ _FIELD_EVENT_KINDS = ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButto
                       'SpinButton', 'Label')
 _EVENT_WHEN = {'change': '値が決まったとき', 'blur': '欄を離れたとき', 'dblclick': 'ダブルクリックしたとき',
                'focus': '欄に入ったとき', 'click': 'クリックしたとき',
+               'contextmenu': '右クリックしたとき', 'mouseenter': 'マウスが窓に乗ったとき',
                'keydown': 'キーを押したとき', 'keyup': 'キーを離したとき', 'keypress': '字を打ったとき'}
 # キーのイベント: 元のコードが扱うキーだけを頼む（どのキーでも動くものは、打つたびに Excel に頼むことになるので移さない）
 _KEY_EVENTS = {'KeyDown': 'keydown', 'KeyUp': 'keyup', 'KeyPress': 'keypress'}
@@ -2788,8 +2789,8 @@ _IME_BY_NUMBER = ['', 'on', 'off', 'off', 'hiragana', 'katakana', 'katakanahalf'
 # 窓に頼める欄の性質（"名前.性質" で渡す・答える）
 _PROPS = ('Caption', 'Enabled', 'Visible', 'Locked', 'BackColor', 'ForeColor', 'Font.Bold', 'Font.Italic', 'Font.Size', 'Font.Name',
           'Left', 'Top', 'Width', 'Height', 'PasswordChar')
-# 書いても HTML の窓では変わらない性質（一覧の高さの切り詰め・開いた候補の幅・複数行の欄の捲り棒は、HTML が自分でやる）
-_HTML_NOOP_PROPS = ('IntegralHeight', 'ListWidth', 'ScrollBars')
+# 書いても HTML の窓では変わらない性質（一覧の高さの切り詰め・開いた候補の幅と行数・複数行の欄の捲り棒は、HTML が自分でやる）
+_HTML_NOOP_PROPS = ('IntegralHeight', 'ListWidth', 'ScrollBars', 'ListRows')
 _PROP_RX = r'(Caption|Enabled|Visible|Locked|BackColor|ForeColor|Font\s*\.\s*(?:Bold|Italic|Size|Name))'
 _BOOL_PROPS = ('Enabled', 'Visible', 'Locked', 'Font.Bold', 'Font.Italic')
 # コントロールの型（引数・変数の型。MSForms. は付いても付かなくても。ReturnBoolean などは別）
@@ -2803,9 +2804,47 @@ _EVENT_CASE = {e.lower(): e for e in ('Click', 'DblClick', 'Change', 'AfterUpdat
 _NOT_LABELS = {'else', 'end', 'exit', 'next', 'loop', 'resume', 'return', 'stop', 'wend', 'case', 'rem'}
 
 
+# 複数行の欄の KeyDown の「端で ↑↓ を止める」「行を送る」（MSForms は端で焦点が欄の外へ飛ぶ・読み取りの欄は矢印を送らない）。
+# HTML の textarea はもともと端でキーが外へ出ず、読み取り専用でも ↑↓ で捲れる＝どちらも要らない
+_EDGE_KEY_RX = re.compile(r'If\s+\w+\s*\.\s*CurLine\s*(?:>=|<=|=|<|>)\s*[^:]+?\s+Then\s+KeyCode\s*=\s*0(?:\s*:\s*Exit\s+Sub)?', re.I)
+_SCROLL_PATTERNS = (
+    r'(\w+)\s*=\s*\w+\s*\.\s*CurLine\s*[+-]\s*\w+',
+    r'If\s+(\w+)\s*[<>]=?\s*(?:0|\w+\s*\.\s*lineCount\s*-\s*1)\s+Then\s+\1\s*=\s*(?:0|\w+\s*\.\s*lineCount\s*-\s*1)',
+    r'\w+\s*\.\s*CurLine\s*=\s*\w+')
+_PLAIN_KEY_RX = re.compile(r'(?:Select\s+Case\s+(?:KeyCode|KeyAscii)|End\s+Select|Exit\s+Sub|(?:KeyCode|KeyAscii)\s*=\s*0'
+                           r'|On\s+Error\b.*|Dim\b.*|Case\b[^:]*(?::\s*(?:\w+\s*=\s*-?\d+|Exit\s+Sub|KeyCode\s*=\s*0)\s*)*)', re.I)
+
+
+def _is_scroll_line(code):
+    """（文字列を印にした）1 行が、複数行の欄の行送り（行 = X.CurLine + 送り・端の切り詰め・X.CurLine = 行）か"""
+    return any(re.fullmatch(pat, code.strip(), re.I) for pat in _SCROLL_PATTERNS)
+
+
+def _is_edge_key(code):
+    """（文字列を印にした）1 行が、複数行の欄の端で矢印を止める行か"""
+    return bool(_EDGE_KEY_RX.fullmatch(code.strip()))
+
+
+def _key_lines(body, scroll=False):
+    """KeyDown などの中身 → 印にしたコードの行（コメント・端で止める行を除く。scroll なら行送りの行も。中身が空になった Case も除く）"""
+    lines = [_mask(ln.strip())[0].strip() for ln in _logical(body)]
+    lines = [x for x in lines if x and not x.startswith("'") and not _is_edge_key(x)
+             and not (scroll and _is_scroll_line(x))]
+    return [x for i, x in enumerate(lines)
+            if not (re.fullmatch(r'Case\b[^:]*', x, re.I) and (i + 1 == len(lines) or re.match(r'Case\b|End\s+Select', lines[i + 1], re.I)))]
+
+
+def _key_trivial(body):
+    """KeyDown などが、HTML の窓では要らないものだけ（端で ↑↓ を止める・読み取りの欄の行送り）か"""
+    raw = [x for x in (_mask(ln.strip())[0].strip() for ln in _logical(body)) if x and not x.startswith("'")]
+    return bool(raw) and any(_is_edge_key(x) or _is_scroll_line(x) for x in raw) and all(
+        _PLAIN_KEY_RX.fullmatch(x) for x in _key_lines(body, scroll=True))
+
+
 def _key_codes(body):
-    """KeyDown などの中身 → (扱うキーの番号, ふだんの働きを止めるか)。vbKey〜 と Case の数・条件の数を拾う"""
-    code = '\n'.join(_mask(ln.strip())[0] for ln in _logical(body))
+    """KeyDown などの中身 → (扱うキーの番号, ふだんの働きを止めるか)。vbKey〜 と Case の数・条件の数を拾う
+    （端で止める行と、その Case だけで中身が空になったものは数えない＝矢印は textarea にそのまま効く）"""
+    code = '\n'.join(_key_lines(body))
     found = []
     for m in re.finditer(r'\bvbKey(\w+)', code, re.I):
         k = _VB_KEYS.get(m.group(1).lower())
@@ -2933,6 +2972,36 @@ def _needless(body):
     lines = [x for x in lines if x and not x.startswith("'")]
     return bool(lines) and all(re.search(r'ホイール|Wheel|IMEMode', x, re.I) or re.fullmatch(r'End\s+If|On\s+Error\b.*', x, re.I)
                                for x in lines)
+def _right_click_body(body):
+    """MouseUp・MouseDown の中身が「右ボタン（Button = 2）なら〜」だけなら、その〜の行。違えば None"""
+    lines = [ln for ln in _logical(body) if ln.strip() and not ln.strip().startswith("'")]
+    if not lines:
+        return None
+    code, _c, strs = _mask(lines[0])
+    m = re.fullmatch(r'\s*If\s+Button\s*=\s*2\s+Then(?:\s+(\S.*))?', code.rstrip(), re.I)
+    if not m:
+        return None
+    if m.group(1):          # 1 行の If
+        return [_unmask(m.group(1), strs)] if len(lines) == 1 else None
+    if len(lines) < 3 or not re.fullmatch(r'\s*End\s+If\s*', lines[-1], re.I):
+        return None
+    inner = lines[1:-1]
+    return None if any(re.match(r'\s*(?:Else|ElseIf)\b', x, re.I) for x in inner) else inner
+
+
+def _plain_calls_only(body, helpers):
+    """中身が、フォームの手続きを呼ぶ行だけ（引数なしか、あっても名前・数だけ）か"""
+    lines = [ln.strip() for ln in _logical(body) if ln.strip() and not ln.strip().startswith("'")]
+    return bool(lines) and all(re.fullmatch(r'(?:Call\s+)?(\w+)(?:\s*\(\s*\))?', _mask(x)[0].strip(), re.I)
+                               and re.fullmatch(r'(?:Call\s+)?(\w+)(?:\s*\(\s*\))?', _mask(x)[0].strip(), re.I).group(1) in helpers
+                               for x in lines)
+
+
+def _headless(proc, body=None):
+    """引数を受けない Sub に作り替えた手続き（窓が渡す物が無い MouseUp・MouseMove など）"""
+    return {**proc, 'head': re.sub(r'\(.*\)\s*$', '()', proc['head']), 'body': proc['body'] if body is None else body}
+
+
 _CLOSERS = ('UserForm_QueryClose', 'UserForm_Terminate')
 
 
@@ -3068,6 +3137,8 @@ class _Ctx:
         self.prop_reads = set()      # 読んだ欄の性質 (名前, Caption など)。開くときに元のフォームの値を控えに入れる
         self.noop = False            # 今の行に「HTML では変わらない性質」の書き込みがあった（行ごと消すときの訳）
         self.title = ''              # 元のフォームの Caption（Me.Caption を読むときの初めの値）
+        self.children = {}           # このフォームが呼ぶ別のフォーム {小文字の名前: {'name','module','macro','ctl','pubs'}}（HTML にして呼ぶ）
+        self.child_used = False      # 呼ぶ窓へ渡す初めの値の置き場（HF_持ち込み）を使った
         self.pages = []              # タブ・ページの一覧（X.Pages・X.Tabs）を使う MultiPage・TabStrip
         # 列のある一覧（ColumnCount が 2 以上）。コードに List(行, 列) があれば userform_macro が足す
         self.multi = {c['name'] for c in controls if (c.get('columns') or 1) > 1}
@@ -3075,6 +3146,10 @@ class _Ctx:
         pre = r'(?:(?:Me|' + re.escape(form) + r')\s*\.\s*)?'
         self.ref = re.compile(r'(?<![\w.])' + pre + r'(' + alt + r')(?!\w)(?:\s*\.\s*(\w+))?', re.I)
         self.stmt_ref = re.compile(r'^' + pre + r'(' + alt + r')(?!\w)', re.I)
+
+    def child_rx(self):
+        """呼ぶ別のフォームの名前（なければ None）"""
+        return '|'.join(re.escape(c['name']) for c in sorted(self.children.values(), key=lambda c: -len(c['name']))) or None
 
     def use_list(self, name):
         if name not in self.lists:
@@ -3253,6 +3328,15 @@ def _tr_expr(code, ctx, mode):
 
     code = re.sub(r'(?<![\w.])(?:Me|' + re.escape(ctx.form) + r')\s*\.\s*Caption(?!\w)', title, code, flags=re.I)
     keep = []
+    if ctx.children:     # 呼んだフォームの Public な変数を読む（決定・入力値 など）は、HTML にした窓のモジュールの変数を読む
+        def child_pub(m):
+            c = ctx.children[m.group(1).lower()]
+            pub = next((x for x in c['pubs'] if x.lower() == m.group(2).lower()), None)
+            if not pub:
+                return m.group(0)
+            keep.append(f"{c['module']}.{pub}")
+            return f'\x03{len(keep) - 1}\x03'
+        code = re.sub(r'(?<![\w.])(' + ctx.child_rx() + r')\s*\.\s*(\w+)(?!\w)', child_pub, code, flags=re.I)
     code = _page_exprs(code, ctx, mode, why, keep)
     out = ctx.ref.sub(rep, _list_cells(code, ctx, mode, why))
     out = re.sub(r'\x03(\d+)\x03', lambda m: keep[int(m.group(1))], out)
@@ -3311,18 +3395,68 @@ def _tag_write(key, rhs_raw, ctx, mode):
     return f'HF_性質札.Item({k}) = CStr({rhs})', why
 
 
+def _child_stmt(s, ctx, mode):
+    """別のフォームを呼ぶ文（F.Show・Unload F・F.StartUpPosition = …・F.欄.Caption = …）→ (新しい文 or None（要らない）, 訳)。
+    呼ぶ文でなければ None。呼ばれたフォームは HTML にしてあるので、その開くマクロを呼ぶ（初めの値は HF_持ち込み で渡す）"""
+    rx = ctx.child_rx()
+    m = re.fullmatch(r'(?:Unload|Load)\s+(' + rx + r')', s, re.I)
+    if m:
+        return None, None
+    m = re.match(r'(' + rx + r')\s*\.\s*(.*)$', s, re.I)
+    if not m:
+        return None
+    c, rest = ctx.children[m.group(1).lower()], m.group(2).strip()
+    if re.fullmatch(r'Show(?:\s+\w+)?', rest, re.I):
+        ctx.child_used = True
+        return f"{c['module']}.{c['macro']} HF_持ち込み(True)", None
+    if re.fullmatch(r'(?:StartUpPosition|Top|Left|Width|Height)\s*=\s*.+', rest, re.I):
+        ctx.noop = True          # 窓の位置・大きさは Edge が決める
+        return None, None
+    f = re.fullmatch(r'(\w+)\s*\.\s*(\w+(?:\s*\.\s*\w+)?)\s*(?:=\s*(.+))?', rest, re.I)
+    name = next((n for n in c['ctl'] if f and n.lower() == f.group(1).lower()), None)
+    if not f or not name:
+        return None
+    prop, rhs_raw = re.sub(r'\s+', '', f.group(2)), f.group(3)
+    kind = c['ctl'][name]
+    if prop.lower() == 'setfocus' and rhs_raw is None:
+        ctx.child_used = True
+        return f'HF_持ち込み().Item("__focus") = "{name}"', None
+    if rhs_raw is None:
+        return None
+    rhs, why = _tr_expr(rhs_raw, ctx, mode)
+    p = next((x for x in _PROPS if x.lower() == prop.lower() and x not in ('Left', 'Top', 'Width', 'Height')), None)
+    ctx.child_used = True
+    if p:
+        val = f'IIf({rhs}, "1", "0")' if p in _BOOL_PROPS else f'CStr({rhs})'
+        return f'HF_持ち込み().Item("{name}.{p}") = {val}', why
+    if prop.lower() in ('value', 'text') and kind in ('TextBox', 'ComboBox'):
+        return f'HF_持ち込み().Item("{name}") = {rhs}', why
+    if prop.lower() in ('value', 'text') and kind in ('CheckBox', 'ToggleButton'):
+        return f'HF_持ち込み().Item("{name}") = IIf({rhs}, "1", "0")', why
+    ctx.child_used = False
+    return s, f'呼ぶフォーム {c["name"]} の {name}.{prop}（{kind}）は初めの値に読み替えられない'
+
+
 def _tr_stmt(st, ctx, mode):
     """コロンで分けた文 1 つ → (新しい文 or None（もう要らない）, 訳 or None)"""
     s = st.strip()
     if not s:
         return st, None
     form = re.escape(ctx.form)
+    if ctx.children:
+        done = _child_stmt(s, ctx, mode)
+        if done is not None:
+            return done
     if re.fullmatch(r'Unload\s+(?:Me|' + form + r')|(?:(?:Me|' + form + r')\s*\.\s*)?Hide', s, re.I):
         if mode['close'] == 'answer':
             return '答え("__close") = "1"', None
         if mode['close'] == 'drop':
             return None, None
         return st, '開くときに閉じる手は移せない'
+    if re.fullmatch(r'(?:(?:Me|' + form + r')\s*\.\s*(?:Left|Top|StartUpPosition)\s*=\s*.+'
+                    r'|SaveSetting\b.*(?<![\w.])(?:Me|' + form + r')\s*\.\s*(?:Left|Top)\b.*)', s, re.I):
+        ctx.noop = True          # 窓の位置は Edge が決める（置く・覚える手は要らない）
+        return None, None
     cap = re.fullmatch(r'(?:Me|' + form + r')\s*\.\s*Caption\s*=\s*(.+)', s, re.I)
     if cap:      # 窓の題（元の Me.Caption = …）。窓がもう無ければ要らない
         if mode['focus'] == 'drop' or mode['write'] is None:
@@ -3487,6 +3621,8 @@ def _tr_line(line, ctx, mode):
     code, comment, strs = _mask(line.strip())
     if not code.strip():
         return line, None
+    if _is_edge_key(code):      # 複数行の欄の端で ↑↓ を止める行（textarea は端でキーが外へ出ない）
+        return f"{pad}' （元: {line.strip()}）← HTML の窓では要らない（複数行の欄は端でキーが外へ出ない）", None
     lab = re.match(r'(\w+):(?!=)\s*(.*)$', code.strip())
     if lab and lab.group(1).lower() not in _NOT_LABELS and lab.group(1).lower() not in ctx.canon:
         # 行ラベル（On Error GoTo の飛び先）はそのまま。続きの文があればそちらを読み替える
@@ -3604,6 +3740,8 @@ def _with_target(target, ctx):
     """With の相手がコントロール（名前・Me.Controls(式)・コントロールを入れた変数・Me、その .Font も）なら、
     中の . の前に付ける字面を返す（文字列は印のまま）。でなければ None"""
     font = r'(?:\s*\.\s*Font)?'
+    if ctx.children and re.fullmatch(ctx.child_rx(), target.strip(), re.I):    # With 呼ぶフォーム … End With
+        return ctx.children[target.strip().lower()]['name']
     m = ctx.stmt_ref.match(target)
     if m and re.fullmatch(font, target[m.end():], re.I):
         return ctx.canon[m.group(1).lower()] + re.sub(r'\s+', '', target[m.end():])
@@ -4220,8 +4358,32 @@ def _copy_modules_from(owner, wb, names, missing=(), macros=()):
     return done, bad, refs, dropped
 
 
+_CHILD_HELPER = '''
+' 呼ぶ窓へ渡す初めの値の置き場（名前→値・"名前.性質"→値）。取り出す（True）と空に戻る
+Private Function HF_持ち込み(Optional ByVal 取り出す As Boolean = False) As Object
+    If HF_持ち込み辞書 Is Nothing Then Set HF_持ち込み辞書 = CreateObject("Scripting.Dictionary")
+    Set HF_持ち込み = HF_持ち込み辞書
+    If 取り出す Then Set HF_持ち込み辞書 = Nothing
+End Function'''
+
+
+def _public_resets(decls):
+    """宣言部の Public な変数のうち、型の初めの値が決まっている物 → [(名前, 初めの値)]"""
+    out = []
+    for d in decls:
+        m = _PUB_DECL.match(_mask(d.strip())[0].strip())
+        for part in _top_commas(m.group(1)) if m and not re.match(r'(?:Const|Enum|Type|Declare)\b', m.group(1), re.I) else ():
+            t = re.fullmatch(r'\s*([^\W\d]\w*)\s+As\s+(\w+)\s*', part, re.I)
+            if t:
+                v = {'boolean': 'False', 'string': '""', 'long': '0', 'integer': '0', 'double': '0', 'single': '0', 'byte': '0',
+                     'currency': '0', 'longlong': '0', 'date': '0'}.get(t.group(2).lower())
+                if v is not None:
+                    out.append((t.group(1), v))
+    return out
+
+
 def userform_macro(module, macro, answer, html_file, form, book, controls, asks=(), events=None, closed=None,
-                   procs=None, decls=None, report=None, title=None):
+                   procs=None, decls=None, report=None, title=None, children=None, as_child=False):
     """開くマクロの VBA。初めの値は Dictionary で渡し（欄が多くても行の継続に当たらない）、押したボタンごとに
     元の _Click（とそこから呼ぶフォームの手続き）を読み替えて Private の手続きに写す。読み替えられない手続きは
     今までどおりコメントで添える。asks のボタンは開いたまま答える関数へ。report に 写した名前・残した行 を入れる"""
@@ -4232,6 +4394,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         procs = {n: {'scope': 'Private', 'kind': 'Sub', 'name': n, 'head': f'Private Sub {n}()', 'body': b}
                  for n, b in events.items()}
     procs = _canon_names(procs, cnames)
+    procs = _specialize_control_params(procs, cnames)
     # 元のフォームに Option Explicit が無ければ付けない（宣言していない変数をそのまま使っている。付けると通らない）
     explicit = decls is None or any(re.match(r'\s*Option\s+Explicit\b', d, re.I) for d in decls)
     decls = decls or []
@@ -4247,6 +4410,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
     # 読み替え: 押したボタンの _Click・初めの UserForm_Initialize・キャンセルの _Click、そこから呼ぶ手続き
     ctx, notes, moved, modes = _Ctx(controls, form), [], {}, {}
     ctx.title = str(title or '')
+    ctx.children = {c['name'].lower(): c for c in (children or [])}
     every = '\n'.join(_mask(ln)[0] for p in procs.values() for ln in p['body'])
     for n, kd in ctx.kinds.items():
         if kd in ('ListBox', 'ComboBox') and re.search(r'(?<![\w.])' + re.escape(n) + r'\s*\.\s*List\s*\([^()\n]*,', every, re.I):
@@ -4286,6 +4450,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
     field_events = []   # (欄の名前, HTML の時, 手続きの名前)
     key_events = []     # (欄の名前, HTML の時, 手続きの名前, キーの番号, ふだんの働きを止めるか)
     allow, allow_procs = {}, []   # 欄 → 打てる字の範囲（元の KeyPress の字の範囲の制限）
+    key_needless = []             # 端で ↑↓ を止める・行送りだけの KeyDown（HTML では要らない）
     for c in controls:
         if uf_kind(c) in _FIELD_EVENT_KINDS:
             for ev, dom in _FIELD_EVENTS.items():
@@ -4302,10 +4467,19 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                 if span:     # 「範囲の外の字は捨てる」だけの KeyPress は、画面で捨てる（Excel には頼まない）
                     allow[c['name']] = ','.join(f'{a}-{b}' if a != b else str(a) for a, b in span)
                     allow_procs.append(n)
+                elif _key_trivial(procs[n]['body']):    # 端で ↑↓ を止める・行送りだけ（textarea はもともとそう動く）
+                    key_needless.append(n)
                 elif not codes:
                     notes.append((n, '（手続きごと）', 'どのキーでも動く（打つたびに Excel に頼むことになる）ので移さない'))
                 elif move(n, 'ask'):
                     key_events.append((c['name'], dom, n, codes, stop))
+            for ev in ('MouseUp', 'MouseDown'):      # 右クリックだけの手（If Button = 2 Then …）は、窓の右クリックのときに頼む
+                n = low.get(f"{c['name']}_{ev}".lower())
+                inner = _right_click_body(procs[n]['body']) if n else None
+                if inner:
+                    procs[n] = _headless(procs[n], inner)
+                    if move(n, 'ask'):
+                        field_events.append((c['name'], 'contextmenu', n))
         elif uf_kind(c) == 'CommandButton':     # ボタンのダブルクリック（1 回目の Click の後に来る）
             n = low.get(f"{c['name']}_DblClick".lower())
             if n and move(n, 'ask'):
@@ -4330,8 +4504,16 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
             got = _hover_assign(procs[n]['body'], None, ctx.canon)
             if got and all((g[0], g[1]) in covered for g in got):
                 reset_procs.append(n)
+    # 窓そのものの MouseMove が、フォームの手続きを呼ぶだけなら、マウスが窓に乗ったときに 1 回頼む（動くたびには頼まない）
+    helper_names = [n for n in procs if not _is_event(n, ctx.kinds)]
+    if 'UserForm_MouseMove' in procs and 'UserForm_MouseMove' not in reset_procs \
+            and _plain_calls_only(procs['UserForm_MouseMove']['body'], helper_names):
+        procs['UserForm_MouseMove'] = _headless(procs['UserForm_MouseMove'])
+        if move('UserForm_MouseMove', 'ask'):
+            field_events.append(('__form', 'mouseenter', 'UserForm_MouseMove'))
     needless = [n for n in procs if re.search(r'_Mouse(?:Move|Down|Up)$', n, re.I) and _is_event(n, ctx.kinds)
                 and _needless(procs[n]['body'])]
+    needless += key_needless
     for n in _CLOSERS:
         move(n, 'closing')
     helpers = [n for n in procs if not _is_event(n, ctx.kinds)]
@@ -4398,6 +4580,8 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                   'Private 値 As Object, 答え As Object, 結果 As Object']
         if uses_props:
             lines.append("Private HF_性質の元 As Object   ' 欄の性質の控え（HF_性質札・この窓で書いた Caption・Visible・Tag など）")
+        if ctx.child_used:
+            lines.append("Private HF_持ち込み辞書 As Object   ' 呼ぶ窓へ渡す初めの値（HF_持ち込み が作り、渡すと空に戻る）")
         lines += [f"Private {n}_並び As Variant, {n}_選び As Long   ' 元の {n}.List と ListIndex" for n in lists]
         lines += [f"Private {n}_頁名 As Variant, {n}_頁題 As Variant   ' 元の {n}.{'Tabs' if ctx.kinds[n] == 'TabStrip' else 'Pages'} の名前と見出し"
                   for n in pages]
@@ -4407,10 +4591,12 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
             lines.append("' 元のフォームの宣言部")
             # フォームの Public はフォームのメンバー（フォーム名.名前）。標準モジュールで Public のままだとブック全体の名前になり、
             # ほかの生成モジュールや一緒に写したモジュールと名前がぶつかる（12/18 mテスト中）→ Private にする
+            # （呼ばれるフォームの Public な変数は、呼ぶ側が 決定・入力値 を読むので Public のまま）
             lines += [f"' [移せない] {d.strip()}" if re.search(r'\bWithEvents\b|^\s*(?:Public\s+)?Event\b|^\s*Implements\b', d, re.I)
-                      else re.sub(r'^(\s*)(?:Public|Global)\b', r'\1Private', d, flags=re.I) for d in own]
+                      else d if as_child else re.sub(r'^(\s*)(?:Public|Global)\b', r'\1Private', d, flags=re.I) for d in own]
         lines.append('')
-    lines += [f'Public Sub {macro}()'] + ([] if moved else ['    Dim 値 As Object, 結果 As Object']) + (
+    resets = [f'    {n} = {v}   \' 開くたびに元のフォームと同じく初めの値に' for n, v in _public_resets(decls)] if as_child else []
+    lines += [f'Public Sub {macro}({"Optional ByVal 持ち込み As Object = Nothing" if as_child else ""})'] + resets + ([] if moved else ['    Dim 値 As Object, 結果 As Object']) + (
         ['    Dim HF_閉じ止め As Integer'] if 'UserForm_QueryClose' in closers and not closed else []) + [
         '', "    ' 初めの値（選択肢は 名前_list に範囲か配列）"]
     if uses_props:     # 欄の性質の控えを空にして、読む性質は元のフォームで決めてあった物を入れる
@@ -4455,6 +4641,9 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         lines.append(f'    値({q(g)}) = {q(on)}')
     for n in lists:
         lines += [f'    {n}_並び = HF_並び(値({q(n + "_list")}))', f'    {n}_選び = HF_位置({n}_並び, CStr(値({q(n)})))']
+    if as_child:      # 呼んだ側が渡した初めの値（欄の値・"欄.Caption" など）で上書きする
+        lines += ['    If Not 持ち込み Is Nothing Then', '        Dim HF_鍵 As Variant',
+                  '        For Each HF_鍵 In 持ち込み.Keys: 値(HF_鍵) = 持ち込み(HF_鍵): Next', '    End If']
     # デザイナーで決めた IMEMode: 初めに入る欄のものを、窓が開いたときに合わせる（コードの IMEMode があればそちら）
     texts = [c for c in fills if uf_kind(c) in ('TextBox', 'ComboBox') and c.get('visible') is not False]
     first = min(texts, key=lambda c: c.get('tab_index') if c.get('tab_index') is not None else 999, default=None)
@@ -4577,6 +4766,8 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         lines += _NOW_HELPER.split('\n')
     if uses_props:
         lines += _PROP_HELPER.split('\n')
+    if ctx.child_used:
+        lines += _CHILD_HELPER.split('\n')
     return '\n'.join(lines) + '\n'
 
 
@@ -4704,6 +4895,163 @@ def _generated_text(wb, name):
     return f'Attribute VB_Name = "{name}"\n' + body, moved
 
 
+def _specialize_control_params(procs, names):
+    """コントロールを引数で受ける手続き（Sub 選択を戻す(ByVal lb As MSForms.ListBox, …)）を、呼ぶ所で渡している欄ごとの写し
+    （選択を戻す_lstReady …）に分ける（引数の欄の名前を本文に埋める）。呼ぶ所が 1 つでも欄の名前そのものでなければ、
+    その手続きは触らない（今までどおり移せない手続きとして残る）"""
+    canon = {n.lower(): n for n in names}
+    for pn, p in list(procs.items()):
+        if _is_event(pn, names) or p.get('kind') != 'Sub' and p.get('kind') != 'Function':
+            continue
+        m = re.match(r'(.*?\bSub|.*?\bFunction)\s+' + re.escape(pn) + r'\s*\((.*)\)(.*)$', _mask(p['head'])[0], re.I)
+        if not m:
+            continue
+        params = _split_top(m.group(2), ',')
+        ctl = [i for i, x in enumerate(params) if re.search(r'(?<![\w.])As\s+' + _CTL_TYPE, x, re.I)]
+        if not ctl:
+            continue
+        pnames = [re.search(r'(\w+)\s+As\b', params[i], re.I).group(1) for i in ctl]
+        sites, ok = [], True        # (手続き名, 行の番号, 文の中の位置, 渡した欄の名前の並び, 残りの引数)
+        call = re.compile(r'(?<![\w.])' + re.escape(pn) + r'(?!\w)')
+        for qn, q in procs.items():
+            for li, ln in enumerate(q['body']):
+                code = _mask(ln)[0]
+                for mm in call.finditer(code):
+                    if qn == pn:
+                        ok = False
+                        continue
+                    rest = code[mm.end():]
+                    if rest.lstrip().startswith('('):
+                        j = mm.end() + code[mm.end():].index('(')
+                        e = _paren_end(code, j)
+                        args = _split_top(code[j + 1:e], ',') if e > 0 else None
+                        span = (mm.start(), e + 1) if e > 0 else None
+                    else:
+                        args = _split_top(_split_top(rest, ':')[0], ',') if rest.strip() else []
+                        span = (mm.start(), mm.end() + len(_split_top(rest, ':')[0]))
+                    if args is None or len(args) != len(params) or any(canon.get(args[i].strip().lower()) is None for i in ctl):
+                        ok = False
+                        continue
+                    sites.append((qn, li, span, [canon[args[i].strip().lower()] for i in ctl],
+                                  [a.strip() for i, a in enumerate(args) if i not in ctl]))
+        if not ok or not sites:
+            continue
+        # 呼ぶ行を書き換える（同じ行に何度も呼ぶときは後ろから）
+        for qn, li, span, picked, rest_args in sorted(sites, key=lambda x: (x[0], x[1], -x[2][0])):
+            line = procs[qn]['body'][li]
+            code, comment, strs = _mask(line)
+            new = f"{pn}_{'_'.join(picked)}" + (f" {', '.join(rest_args)}" if rest_args else '')
+            if code[span[0] + len(pn):span[1]].lstrip().startswith('('):
+                new = f"{pn}_{'_'.join(picked)}" + (f"({', '.join(rest_args)})" if rest_args else '')
+            procs[qn] = dict(procs[qn], body=procs[qn]['body'][:li] + [_unmask(code[:span[0]] + new + code[span[1]:], strs) + comment]
+                             + procs[qn]['body'][li + 1:])
+        made = {}
+        for _qn, _li, _sp, picked, _r in sites:
+            key = '_'.join(picked)
+            if key in made:
+                continue
+            body = []
+            for ln in p['body']:
+                c2, cm2, st2 = _mask(ln)
+                for pnm, ctl_name in zip(pnames, picked):
+                    c2 = re.sub(r'(?<![\w.])' + re.escape(pnm) + r'(?=\s*\.)', ctl_name, c2)
+                body.append(_unmask(c2, st2) + cm2)
+            keep = ', '.join(x.strip() for i, x in enumerate(params) if i not in ctl)
+            head = re.sub(r'\b' + re.escape(pn) + r'\s*\(.*\)', f'{pn}_{key}({keep})', p['head'], count=1)
+            made[f'{pn}_{key}'] = dict(p, name=f'{pn}_{key}', head=head, body=body)
+        procs = {k: v for k, v in procs.items() if k != pn}
+        procs.update(made)
+    return procs
+
+
+def _form_names(base):
+    """フォームの名前（--name か元の名前）→ (名前に使える形, 開くマクロ, 応答の関数, モジュール名)"""
+    ident = vba_ident(base, 'フォーム')
+    return ident, f'{ident}をHTMLで開く', f'{ident}の応答', f'HF_{ident}'[:31]
+
+
+def _html_name(base):
+    return (re.sub(r'[\\/:*?"<>|\s]+', '_', str(base)).strip('_') or 'フォーム') + '.html'
+
+
+def _called_forms(xl, wb, comp, owner, code, active):
+    """このフォームのコードが呼ぶ（F.Show・With F・Unload F）、元のブックにだけあるフォーム → ([呼ぶ側の読み替えに渡す情報], {名前: 部品})。
+    いま変換している途中のフォーム（active・呼び合い）は呼ばない"""
+    if owner is None or owner.Name == wb.Name:
+        return [], {}
+    import form_inspect
+    try:
+        here = {c.Name.lower() for c in wb.VBProject.VBComponents}
+        forms = [c for c in owner.VBProject.VBComponents
+                 if c.Type == 3 and c.Name.lower() not in here and c.Name != comp.Name and c.Name not in active]
+    except Exception:
+        return [], {}
+    masked = '\n'.join(_mask(ln)[0] for ln in _logical(str(code or '').split('\n')))
+    if not re.search(r'\bShow\b', masked, re.I):
+        return [], {}
+    info, comps = [], {}
+    for f in forms:
+        if not re.search(r'(?<![\w.])' + re.escape(f.Name) + r'(?!\w)', masked, re.I):
+            continue
+        try:
+            if f.Designer is None:      # 画面に出ていると配置を読めない
+                continue
+            ctls = form_inspect.collect_controls(f)
+            cm = f.CodeModule
+            fcode = cm.Lines(1, cm.CountOfLines) if cm.CountOfLines else ''
+        except Exception:
+            continue
+        decls, _procs = form_procs(fcode)
+        pubs = set()
+        for d in decls:
+            m = _PUB_DECL.match(_mask(d.strip())[0].strip())
+            if m and not re.match(r'(?:Const|Enum|Type|Declare)\b', m.group(1), re.I):
+                pubs |= {t.group(1) for part in _top_commas(m.group(1)) if (t := re.match(r'\s*([^\W\d]\w*)', part))}
+        _i, macro, _a, module = _form_names(f.Name)
+        info.append({'name': f.Name, 'module': module, 'macro': macro, 'pubs': pubs,
+                     'ctl': {c['name']: uf_kind(c) for c in ctls if c.get('name') and uf_kind(c)}})
+        comps[f.Name] = f
+    return info, comps
+
+
+def _convert_called_forms(args, children, comps, active, vba):
+    """呼んでいるフォームを HTML にする（もう変換してあって --overwrite でなければそのまま使う）→ [(情報, 結果の一言)]。
+    読み替えた結果に呼ぶ行が残っているフォームだけ（呼んでいない物は変換しない）"""
+    import contextlib
+    import copy
+    import io
+    out = []
+    done = getattr(args, '_done', None)
+    if done is None:
+        done = {}
+        args._done = done
+    for c in children:
+        if f"{c['module']}.{c['macro']}" not in vba:
+            continue
+        if c['name'] in done:
+            out.append((c, done[c['name']]))
+            continue
+        sub = copy.copy(args)
+        sub.posargs, sub.name, sub.ask, sub.resident = [c['name']], None, [], False
+        sub.png = sub.test_flag = False
+        sub.check_pairs, sub.check_steps = [], []
+        sub._as_child, sub._active, sub._done = True, active, done
+        xl, wb = get_workbook(None)
+        html = os.path.join(wb.Path, _html_name(c['name']))
+        have = os.path.exists(html) and c['module'] in {x.Name for x in wb.VBProject.VBComponents}
+        if have and not getattr(args, 'overwrite', False):
+            how = '変換してあるので、そのまま使う'
+        else:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ok = cmd_html_form_from_userform(sub)
+            tail = [ln for ln in buf.getvalue().splitlines() if '全体コンパイル' in ln]
+            how = ('一緒に HTML にした' + (f"（{tail[-1].split('：')[-1].strip()}）" if tail else '')) if ok else '変換できなかった（呼ぶ行は通らない行に落ちる）'
+        done[c['name']] = how
+        out.append((c, how))
+    return out
+
+
 def cmd_html_form_from_userform(args):
     """今ある UserForm を HTML に置き換える: html-form-from-userform <フォーム名> [--name 名前] [--ask ボタン名 ...] [--overwrite] [--png] [--test]
     フォームは開いているどのブックからでも読む（読むだけ）。HTML とマクロは今のブックに置く"""
@@ -4746,8 +5094,7 @@ def cmd_html_form_from_userform(args):
         print(f"エラー: --ask のボタンがありません: {'・'.join(bad)}（ボタンは {'・'.join(c['name'] for c in controls if uf_kind(c) == 'CommandButton')}）")
         return False
     base = getattr(args, 'name', None) or comp.Name
-    ident = vba_ident(base, 'フォーム')
-    macro, answer, module = f'{ident}をHTMLで開く', f'{ident}の応答', f'HF_{ident}'[:31]
+    ident, macro, answer, module = _form_names(base)
     closed = f'{ident}を閉じた' if resident else None
     for n in (macro, module):
         why = check_vba_identifier(n)
@@ -4755,7 +5102,7 @@ def cmd_html_form_from_userform(args):
             print(f"エラー: {why}（--name で名前を変えてください）")
             return False
     title = str(info.get('caption') or base)
-    html_file = (re.sub(r'[\\/:*?"<>|\s]+', '_', str(base)).strip('_') or 'フォーム') + '.html'
+    html_file = _html_name(base)
     html_path = os.path.join(wb.Path, html_file)
     if os.path.exists(html_path):
         if not getattr(args, 'overwrite', False):
@@ -4764,8 +5111,11 @@ def cmd_html_form_from_userform(args):
         print(f"前の画面の控え: {_backup_file(html_path)}")
 
     report = {}
+    active = set(getattr(args, '_active', ()) or ()) | {comp.Name}
+    children, child_comps = _called_forms(xl, wb, comp, owner, code, active)
     vba = userform_macro(module, macro, answer, html_file, comp.Name, owner.Name if owner else wb.Name,
-                         controls, asks, events, closed, procs, decls, report, title=title)
+                         controls, asks, events, closed, procs, decls, report, title=title,
+                         children=children, as_child=bool(getattr(args, '_as_child', False)))
     doc, skipped = userform_html(title, info, controls, asks, report.get('events'), report.get('keys'), report.get('allow'), report.get('hover'))
     try:
         vba.encode('cp932')
@@ -4798,6 +5148,7 @@ def cmd_html_form_from_userform(args):
             missing, macros = set(), set()
         vba, foreign = drop_foreign(vba, report.get('moved') or [], missing, owner.Name, macros)
     Path(html_path).write_text(doc, encoding='utf-8')
+    kids = _convert_called_forms(args, children, child_comps, active, vba)
     st = _ensure_module(wb)
     if st == 'failed':
         print("エラー: 部品の HtmlForm を入れられませんでした")
@@ -4826,6 +5177,8 @@ def cmd_html_form_from_userform(args):
                      else '・元の _Click をコメントで添えた' if events.get(n) else ''))
     if skipped:
         print(f"写せなかった物: {'・'.join(skipped)}（HTML に手で足す）")
+    for k, how in kids:
+        print(f"呼んでいるフォーム {k['name']}: {how}（{k['module']}.{k['macro']} で開く）")
     helpers = [n for n in report['moved'] if not _is_event(n, names)]
     if helpers:
         print(f"写したフォームの手続き: {'・'.join(helpers)}（Private で写した）")
@@ -4848,8 +5201,8 @@ def cmd_html_form_from_userform(args):
     if report.get('reset_procs'):
         print(f"元に戻す MouseMove: {'・'.join(report['reset_procs'])}（乗せたときの見た目は外れたときに自分で戻るので、写さない）")
     if report.get('needless'):
-        print(f"要らないイベント: {'・'.join(report['needless'])}（HTML の窓では一覧のホイールがそのまま効き、"
-              "IME は窓が開いたときに Excel が合わせる）")
+        print(f"要らないイベント: {'・'.join(report['needless'])}（HTML の窓では一覧のホイール・複数行の欄の ↑↓ と行送りが"
+              "そのまま効き、IME は窓が開いたときに Excel が合わせる）")
     if '("__ime")' in vba:
         print('日本語入力（IMEMode）: 窓が開いたときと頼みの答えで、Excel が窓の IME を合わせる（欄ごとでなく窓ごと）')
     closers = [n for n in _CLOSERS if n in report['moved']]

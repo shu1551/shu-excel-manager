@@ -567,9 +567,11 @@ def test_userform_with_dynamic_controls_fonts_and_names_move():
     assert '    HF_性質札.Item("lblMsg.Visible") = "1"' in vba and 'Private Function HF_性質(ByVal 鍵 As String) As String' in vba
     assert '名前 = Trim$(CStr(HF_今("txt名前"))): If Len(名前) = 0 Then 答え("__focus") = "txt名前": Exit Sub' in a
     assert 'btnB_Click' in report['moved'] and 'Private Sub btnB_Click()' in vba      # BTNB_click もボタン btnB の物
-    assert '戻す' not in report['moved']
-    assert any(p == '戻す' and '引数' in w for p, _l, w in report['notes'])
-    assert _moved(vba, 'btnA_DblClick') == ["' [移せない] 戻す HF_項目(lst一覧_並び, lst一覧_選び)", '答え("__close") = "1"']
+    # コントロールを引数で受ける手続きは、渡した欄ごとの写し（戻す_lst一覧）になる
+    assert '戻す' not in report['moved'] and '戻す_lst一覧' in report['moved']
+    assert _moved(vba, '戻す_lst一覧') == ['lst一覧_選び = 0']
+    assert _moved(vba, 'btnA_DblClick') == ['戻す_lst一覧', '答え("__close") = "1"']
+    assert not any('引数' in w for _p, _l, w in report['notes'])
     assert ('btnA', 'dblclick', 'btnA_DblClick') in report['field_events']
     doc, _ = hf.userform_html('試', {'inside_width': 200, 'inside_height': 200}, ctrls, ['btnA'], report['events'])
     assert 'data-ask="btnA" data-ctl="btnA" data-on="dblclick:btnA_DblClick"' in doc
@@ -1024,3 +1026,156 @@ def test_cdp_websocket_frames_round_trip():
     assert seen[0][0] == 0x81 and seen[0][1]
     assert seen[0][2]['method'] == 'Runtime.evaluate' and seen[0][2]['params']['expression'] == 'x' * 200
     assert got['result']['v'] == 'ok' * 100
+
+
+_CURLINE_CODE = '''Option Explicit
+Private Sub txtA_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)
+    ' 最終行で下方向、先頭行で上方向のキーを飲み込む
+    Select Case KeyCode
+        Case vbKeyDown, vbKeyPageDown
+            If txtA.CurLine >= txtA.lineCount - 1 Then KeyCode = 0
+        Case vbKeyUp, vbKeyPageUp
+            If txtA.CurLine <= 0 Then KeyCode = 0
+    End Select
+End Sub
+Private Sub txtB_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)
+    Dim 送り As Long
+    Select Case KeyCode
+        Case vbKeyDown: 送り = 1
+        Case vbKeyUp: 送り = -1
+        Case Else: Exit Sub
+    End Select
+    KeyCode = 0
+    On Error Resume Next
+    Dim 行 As Long
+    行 = txtB.CurLine + 送り
+    If 行 < 0 Then 行 = 0
+    If 行 > txtB.lineCount - 1 Then 行 = txtB.lineCount - 1
+    txtB.CurLine = 行
+End Sub
+Private Sub txtC_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)
+    Select Case KeyCode
+        Case vbKeyDown, vbKeyPageDown
+            If txtC.CurLine >= txtC.lineCount - 1 Then KeyCode = 0: Exit Sub
+        Case vbKeyUp, vbKeyPageUp
+            If txtC.CurLine <= 0 Then KeyCode = 0: Exit Sub
+    End Select
+    If KeyCode = 13 And (Shift And 2) = 2 Then
+        KeyCode = 0
+        Range("A1").Value = 1
+    End If
+End Sub
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    SaveSetting "app", "form", "Left", CStr(Me.Left)
+    SaveSetting "app", "form", "Top", CStr(Me.Top)
+    Range("B1").Value = txtC.Text
+End Sub
+Private Sub UserForm_Initialize()
+    cmbX.ListRows = 10
+End Sub
+'''
+
+
+def test_userform_multiline_edge_keys_scrolling_window_position_and_listrows_are_not_needed():
+    """複数行の欄の「端で ↑↓ を止める」「行送り」は textarea がもともとやる。窓の位置を覚える手・ListRows も要らない"""
+    ctrls = [{'name': n, 'type': 'TextBox', 'left': 8, 'top': 8 + i * 30, 'width': 100, 'height': 20, 'value': ''} for i, n in enumerate(('txtA', 'txtB', 'txtC'))]
+    ctrls.append({'name': 'cmbX', 'type': 'ComboBox', 'left': 8, 'top': 100, 'width': 100, 'height': 20, 'value': ''})
+    decls, procs = hf.form_procs(_CURLINE_CODE)
+    report = {}
+    vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
+                            ctrls, [], hf.event_bodies(_CURLINE_CODE), None, procs, decls, report)
+    assert report['needless'] == ['txtA_KeyDown', 'txtB_KeyDown']
+    assert 'txtA_KeyDown' not in report['moved'] and 'txtB_KeyDown' not in report['moved']
+    assert [p for p, _l, _w in report['notes']] == []
+    # 端で止める行を落としても、Ctrl+Enter など本来のキーは残り、矢印は stop の対象にならない
+    assert report['keys'] == {'txtC': 'keydown:txtC_KeyDown:13:stop'}
+    assert "' （元: If txtC.CurLine >= txtC.lineCount - 1 Then KeyCode = 0: Exit Sub）" in vba
+    assert 'QueryClose' in ''.join(report['moved']) and "SaveSetting" not in vba.replace("' （元: SaveSetting", '')
+    assert "（元: SaveSetting" in vba and 'ListRows' in vba and 'cmbX.ListRows = 10）← HTML の窓では要らない' in vba
+    vba.encode('cp932')
+
+
+_MOUSE_CODE = '''Option Explicit
+Private Sub lstItems_MouseUp(ByVal Button As Integer, ByVal Shift As Integer, ByVal x As Single, ByVal y As Single)
+    If Button = 2 Then ' 右クリック
+        btnEdit_Click
+    End If
+End Sub
+Private Sub btnEdit_Click()
+    Range("A1").Value = lstItems.Value
+End Sub
+Private Sub UserForm_MouseMove(ByVal Button As Integer, ByVal Shift As Integer, ByVal x As Single, ByVal y As Single)
+    表示更新
+End Sub
+Private Sub 表示更新()
+    Range("B1").Value = 1
+End Sub
+'''
+
+
+def test_userform_right_click_and_window_mousemove_ask_at_the_right_moment():
+    """MouseUp の「右ボタンなら〜」は右クリック（contextmenu）のとき、窓の MouseMove が手続きを呼ぶだけなら窓に乗ったとき 1 回だけ頼む"""
+    ctrls = [{'name': 'lstItems', 'type': 'ListBox', 'left': 8, 'top': 8, 'width': 100, 'height': 60},
+             {'name': 'btnEdit', 'type': 'CommandButton', 'left': 8, 'top': 80, 'width': 60, 'height': 20, 'caption': '編集'}]
+    decls, procs = hf.form_procs(_MOUSE_CODE)
+    report = {}
+    vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
+                            ctrls, ['btnEdit'], hf.event_bodies(_MOUSE_CODE), None, procs, decls, report)
+    assert report['events'] == {'lstItems': 'contextmenu:lstItems_MouseUp', '__form': 'mouseenter:UserForm_MouseMove'}
+    assert 'Private Sub lstItems_MouseUp()' in vba and _moved(vba, 'lstItems_MouseUp') == ['btnEdit_Click']
+    assert 'Private Sub UserForm_MouseMove()' in vba and _moved(vba, 'UserForm_MouseMove') == ['表示更新']
+    assert '        Case "lstItems_MouseUp"' in vba and '            lstItems_MouseUp' in vba and 'UserForm_MouseMove HF_止め' not in vba
+    doc, _ = hf.userform_html('t', {'inside_width': 200, 'inside_height': 120}, ctrls, on=report['events'])
+    assert '<form data-on="mouseenter:UserForm_MouseMove">' in doc and 'data-on="contextmenu:lstItems_MouseUp"' in doc
+    assert "e.type === 'contextmenu'" in doc
+    assert hf._right_click_body(['If Button = 1 Then', 'x', 'End If']) is None
+    assert hf._right_click_body(['If Button = 2 Then x', 'y']) is None
+    assert hf._right_click_body(['If Button = 2 Then x']) == ['x']
+
+
+_CHILD_CODE = '''Option Explicit
+Private Function 名前を聞く(ByVal 説明 As String, ByVal 初期値 As String) As String
+    With 名前入力フォーム
+        .lblMsg.Caption = 説明
+        .txtName.text = 初期値
+        .StartUpPosition = 0
+        .Top = Application.Top + (Application.Height - .Height) / 2
+        .Show
+        If .決定 Then 名前を聞く = .入力値
+    End With
+    Unload 名前入力フォーム
+End Function
+Private Sub btnNew_Click()
+    Range("A1").Value = 名前を聞く("名前は", "")
+End Sub
+'''
+
+
+def test_userform_calling_another_form_opens_its_html_macro_with_start_values():
+    """別のフォームを呼ぶ手（With F … .Show … .決定）は、そのフォームも HTML にして開くマクロを呼ぶ。
+    初めの値は HF_持ち込み で渡し、呼ばれる側の Public な変数は呼ぶ側が読む"""
+    ctrls = [{'name': 'btnNew', 'type': 'CommandButton', 'left': 8, 'top': 8, 'width': 60, 'height': 20, 'caption': '新規'}]
+    child = {'name': '名前入力フォーム', 'module': 'HF_名前入力フォーム', 'macro': '名前入力フォームをHTMLで開く',
+             'pubs': {'入力値', '決定'}, 'ctl': {'lblMsg': 'Label', 'txtName': 'TextBox'}}
+    decls, procs = hf.form_procs(_CHILD_CODE)
+    report = {}
+    vba = hf.userform_macro('HF_一覧', '一覧をHTMLで開く', '一覧の応答', '一覧.html', '一覧', 'b.xlsm', ctrls, ['btnNew'],
+                            hf.event_bodies(_CHILD_CODE), None, procs, decls, report, children=[child])
+    body = _moved(vba, '名前を聞く')
+    assert 'HF_持ち込み().Item("lblMsg.Caption") = CStr(説明)' in body
+    assert 'HF_持ち込み().Item("txtName") = 初期値' in body
+    assert 'HF_名前入力フォーム.名前入力フォームをHTMLで開く HF_持ち込み(True)' in body
+    assert 'If HF_名前入力フォーム.決定 Then 名前を聞く = HF_名前入力フォーム.入力値' in body
+    assert not any('StartUpPosition' in x and not x.startswith("'") for x in body) and not any(x.startswith('Unload') for x in body)
+    assert report['notes'] == []
+    assert 'Private HF_持ち込み辞書 As Object' in vba and 'Private Function HF_持ち込み(' in vba
+    # 呼ばれる側: 開くマクロが初めの値を受け、Public な変数は Public のまま・開くたびに初めに戻す
+    child_code = 'Option Explicit\nPublic 入力値 As String\nPublic 決定 As Boolean\nPrivate Sub btnOK_Click()\n    決定 = True\nEnd Sub\n'
+    cd, cp = hf.form_procs(child_code)
+    cv = hf.userform_macro('HF_名前入力フォーム', '名前入力フォームをHTMLで開く', '応答', '名前入力フォーム.html', '名前入力フォーム', 'b.xlsm',
+                           [{'name': 'txtName', 'type': 'TextBox', 'left': 8, 'top': 8, 'width': 60, 'height': 20, 'value': ''},
+                            {'name': 'btnOK', 'type': 'CommandButton', 'left': 8, 'top': 40, 'width': 60, 'height': 20, 'caption': 'OK', 'default': True}],
+                           [], hf.event_bodies(child_code), None, cp, cd, {}, as_child=True)
+    assert 'Public Sub 名前入力フォームをHTMLで開く(Optional ByVal 持ち込み As Object = Nothing)' in cv
+    assert '\nPublic 入力値 As String\nPublic 決定 As Boolean\n' in cv and '    入力値 = ""' in cv and '    決定 = False' in cv
+    assert 'For Each HF_鍵 In 持ち込み.Keys: 値(HF_鍵) = 持ち込み(HF_鍵): Next' in cv
