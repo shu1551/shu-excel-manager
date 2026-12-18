@@ -10,7 +10,8 @@ VBA の部品（モジュール HtmlForm）と HTML の部品（script）が対�
   html-form-shot        HTML フォームを写真にする（Edge の headless）
   html-form-test        マクロを本物の窓で走らせ、渡した値で決定まで通し、変わったセルを返す（既定は元に戻す）
 
-試しの口: html-form-test はレジストリ（GetSetting の HtmlForm\\Test\\Fill）に値を置く。
+試しの口: html-form-test は %TEMP%\\htmlform_test のファイル（Fill.txt）に値を置く。
+（レジストリだと、Python Manager の py から起こした Python の書き込みが閉じ込められ、Excel から見えない。12/18 実機）
 部品の VBA はそれを 1 回だけ読んで消し、URL の __test で画面に渡し、Edge を別の置き場と口（Port・Profile）で開く。
 道具はその口（CDP）から Ctrl+Enter を送る＝人がキーで決定するのと同じ通り道（窓が手前に無くても届く）。
 VBA は結末を HtmlForm\\Test\\Result に残す。外の部品（playwright 等）は使わない（CDP の websocket は標準の部品で書いた）。
@@ -31,14 +32,13 @@ from urllib.parse import quote, urlencode
 from vbam_core import BACKUP_DIR, SCRIPT_DIR, call_log_write, check_vba_identifier, get_workbook
 
 MODULE_NAME = 'HtmlForm'
-MODULE_VERSION = '2026-12-18h'
+MODULE_VERSION = '2026-12-18i'
 TEMPLATE_FILE = 'htmlform_template.html'
 SHOT_FILE = os.path.join(SCRIPT_DIR, '_last_html_form.png')
 # --app の窓の枠（窓の大きさから中の大きさを出す。Windows 11 で resizeTo(460, 480) の中が 452×449・12/18 実測）
 _FRAME_W, _FRAME_H = 8, 31
 PART_MARK = '/* ===== HTMLフォームの部品'
 SEP = '\x1f'
-_TEST_KEY = r'Software\VB and VBA Program Settings\HtmlForm\Test'
 _TMP_DIR = os.path.join(SCRIPT_DIR, '_htmlform_tmp')
 _SNAP_MAX = 200_000
 
@@ -50,7 +50,7 @@ _VBA_MODULE = r'''Attribute VB_Name = "HtmlForm"
 Option Explicit
 
 ' ============================================================
-'  HTMLフォーム（部品）  版: 2026-12-18h
+'  HTMLフォーム（部品）  版: 2026-12-18i
 '  HTML 1 ファイルを Edge の小さな窓で開き、入力された値を受け取る。
 '  Excel マネージャーの html-form-module が入れ、新しくする部品（ここは書き換えない）。
 '
@@ -71,7 +71,7 @@ Option Explicit
 '  ・開いたまま Excel に頼む: 渡すものに "__応答", "マクロ名" を足し、HTML に data-ask="頼み" のボタンを置く。
 '    マクロは Public Function 名前(ByVal 頼み As String, ByVal 値 As Object) As Object で、答えの
 '    Dictionary を返す（名前→値で欄に入る。__message は知らせ、__error は困ったこと、__clear="1" で画面を空に、
-'    __focus で次の欄、名前_list で選択肢）。答えは HTML と同じフォルダの _htmlform_<目印>.js に書き、閉じたら消す。
+'    __focus で次の欄、名前_list で選択肢、__close="1" で窓を閉じて今の値を決定として返す）。答えは HTML と同じフォルダの _htmlform_<目印>.js に書き、閉じたら消す。
 '  ・常駐（モードレス）: HTMLフォームを常駐で開く(パス, 辞書, "閉じたらのマクロ名") は窓を開いてすぐ戻る。
 '    窓を開いたまま Excel も使え、頼みは "__応答" のマクロ、閉じたら 閉じたらのマクロ(結果 As Object) が呼ばれる
 '    （キャンセル・× は Nothing）。見張りは Excel が手すきのときに 0.25 秒ごとにクリップボードの番号だけを見る
@@ -113,20 +113,18 @@ Public Function HTMLフォームを開く(ByVal HTMLのパス As String, ParamAr
     Dim 組 As Variant, 試し As String
 
     ' Excel マネージャーの html-form-test からの試しの頼み（1 回読んだら消す）
-    試し = GetSetting("HtmlForm", "Test", "Fill", "")
-    If Len(試し) > 0 Then DeleteSetting "HtmlForm", "Test", "Fill"
+    試し = 試しの値("Fill", True)
 
     組 = 渡すもの
     Set HTMLフォームを開く = 窓で受け取る(HTMLのパス, 組, 試し)
-    If Len(試し) > 0 Then SaveSetting "HtmlForm", "Test", "Result", HTMLフォームの結末
+    If Len(試し) > 0 Then 試しに書く "Result", HTMLフォームの結末
 End Function
 
 ' 渡すものを Dictionary（名前 → 値）で渡す形。欄が多いときに使う（行の継続 _ は 24 本までなので）。省くなら Nothing
 Public Function HTMLフォームを辞書で開く(ByVal HTMLのパス As String, Optional ByVal 渡すもの As Object = Nothing) As Object
     Dim 組 As Variant, 鍵 As Variant, i As Long, 試し As String
 
-    試し = GetSetting("HtmlForm", "Test", "Fill", "")
-    If Len(試し) > 0 Then DeleteSetting "HtmlForm", "Test", "Fill"
+    試し = 試しの値("Fill", True)
 
     If 渡すもの Is Nothing Then
         組 = Array()
@@ -141,7 +139,7 @@ Public Function HTMLフォームを辞書で開く(ByVal HTMLのパス As String
         Next 鍵
     End If
     Set HTMLフォームを辞書で開く = 窓で受け取る(HTMLのパス, 組, 試し)
-    If Len(試し) > 0 Then SaveSetting "HtmlForm", "Test", "Result", HTMLフォームの結末
+    If Len(試し) > 0 Then 試しに書く "Result", HTMLフォームの結末
 End Function
 
 ' 常駐（モードレス）で開く: 窓を開いてすぐ戻る（開けなければ False。理由は HTMLフォームの結末）。
@@ -150,11 +148,10 @@ Public Function HTMLフォームを常駐で開く(ByVal HTMLのパス As String
                                      Optional ByVal 閉じたら As String = "") As Boolean
     Dim 組 As Variant, 試し As String, 目印 As String, 題 As String, 項 As Object
 
-    試し = GetSetting("HtmlForm", "Test", "Fill", "")
-    If Len(試し) > 0 Then DeleteSetting "HtmlForm", "Test", "Fill"
+    試し = 試しの値("Fill", True)
     組 = 辞書を組に(渡すもの)
     If Not 窓を開く(HTMLのパス, 組, 試し, 目印, 題) Then
-        If Len(試し) > 0 Then SaveSetting "HtmlForm", "Test", "Result", HTMLフォームの結末
+        If Len(試し) > 0 Then 試しに書く "Result", HTMLフォームの結末
         Exit Function
     End If
     If 常駐 Is Nothing Then Set 常駐 = CreateObject("Scripting.Dictionary")
@@ -169,7 +166,7 @@ Public Function HTMLフォームを常駐で開く(ByVal HTMLのパス As String
     項("始め") = Timer
     項("試し") = (Len(試し) > 0)
     常駐.Add 目印, 項
-    If Len(試し) > 0 Then SaveSetting "HtmlForm", "Test", "Resident", "1"
+    If Len(試し) > 0 Then 試しに書く "Resident", "1"
     HTMLフォームの結末 = "開いています"
     見張りを掛ける
     HTMLフォームを常駐で開く = True
@@ -279,7 +276,7 @@ Private Sub 常駐を終える(ByVal 鍵 As String, ByVal 受け取り As String
         On Error GoTo 0
     End If
     HTMLフォームの結末 = 結末
-    If 項("試し") Then SaveSetting "HtmlForm", "Test", "Result", 結末
+    If 項("試し") Then 試しに書く "Result", 結末
 End Sub
 
 ' 題で Edge の窓だけを探す（同じ題の UserForm やほかのアプリの窓を取り違えない。12/18 実機で「Excelコンボ」がぶつかった）
@@ -375,8 +372,8 @@ Private Function 窓を開く(ByVal HTMLのパス As String, ByVal 組 As Varian
     If Len(試し) > 0 Then
         アドレス = アドレス & "&__test=" & 符号化(試し)
         ' 道具は Edge を別の置き場とこの口で開かせ、口（CDP）から Ctrl+Enter を送る（人がキーで決定するのと同じ通り道）
-        試しの口 = GetSetting("HtmlForm", "Test", "Port", "")
-        試しの置き場 = GetSetting("HtmlForm", "Test", "Profile", "")
+        試しの口 = 試しの値("Port")
+        試しの置き場 = 試しの値("Profile")
         If Len(試しの口) > 0 And Len(試しの置き場) > 0 Then
             起こし方 = 起こし方 & " --user-data-dir=""" & 試しの置き場 & """ --remote-debugging-port=" & 試しの口 _
                 & " --no-first-run --no-default-browser-check"
@@ -766,6 +763,38 @@ Private Sub クリップボードを空にする()
     Next i
 End Sub
 
+' html-form-test との受け渡し（%TEMP%\htmlform_test の 名前.txt。道具がその所を作っているときだけ試し）
+Private Function 試しの所() As String
+    試しの所 = Environ$("TEMP") & "\htmlform_test"
+End Function
+
+Private Function 試しの値(ByVal 名前 As String, Optional ByVal 消す As Boolean) As String
+    Dim 先 As String, 番 As Integer, 行 As String
+
+    On Error GoTo 無い
+    先 = 試しの所() & "\" & 名前 & ".txt"
+    If Len(Dir(先)) = 0 Then Exit Function
+    番 = FreeFile
+    Open 先 For Input As #番
+    If Not EOF(番) Then Line Input #番, 行
+    Close #番
+    試しの値 = Trim$(行)
+    If 消す Then Kill 先
+無い:
+End Function
+
+Private Sub 試しに書く(ByVal 名前 As String, ByVal 値 As String)
+    Dim 番 As Integer
+
+    On Error GoTo 書けない
+    If Len(Dir(試しの所(), vbDirectory)) = 0 Then Exit Sub
+    番 = FreeFile
+    Open 試しの所() & "\" & 名前 & ".txt" For Output As #番
+    Print #番, 値
+    Close #番
+書けない:
+End Sub
+
 Private Function 経過秒(ByVal 始め As Double) As Double
     経過秒 = Timer - 始め
     If 経過秒 < 0 Then 経過秒 = 経過秒 + 86400   ' 夜中の 0 時をまたいだとき
@@ -823,7 +852,7 @@ PART_SCRIPT = r'''<script>
    ・data-ask="頼み" のボタンは、窓を閉じずに Excel に頼む（入力を添えて送り、答えで欄が埋まる・知らせが出る）。
      data-check を付けると送る前に入力を確かめる。自分の script からは window.htmlFormAsk(頼み, {名前: 値})。
      答えを受けたときに何かしたければ window.htmlFormOnAnswer = 答え => { ... }
-   ・この script は Excel マネージャーの html-form-module --html で新しい版に入れ替えられる（版: 2026-12-18h） */
+   ・この script は Excel マネージャーの html-form-module <この HTML> で新しい版に入れ替えられる（版: 2026-12-18i） */
 (() => {
   const SEP = '\u001f';
   const params = new URLSearchParams(location.hash.slice(1));
@@ -962,6 +991,7 @@ PART_SCRIPT = r'''<script>
     if (check && !checked()) return null;
     busy = true;
     window.htmlFormReady = false;
+    let closing = false;
     try {
       const id = ++asked + '_' + Date.now();
       const more = Array.isArray(extra) ? extra : Object.entries(extra || {});
@@ -980,10 +1010,13 @@ PART_SCRIPT = r'''<script>
       if (!data) { say('Excel から答えがありません（Excel が別の作業中か、マクロが止まっています）。'); return null; }
       window.htmlFormLastAnswer = Object.assign({ __ask: name }, data);
       apply(data);
+      closing = data.__close === '1';
       return data;
     } finally {
       busy = false;
-      window.htmlFormReady = true;
+      // __close="1" の答えは、頼んだ仕事が済んだので窓を閉じる（元の Unload Me・Me.Hide）。今の値を決定として返す
+      if (closing) deliver('OK', collect());
+      else window.htmlFormReady = true;
     }
   }
   window.htmlFormAsk = ask;
@@ -1012,8 +1045,10 @@ PART_SCRIPT = r'''<script>
     if (e.key === 'Escape') send('CANCEL');
     else if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); if (test !== null) testPress(); else form.requestSubmit(); }
     else if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !['submit', 'button', 'checkbox', 'radio'].includes(e.target.type)) {
-      // Enter は決定ではなく次の欄へ（Excel のフォームと同じ感覚）
+      // Enter は決定ではなく次の欄へ（Excel のフォームと同じ感覚）。既定のボタン（data-default・元の Default）があればそれを押す
       e.preventDefault();
+      const dflt = form.querySelector('[data-default]');
+      if (dflt && !dflt.disabled) { dflt.click(); return; }
       const fields = [...form.elements].filter(el => !el.disabled && el.type !== 'hidden' && el.tabIndex >= 0);
       fields[fields.indexOf(e.target) + 1]?.focus();
     }
@@ -1077,7 +1112,7 @@ _TEMPLATE_NOTE = '''<!--
   HTMLフォームの雛形（Excel マネージャーの html-form-module が置いた）。
   ・<title> が窓の題。Excel はこの題で窓を見張るので、フォームごとに違う題にする
   ・<body> の data-width / data-height が窓の大きさ（画面より高いときは中身を縮めて全部見せる）
-  ・欄は <form> の中に。下の「部品」の script は触らない（html-form-module --html で新しい版に替わる）
+  ・欄は <form> の中に。下の「部品」の script は触らない（html-form-module <この HTML> で新しい版に替わる）
   ・Excel 側は HtmlForm モジュールの HTMLフォームを開く() で開き、返った値を HTMLフォームの値を書く で書く
 -->
 '''
@@ -1551,33 +1586,34 @@ def fill_string(pairs, cancel=False, steps=()):
     return urlencode(pairs, quote_via=quote) or '__go=1'
 
 
+def _test_dir():
+    """試しの受け渡しの所（VBA の Environ$("TEMP") と同じ所）"""
+    return os.path.join(os.environ.get('TEMP') or tempfile.gettempdir(), 'htmlform_test')
+
+
 def _test_clear():
-    import winreg
-    try:
-        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, _TEST_KEY)
-    except OSError:
-        pass
+    shutil.rmtree(_test_dir(), ignore_errors=True)
 
 
 def _test_value(name):
-    """試しの口の値を消さずに読む（無ければ None）"""
-    import winreg
+    """試しの口の値を消さずに読む（無ければ None。VBA は ANSI＝cp932 で書く）"""
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _TEST_KEY) as k:
-            return winreg.QueryValueEx(k, name)[0]
+        return Path(_test_dir(), name + '.txt').read_text(encoding='cp932', errors='replace').strip() or None
     except OSError:
         return None
 
 
 def _test_set(fill, port=None, profile=None):
-    """試しの値と、試しの Edge を開く口（Port）・置き場（Profile）を部品の VBA に渡す"""
-    import winreg
+    """試しの値と、試しの Edge を開く口（Port）・置き場（Profile）を部品の VBA に渡す。
+    レジストリでなく %TEMP% のファイルに置く（py から起こした Python のレジストリは Excel から見えないことがある）"""
     _test_clear()
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _TEST_KEY) as k:
-        winreg.SetValueEx(k, 'Fill', 0, winreg.REG_SZ, fill)
-        if port and profile:
-            winreg.SetValueEx(k, 'Port', 0, winreg.REG_SZ, str(port))
-            winreg.SetValueEx(k, 'Profile', 0, winreg.REG_SZ, profile)
+    folder = _test_dir()
+    os.makedirs(folder, exist_ok=True)
+    values = {'Fill': fill}
+    if port and profile:
+        values.update(Port=str(port), Profile=profile)
+    for name, value in values.items():
+        Path(folder, name + '.txt').write_text(value, encoding='cp932')
 
 
 class _Cdp:
@@ -1764,19 +1800,9 @@ def _close_test_edge(port, profile):
 
 def _test_take():
     """(読まれずに残った試しの値, 結末) を返して消す"""
-    import winreg
-    got = {}
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _TEST_KEY) as k:
-            for name in ('Fill', 'Result'):
-                try:
-                    got[name] = winreg.QueryValueEx(k, name)[0]
-                except OSError:
-                    pass
-    except OSError:
-        pass
+    left, result = _test_value('Fill'), _test_value('Result')
     _test_clear()
-    return got.get('Fill'), got.get('Result')
+    return left, result
 
 
 def _grid(value, rows, cols):
@@ -2261,6 +2287,10 @@ def userform_html(title, info, controls, asks=()):
             s += ';display:none'
         return f' style="{s}{extra}"'
 
+    def ak(c):   # 元の Accelerator（Alt+字で押す・移る）
+        a = str(c.get('accel') or '').strip()[:1]
+        return f' accesskey="{_esc(a.lower())}"' if a else ''
+
     def emit(key, depth):
         group = kids.get(key, [])
         tie = _labels_for(group, ids)
@@ -2271,7 +2301,7 @@ def userform_html(title, info, controls, asks=()):
             cap = _esc(c.get('caption') or '', False)
             if k == 'Label':
                 if c['name'] in tie:
-                    out.append(f'{pad}<label class="lbl" for="{tie[c["name"]]}"{box(c)}>{cap}</label>')
+                    out.append(f'{pad}<label class="lbl" for="{tie[c["name"]]}"{ak(c)}{box(c)}>{cap}</label>')
                 else:
                     out.append(f'{pad}<div class="lbl"{box(c)}>{cap}</div>')
             elif k == 'TextBox':
@@ -2292,20 +2322,23 @@ def userform_html(title, info, controls, asks=()):
                 out.append(f'{pad}<select id="{i}" name="{n}" size="{rows}"{box(c)}></select>')
             elif k in ('CheckBox', 'ToggleButton'):
                 on = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
-                out.append(f'{pad}<label class="chk"{box(c)}><input type="checkbox" id="{i}" name="{n}"{on}>{cap}</label>')
+                out.append(f'{pad}<label class="chk"{box(c)}><input type="checkbox" id="{i}" name="{n}"{on}{ak(c)}>{cap}</label>')
             elif k == 'OptionButton':
                 group_name = _esc(c.get('group') or c.get('parent') or 'option')
                 on = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
-                out.append(f'{pad}<label class="chk"{box(c)}><input type="radio" id="{i}" name="{group_name}" value="{n}"{on}>{cap}</label>')
+                out.append(f'{pad}<label class="chk"{box(c)}><input type="radio" id="{i}" name="{group_name}" value="{n}"{on}{ak(c)}>{cap}</label>')
             elif k == 'CommandButton':
                 role = button_role(c, asks)
+                # 元の Default のボタンは data-default（入力欄で Enter を押すとこれを押す）。開いたまま頼むボタンでも
+                dflt = ' data-default' if c.get('default') and role != 'cancel' else ''
                 if role == 'ask':
-                    out.append(f'{pad}<button type="button" id="{i}" data-ask="{n}"{box(c)}>{cap}</button>')
+                    out.append(f'{pad}<button type="button" id="{i}" data-ask="{n}"{dflt}{ak(c)}{box(c)}>{cap}</button>')
                 elif role == 'cancel':
-                    out.append(f'{pad}<button type="button" id="{i}" data-cancel{box(c)}>{cap}</button>')
+                    out.append(f'{pad}<button type="button" id="{i}" data-cancel{ak(c)}{box(c)}>{cap}</button>')
                 else:
                     cls = ' class="default"' if c['name'] == default else ''
-                    out.append(f'{pad}<button type="submit" id="{i}"{cls}{box(c)} '
+                    dflt = ' data-default' if c['name'] == default else ''
+                    out.append(f'{pad}<button type="submit" id="{i}"{cls}{dflt}{ak(c)}{box(c)} '
                                f'onclick="this.form.elements[\'{_PRESSED}\'].value=\'{n}\'">{cap}</button>')
             elif k == 'Frame':
                 out.append(f'{pad}<div class="frame" id="{i}"{box(c)}>')
@@ -2360,10 +2393,27 @@ def event_bodies(code):
 def _commented(lines, pad, head, limit=40):
     if not lines:
         return []
-    body = [f"{pad}' {head}:"] + [f"{pad}'   {x.strip()}" for x in lines[:limit] if x.strip()]
+    # 行末の " _" はコメントでも次の行を巴き込む（行の継続）ので、後ろに印を足して切る
+    body = [f"{pad}' {head}:"] + [f"{pad}'   {_no_carry(x.strip())}" for x in lines[:limit] if x.strip()]
     if len(lines) > limit:
         body.append(f"{pad}'   …（残り {len(lines) - limit} 行は元のフォームに）")
     return body
+
+
+def _no_carry(text):
+    return text + '（次の行へ続く）' if text == '_' or text.endswith(' _') else text
+
+
+def _flat(text):
+    """1 行の中に置く字（コメント・文字列）: 改行は空白に"""
+    return re.sub(r'\s*[\r\n]+\s*', ' ', str(text or '')).strip()
+
+
+def _vb_assign(target, text, pad):
+    """文字を VBA の代入の行にする。改行のある文字（複数行の TextBox）は 1 行ずつ vbCrLf で足す
+    （改行のまま書くと文が切れてコンパイルが通らず、1 行につなぐと VBA の行の長さの上限に当たる）"""
+    parts = re.split(r'\r\n|\r|\n', str(text))
+    return [f'{pad}{target} = {_vb(parts[0])}'] + [f'{pad}{target} = {target} & vbCrLf & {_vb(p)}' for p in parts[1:]]
 
 
 def userform_macro(module, macro, answer, html_file, form, book, controls, asks=(), events=None, closed=None):
@@ -2390,7 +2440,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         if k in ('CheckBox', 'ToggleButton'):
             lines.append(f'    値({q(c["name"])}) = {q("1" if v in (True, 1, -1, "1", "True") else "0")}')
         else:
-            lines.append(f'    値({q(c["name"])}) = {q("" if v is None else v)}')
+            lines += _vb_assign(f'値({q(c["name"])})', '' if v is None else v, '    ')
         if k in ('ComboBox', 'ListBox'):
             src = c.get('row_source')
             if src:
@@ -2422,18 +2472,18 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
     if submits:
         lines.append(f'    Select Case 結果("{_PRESSED}")')
         for c in submits:
-            lines.append(f'        Case {q(c["name"])}   \' {c.get("caption") or ""}')
+            lines.append(f'        Case {q(c["name"])}   \' {_flat(c.get("caption"))}')
             lines += _commented(events.get(c['name'] + '_Click'), '            ', f'元の {c["name"]}_Click')
         lines.append('    End Select')
     lines.append('End Sub')
     if asked:
-        lines += ['', "' 開いたまま押されたボタンに答える（答えの Dictionary: 名前→値で欄に入る・__message・__error・__clear・__focus）",
+        lines += ['', "' 開いたまま押されたボタンに答える（答えの Dictionary: 名前→値で欄に入る・__message・__error・__clear・__focus・__close=\"1\" で閉じる）",
                   f'Public Function {answer}(ByVal 頼み As String, ByVal 値 As Object) As Object',
                   '    Dim 答え As Object', '    Set 答え = CreateObject("Scripting.Dictionary")', '    Select Case 頼み']
         for c in asked:
-            lines.append(f'        Case {q(c["name"])}   \' {c.get("caption") or ""}')
+            lines.append(f'        Case {q(c["name"])}   \' {_flat(c.get("caption"))}')
             lines += _commented(events.get(c['name'] + '_Click'), '            ', f'元の {c["name"]}_Click')
-            lines.append(f'            答え("__message") = {q("「" + str(c.get("caption") or c["name"]) + "」を受け取りました。")}')
+            lines.append(f'            答え("__message") = {q("「" + _flat(c.get("caption") or c["name"]) + "」を受け取りました。")}')
         lines += ['    End Select', f'    Set {answer} = 答え', 'End Function']
     return '\n'.join(lines) + '\n'
 
@@ -2445,7 +2495,7 @@ _UF_EXTRA = {'ComboBox': ('Style', 'RowSource', 'Value'), 'ListBox': ('RowSource
 def _uf_extras(comp, controls):
     """collect_controls に無い属性（コンボの形・行の元・伏せ字・初めの値）を足す"""
     for c in controls:
-        props = _UF_EXTRA.get(uf_kind(c) or '', ()) + ('Visible',)
+        props = _UF_EXTRA.get(uf_kind(c) or '', ()) + ('Visible', 'Accelerator')
         try:
             ct = comp.Designer.Controls(c['name'])
         except Exception:
@@ -2463,6 +2513,9 @@ def _uf_extras(comp, controls):
                 c['password'] = bool(v)
             elif p == 'Visible':
                 c['visible'] = bool(v)
+            elif p == 'Accelerator':
+                if str(v or '').strip():
+                    c['accel'] = str(v).strip()[:1]
             else:
                 c['value'] = v
     return controls
@@ -2738,7 +2791,7 @@ def _run_test(macro, pairs, cancel, keep, steps=()):
         print(f"✗ 試しの窓に Ctrl+Enter を送れませんでした（{why}。部品の HtmlForm が古いなら html-form-module で新しくしてください）")
         ok = False
     elif result == '時間切れ':
-        print("✗ Ctrl+Enter を送りましたが画面が応じず、30 秒で閉じました（HTML の部品の script が古いなら html-form-module --html <ファイル>）")
+        print("✗ Ctrl+Enter を送りましたが画面が応じず、30 秒で閉じました（HTML の部品の script が古いなら html-form-module <HTML のファイル>）")
         ok = False
     else:
         print(f"✗ 結末: {result or '（なし）'}")

@@ -48,7 +48,7 @@ def test_vba_module_encodes_and_carries_version():
     assert src.startswith('Attribute VB_Name = "HtmlForm"')
     assert '\n' not in src.replace('\r\n', '')
     assert hf.module_version(src) == hf.MODULE_VERSION
-    assert 'GetSetting("HtmlForm", "Test", "Fill"' in src and '&__test=' in src
+    assert '試し = 試しの値("Fill", True)' in src and 'GetSetting' not in src and 'SaveSetting' not in src and '&__test=' in src
 
 
 def test_vba_module_avoids_english_names_that_recase_the_book():
@@ -58,13 +58,48 @@ def test_vba_module_avoids_english_names_that_recase_the_book():
         assert not re.search(rf'(?<![\w.]){word}(?!\w)', code, re.I), word
 
 
+def test_test_channel_is_a_temp_file(tmp_path, monkeypatch):
+    monkeypatch.setenv('TEMP', str(tmp_path))
+    hf._test_set('a=1', 5000, r'C:\p')
+    assert (tmp_path / 'htmlform_test' / 'Fill.txt').read_text(encoding='cp932') == 'a=1'
+    assert hf._test_value('Port') == '5000' and hf._test_value('Result') is None
+    (tmp_path / 'htmlform_test' / 'Result.txt').write_bytes('決定\r\n'.encode('cp932'))   # VBA の Print # の形
+    assert hf._test_take() == ('a=1', '決定') and not (tmp_path / 'htmlform_test').exists()
+
+
+def test_userform_keeps_default_accel_multiline_and_close():
+    ctrls = [
+        {'name': 'txt分類', 'type': 'TextBox', 'left': 8, 'top': 8, 'width': 60, 'height': 18, 'multiline': True,
+         'value': '範囲\r\nAI', 'visible': False},
+        {'name': 'txt名', 'type': 'TextBox', 'left': 8, 'top': 30, 'width': 60, 'height': 18, 'value': ''},
+        {'name': 'btnOK', 'type': 'CommandButton', 'left': 8, 'top': 60, 'width': 60, 'height': 20,
+         'caption': 'O\nK', 'default': True, 'accel': 'K'},
+        {'name': 'btnCancel', 'type': 'CommandButton', 'left': 80, 'top': 60, 'width': 60, 'height': 20,
+         'caption': '取消', 'cancel': True, 'accel': 'S'},
+    ]
+    doc, _ = hf.userform_html('名', {'inside_width': 200, 'inside_height': 100}, ctrls, ['btnOK'])
+    assert 'data-ask="btnOK" data-default accesskey="k"' in doc and 'data-cancel accesskey="s"' in doc
+    assert "const dflt = form.querySelector('[data-default]');" in doc and "if (closing) deliver('OK', collect());" in doc
+    vba = hf.userform_macro('HF_名', '名をHTMLで開く', '名の応答', '名.html', '名', 'b.xlsm', ctrls, ['btnOK'],
+                            {'UserForm_Initialize': ['    a = Array(1, _', '        2)']})
+    assert '値("txt分類") = "範囲"\n    値("txt分類") = 値("txt分類") & vbCrLf & "AI"' in vba
+    assert 'Case "btnOK"   \' O K' in vba and '「O K」を受け取りました' in vba
+    assert "'   a = Array(1, _（次の行へ続く）" in vba
+    assert all(line.count('"') % 2 == 0 for line in vba.splitlines() if not line.lstrip().startswith("'"))
+
+
+def test_part_hints_name_the_real_command():
+    import inspect
+    assert 'html-form-module --html' not in inspect.getsource(hf)   # そんなオプションは無い（引数で HTML を渡す）
+
+
 def test_template_has_part_with_test_hook():
     page = hf.template_html()
     assert hf.PART_MARK in page and '__test' in page and "deliver('ERROR'" in page
     assert 'testPress()' in page and 'Promise.race' in page        # 試しは Ctrl+Enter で押す・書き込みは見切る
     assert 'setTimeout(() => {' not in page                        # 画面が自分で押す形（押されていないので書けない）に戻さない
     src = hf.vba_module_source()
-    assert 'GetSetting("HtmlForm", "Test", "Port", "")' in src and '--remote-debugging-port=' in src
+    assert '試しの値("Port")' in src and 'Environ$("TEMP") & "\\htmlform_test"' in src and '--remote-debugging-port=' in src
     assert '<title>HTMLフォームの雛形</title>' in page
     assert 'navigator.clipboard.writeText' in page and 'setTimeout(() => window.close(), 500)' in page
 

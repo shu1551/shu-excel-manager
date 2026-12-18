@@ -87,7 +87,10 @@ py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...
   （Chrome_WidgetWin_1）で探す（同じ題の UserForm を取り違えない）。
 - 開いたまま Excel に頼む（引く・登録して続ける）: HTML に `<button type="button" data-ask="頼み">`（`data-check` で送る前に入力を確かめる）、
   VBA は `HTMLフォームを開く` に `"__応答", "'ブック'!モジュール.関数"` を足し、`Public Function 名前(ByVal 頼み As String, ByVal 値 As Object) As Object`
-  で答えの Dictionary を返す（名前→値で欄に入る・`名前_list` で選択肢・`__message` 知らせ・`__error` 困ったこと・`__clear="1"` 空に・`__focus`）。
+  で答えの Dictionary を返す（名前→値で欄に入る・`名前_list` で選択肢・`__message` 知らせ・`__error` 困ったこと・`__clear="1"` 空に・`__focus`・`__close="1"` で窓を閉じて今の値を決定として返す＝元の Unload Me / Me.Hide）。
+- 変換は元の Default のボタンに `data-default`（入力欄で Enter を押すとそれを押す）、Accelerator に `accesskey`（Alt+字）を付ける。
+  複数行の TextBox の初めの値は 1 行ずつ `& vbCrLf &` で足す。部品の script を新しい版にするのは `html-form-module <HTML のファイル>`。
+- html-form-test の値の受け渡しは %TEMP%\htmlform_test のファイル（レジストリだと、py から起こした Python の書き込みが Excel から見えないことがある）。
   頼みは押したときクリップボードで届き、答えは HTML と同じフォルダの `_htmlform_<目印>.js` を画面が読みに行く（押した後の 15 秒だけ）。
   from-table の画面には「登録して続ける」が付く。試しは `--ask 登録` の順に押してから決定（キャンセル）し、答えを並べて返す。
 
