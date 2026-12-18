@@ -2592,7 +2592,8 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None
                 # 元の Default のボタンは data-default（入力欄で Enter を押すとこれを押す）。開いたまま頼むボタンでも
                 dflt = ' data-default' if c.get('default') and role != 'cancel' else ''
                 if role == 'ask':
-                    out.append(f'{pad}<button type="button" id="{i}" data-ask="{n}" data-ctl="{n}"{ev(c)}{dflt}{ak(c)}{box(c)}>{cap}</button>')
+                    cls = ' class="default"' if dflt else ''    # 元の Default は見た目も青い「決定」の形（開いたまま頼むボタンでも）
+                    out.append(f'{pad}<button type="button" id="{i}"{cls} data-ask="{n}" data-ctl="{n}"{ev(c)}{dflt}{ak(c)}{box(c)}>{cap}</button>')
                 elif role == 'cancel':
                     out.append(f'{pad}<button type="button" id="{i}" data-cancel data-ctl="{n}"{ak(c)}{box(c)}>{cap}</button>')
                 else:
