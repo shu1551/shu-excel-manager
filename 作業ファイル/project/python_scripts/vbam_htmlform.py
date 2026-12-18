@@ -966,8 +966,20 @@ PART_SCRIPT = r'''<script>
     if (!Number.isFinite(n) || n < 0 || n > 0xFFFFFF) return '';
     return '#' + [n & 255, (n >> 8) & 255, (n >> 16) & 255].map(x => x.toString(16).padStart(2, '0')).join('');
   };
+  // 窓そのものの大きさ（元の Me.Height・Me.Width = …）: "_form.Height"。元のフォームの外寸（pt）に対する差だけ、中の大きさを替える
+  function resizeForm(p, v) {
+    const n = Number(v), b = document.body, uf = document.querySelector('.uf');
+    if (!uf || !Number.isFinite(n)) return;
+    const ax = p === 'Height' ? 'height' : 'width', base = ax + 'Base';
+    if (!b.dataset[base]) b.dataset[base] = String(+b.dataset[ax] || 0);
+    const size = Math.max(60, Math.round(+b.dataset[base] + (n - (+b.dataset['form' + p] || n)) * 4 / 3));
+    b.dataset[ax] = String(size);
+    uf.style[ax] = size + 'px';
+    frame();
+  }
   function prop(key, value) {
     const p = propOf(key), name = key.slice(0, key.length - p.length - 1), v = String(value).split(SEP).join('\n');
+    if (name === '_form') { resizeForm(p, v); return; }
     for (const box of document.querySelectorAll('[data-ctl]')) {
       if (box.dataset.ctl !== name) continue;
       const inner = box.matches('input, select, textarea, button') ? box : box.querySelector('input, select, textarea, button');
@@ -1206,7 +1218,12 @@ PART_SCRIPT = r'''<script>
   for (const el of [form, ...form.querySelectorAll('[data-on]')]) {
     for (const pair of (el.dataset.on || '').split(/\s+/).filter(Boolean)) {
       const at = pair.indexOf(':');
-      if (at > 0) el.addEventListener(pair.slice(0, at), e => { if (e.type === 'contextmenu') e.preventDefault(); ask(pair.slice(at + 1)); });
+      if (at > 0) el.addEventListener(pair.slice(0, at), e => {
+        // 窓そのもの（元の UserForm_DblClick など）は、欄の上でなく窓の地の所のときだけ
+        if (el === form && e.type === 'dblclick' && e.target !== form && !e.target.classList.contains('uf')) return;
+        if (e.type === 'contextmenu') e.preventDefault();
+        ask(pair.slice(at + 1));
+      });
     }
   }
   // 欄のキー（元の KeyDown・KeyUp・KeyPress）: data-keys="keydown:頼み:40,38,13:stop"。そのキーのときだけ頼む
@@ -2540,6 +2557,16 @@ def _labels_for(group, ids):
     return out
 
 
+def _form_size_attrs(info):
+    """窓の外寸（pt）。元の Me.Height・Me.Width を読み書きするコードが、中の大きさの差に直すのに使う"""
+    out = ''
+    for k, a in (('height', 'data-form-height'), ('width', 'data-form-width')):
+        v = info.get(k)
+        if isinstance(v, (int, float)) and v > 0:
+            out += f' {a}="{_num(v):g}"'
+    return out
+
+
 def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None, hover=None):
     """UserForm の配置（form_inspect.collect_controls に style・password・value などを足した物）→ (HTML, 写せなかった物)。
     位置は元のまま（pt → px）、フレームとマルチページは入れ子、ボタンは button_role の役にする。
@@ -2576,6 +2603,8 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None
             s += f";font-size:{_px(c['font_size'])}px"
         if c.get('bold'):
             s += ';font-weight:700'
+        if c.get('css'):                       # 実行中に作る欄の見た目（右寄せ・透明・色）
+            s += ';' + c['css']
         if c.get('visible') is False:          # 元で「見えない」にしてある物（コードで出す物）は隠して置く
             s += ';display:none'
         return f' style="{s}{extra}"'
@@ -2692,7 +2721,7 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None
     doc = ('<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n'
            f'<!-- html-form-from-userform が UserForm の配置から作った（{date.today():%Y-%m-%d}）。欄の name は元のコントロール名 -->\n'
            '<title>' + _esc(title, False) + '</title>\n' + _UF_STYLE + '\n</head>\n'
-           f'<body data-width="{max(240, iw)}" data-height="{ih}">\n<form' + (f' data-on="{_esc(on["__form"])}"' if on.get('__form') else '') + '>\n'
+           f'<body data-width="{max(240, iw)}" data-height="{ih}"' + _form_size_attrs(info) + '>\n<form' + (f' data-on="{_esc(on["__form"])}"' if on.get('__form') else '') + '>\n'
            f'  <div class="uf" style="width:{iw}px;height:{ih}px">\n' + '\n'.join(body) + '\n  </div>\n'
            f'  <input type="hidden" name="{_PRESSED}" value="{_esc(default)}">\n'
            '  <div data-message></div>\n</form>\n\n'
@@ -3136,6 +3165,7 @@ class _Ctx:
         self.ctl = {c['name']: c for c in controls if c.get('name')}
         self.prop_reads = set()      # 読んだ欄の性質 (名前, Caption など)。開くときに元のフォームの値を控えに入れる
         self.noop = False            # 今の行に「HTML では変わらない性質」の書き込みがあった（行ごと消すときの訳）
+        self.size = {}               # 元のフォームの外寸 {'Height': pt, 'Width': pt}（Me.Height・Me.Width を読むときの初めの値）
         self.title = ''              # 元のフォームの Caption（Me.Caption を読むときの初めの値）
         self.children = {}           # このフォームが呼ぶ別のフォーム {小文字の名前: {'name','module','macro','ctl','pubs'}}（HTML にして呼ぶ）
         self.child_used = False      # 呼ぶ窓へ渡す初めの値の置き場（HF_持ち込み）を使った
@@ -3328,6 +3358,12 @@ def _tr_expr(code, ctx, mode):
 
     code = re.sub(r'(?<![\w.])(?:Me|' + re.escape(ctx.form) + r')\s*\.\s*Caption(?!\w)', title, code, flags=re.I)
     keep = []
+    def form_size(m):       # 窓の大きさ（元の Me.Height・Me.Width）は、窓の大きさの控えを読む
+        p = m.group(1).capitalize()
+        ctx.prop_reads.add(('__form', p))
+        keep.append(f'Val(HF_性質("_form.{p}"))')
+        return f'\x03{len(keep) - 1}\x03'
+    code = re.sub(r'(?<![\w.])(?:Me|' + re.escape(ctx.form) + r')\s*\.\s*(Height|Width)(?!\w)', form_size, code, flags=re.I)
     if ctx.children:     # 呼んだフォームの Public な変数を読む（決定・入力値 など）は、HTML にした窓のモジュールの変数を読む
         def child_pub(m):
             c = ctx.children[m.group(1).lower()]
@@ -3457,6 +3493,13 @@ def _tr_stmt(st, ctx, mode):
                     r'|SaveSetting\b.*(?<![\w.])(?:Me|' + form + r')\s*\.\s*(?:Left|Top)\b.*)', s, re.I):
         ctx.noop = True          # 窓の位置は Edge が決める（置く・覚える手は要らない）
         return None, None
+    sz = re.fullmatch(r'(?:Me|' + form + r')\s*\.\s*(Height|Width)\s*=\s*(.+)', s, re.I)
+    if sz:       # 窓の大きさ。窓がもう無ければ要らない
+        if mode['focus'] == 'drop' or mode['write'] is None:
+            return None, None
+        rhs, why = _tr_expr(sz.group(2), ctx, mode)
+        w, p = mode['write'], sz.group(1).capitalize()
+        return f'{w}("_form.{p}") = CStr({rhs}): HF_性質札.Item("_form.{p}") = {w}("_form.{p}")', why
     cap = re.fullmatch(r'(?:Me|' + form + r')\s*\.\s*Caption\s*=\s*(.+)', s, re.I)
     if cap:      # 窓の題（元の Me.Caption = …）。窓がもう無ければ要らない
         if mode['focus'] == 'drop' or mode['write'] is None:
@@ -3521,6 +3564,9 @@ def _tr_stmt(st, ctx, mode):
             return None, None
         # 日本語入力は Excel が窓に合わせる（開くときは 値、開いたままなら 答え）。欄ごとでなく窓ごと
         return f'{mode["write"]}("__ime") = "{v}"', None
+    if name and k in ('MultiPage', 'TabStrip') and re.fullmatch(r'\.\s*Style\s*=\s*.+', rest, re.I):
+        ctx.noop = True          # タブの見た目（帯を隠して自前のタブを並べる等）は HTML のタブの帯が受け持つ
+        return None, None
     if name and re.fullmatch(r'\.\s*(?:' + '|'.join(_HTML_NOOP_PROPS) + r')\s*=\s*.+', rest, re.I):
         ctx.noop = True          # HTML では変わらない性質（一覧の高さの切り詰めなど）は要らない
         return None, None
@@ -4383,7 +4429,7 @@ def _public_resets(decls):
 
 
 def userform_macro(module, macro, answer, html_file, form, book, controls, asks=(), events=None, closed=None,
-                   procs=None, decls=None, report=None, title=None, children=None, as_child=False):
+                   procs=None, decls=None, report=None, title=None, children=None, as_child=False, size=None):
     """開くマクロの VBA。初めの値は Dictionary で渡し（欄が多くても行の継続に当たらない）、押したボタンごとに
     元の _Click（とそこから呼ぶフォームの手続き）を読み替えて Private の手続きに写す。読み替えられない手続きは
     今までどおりコメントで添える。asks のボタンは開いたまま答える関数へ。report に 写した名前・残した行 を入れる"""
@@ -4395,12 +4441,15 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                  for n, b in events.items()}
     procs = _canon_names(procs, cnames)
     procs = _specialize_control_params(procs, cnames)
+    procs, fake_tabs = _drop_fake_tabs(procs, {c['name']: uf_kind(c) for c in controls if c.get('name')})
     # 元のフォームに Option Explicit が無ければ付けない（宣言していない変数をそのまま使っている。付けると通らない）
     explicit = decls is None or any(re.match(r'\s*Option\s+Explicit\b', d, re.I) for d in decls)
     decls = decls or []
     report = {} if report is None else report
+    report['fake_tabs'] = []
     procs, decls, renamed = _rename_reserved(procs, decls)
     report['renamed'] = renamed
+    report['fake_tabs'] = fake_tabs
     fills = [c for c in controls if uf_kind(c) in ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'MultiPage', 'TabStrip', 'SpinButton')]
     buttons = [c for c in controls if uf_kind(c) == 'CommandButton']
     submits = [] if closed else [c for c in buttons if button_role(c, asks) == 'submit']
@@ -4410,6 +4459,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
     # 読み替え: 押したボタンの _Click・初めの UserForm_Initialize・キャンセルの _Click、そこから呼ぶ手続き
     ctx, notes, moved, modes = _Ctx(controls, form), [], {}, {}
     ctx.title = str(title or '')
+    ctx.size = {k: f'{_num(v):g}' for k, v in (size or {}).items() if isinstance(v, (int, float))}
     ctx.children = {c['name'].lower(): c for c in (children or [])}
     every = '\n'.join(_mask(ln)[0] for p in procs.values() for ln in p['body'])
     for n, kd in ctx.kinds.items():
@@ -4511,6 +4561,10 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         procs['UserForm_MouseMove'] = _headless(procs['UserForm_MouseMove'])
         if move('UserForm_MouseMove', 'ask'):
             field_events.append(('__form', 'mouseenter', 'UserForm_MouseMove'))
+    if 'UserForm_DblClick' in procs:      # 窓の地のダブルクリック（欄の上は欄のもの）
+        procs['UserForm_DblClick'] = dict(procs['UserForm_DblClick'])
+        if move('UserForm_DblClick', 'ask'):
+            field_events.append(('__form', 'dblclick', 'UserForm_DblClick'))
     needless = [n for n in procs if re.search(r'_Mouse(?:Move|Down|Up)$', n, re.I) and _is_event(n, ctx.kinds)
                 and _needless(procs[n]['body'])]
     needless += key_needless
@@ -4605,6 +4659,8 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
             c = ctx.ctl.get(n, {})
             if n == '__title':      # 窓の題（元の Me.Caption）
                 lines += _vb_assign('HF_性質札.Item("__title")', ctx.title, '    ')
+            elif n == '__form':     # 窓の大きさ（元の Me.Height・Me.Width）
+                lines.append(f'    HF_性質札.Item("_form.{p}") = {q(str(ctx.size.get(p, 0)))}')
             elif p == 'Caption':
                 lines += _vb_assign(f'HF_性質札.Item({q(n + ".Caption")})', str(c.get('caption') or ''), '    ')
             elif p != 'Tag':
@@ -4964,6 +5020,143 @@ def _specialize_control_params(procs, names):
     return procs
 
 
+_ADD_KINDS = {'label': 'Label'}
+_ADD_HEAD = re.compile(r'\s*With\s+(?:(?:Me)\s*\.\s*)?Controls\s*\.\s*Add\s*\(\s*"Forms\.(\w+)\.1"\s*,\s*"(\w+)"\s*\)\s*$', re.I)
+
+
+def _add_value(prop, raw):
+    """実行中に作る欄の性質の右辺（数・True/False・RGB(…)・文字）→ (控えのキー, 値)。定数でなければ None"""
+    r = raw.strip()
+    num = re.fullmatch(r'-?\d+(?:\.\d+)?', r)
+    p = re.sub(r'\s+', '', prop).lower()
+    if p in ('left', 'top', 'width', 'height') and num:
+        return p, float(r)
+    if p == 'caption' and re.fullmatch(r'"[^"]*"', r):
+        return 'caption', r[1:-1]
+    if p in ('font.size',) and num:
+        return 'font_size', float(r)
+    if p == 'font.bold' and r.lower() in ('true', 'false'):
+        return 'bold', r.lower() == 'true'
+    if p == 'textalign' and r in ('1', '2', '3'):
+        return 'css', 'text-align:' + {'1': 'left', '2': 'center', '3': 'right'}[r]
+    if p == 'backstyle' and r in ('0', '1'):
+        return 'css', 'background:transparent' if r == '0' else ''
+    if p in ('forecolor', 'backcolor'):
+        m = re.fullmatch(r'RGB\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)', r, re.I)
+        if m and all(int(x) < 256 for x in m.groups()):
+            return 'css', ('color:' if p == 'forecolor' else 'background:') + '#' + ''.join(f'{int(x):02x}' for x in m.groups())
+    return None
+
+
+def _absorb_controls_add(procs, controls):
+    """実行中に作る欄（With Me.Controls.Add("Forms.Label.1", "名前") … .Left = 数 … End With）で、中が定数の性質だけなら、
+    HTML に最初からある欄にする（元のコードの その With の塊は要らない）→ (procs, 足した欄の並び)。
+    名前を式で決める欄・定数でない性質のある塊は、そのまま残す"""
+    have = {c['name'].lower() for c in controls if c.get('name')}
+    added, out = [], {}
+    for pn, p in procs.items():
+        body, i, changed = p['body'], 0, False
+        new = []
+        while i < len(body):
+            m = _ADD_HEAD.fullmatch(_unmask(*_mask(body[i])[::2]).rstrip()) if body[i].lstrip().lower().startswith('with') else None
+            kind = _ADD_KINDS.get(m.group(1).lower()) if m else None
+            end = next((j for j in range(i + 1, len(body)) if re.fullmatch(r'\s*End\s+With\s*(?:\'.*)?', body[j], re.I)), None)
+            if not kind or end is None or m.group(2).lower() in have:
+                new.append(body[i])
+                i += 1
+                continue
+            c = {'name': m.group(2), 'type': kind, 'left': 0, 'top': 0, 'width': 60, 'height': 16, 'caption': ''}
+            css, ok = [], True
+            for ln in body[i + 1:end]:
+                code = _mask(ln.strip())[0].strip()
+                if not code:
+                    continue
+                for st in _split_top(code, ':'):
+                    a = re.fullmatch(r'\.\s*([\w.\s]+?)\s*=\s*(.+)', st.strip())
+                    v = _add_value(a.group(1), _unmask(a.group(2), _mask(ln.strip())[2])) if a else None
+                    if v is None:
+                        ok = False
+                    elif v[0] == 'css':
+                        if v[1]:
+                            css.append(v[1])
+                    else:
+                        c[v[0]] = v[1]
+            if not ok:
+                new.extend(body[i:end + 1])
+                i = end + 1
+                continue
+            if css:
+                c['css'] = ';'.join(css)
+            added.append(c)
+            have.add(c['name'].lower())
+            pad = body[i][:len(body[i]) - len(body[i].lstrip())]
+            new.append(f"{pad}' （元: {body[i].strip()} … End With）← 実行中に作る欄は、HTML に最初からある欄にした")
+            changed = True
+            i = end + 1
+        out[pn] = dict(p, body=new) if changed else p
+    return out, added
+
+
+def _absorb_multiline(procs, controls):
+    """コードで ctl.MultiLine = True にしている欄は、HTML では最初から複数行の欄（textarea）にする（その行は要らない）"""
+    kinds = {c['name'].lower(): c for c in controls if c.get('name') and uf_kind(c) == 'TextBox'}
+    rx = re.compile(r'(?:Me\s*\.\s*)?(\w+)\s*\.\s*MultiLine\s*=\s*True', re.I)
+    out = {}
+    for pn, p in procs.items():
+        body = []
+        for ln in p['body']:
+            code = _mask(ln)[0].strip()
+            hits = [rx.fullmatch(x.strip()) for x in _split_top(code, ':')] if code else []
+            if hits and all(h and h.group(1).lower() in kinds for h in hits):
+                for h in hits:
+                    kinds[h.group(1).lower()]['multiline'] = True
+                body.append(f"{ln[:len(ln) - len(ln.lstrip())]}' （元: {ln.strip()}）← HTML では最初から複数行の欄にした")
+            else:
+                body.append(ln)
+        out[pn] = dict(p, body=body)
+    return out, controls
+
+
+def _drop_fake_tabs(procs, kinds):
+    """実行中にラベルを並べて作る偽のタブ（Function が Controls.Add("Forms.Label.1", 名前を式で決める) で作り、
+    それぞれの Click が MultiPage.Value = 番号 だけ）は、HTML の MultiPage のタブの帯が受け持つので写さない
+    → (procs, 写さなかった名前の並び)。当てはまらなければ何もしない"""
+    pages = {n.lower() for n, k in kinds.items() if k in ('MultiPage', 'TabStrip')}
+    add = re.compile(r'Controls\s*\.\s*Add\s*\(\s*"Forms\.Label\.1"\s*,\s*(?!"[^"]*"\s*\))', re.I)
+    makers = [n for n, p in procs.items() if p.get('kind') == 'Function' and any(add.search(ln) for ln in p['body'])]
+    if not makers or not pages:
+        return procs, []
+    dropped = []
+    for mk in makers:
+        call = re.compile(r'Set\s+(\w+)\s*=\s*' + re.escape(mk) + r'\s*\([^()]*\)', re.I)
+        sites = [(pn, i, m.group(1)) for pn, p in procs.items() for i, ln in enumerate(p['body'])
+                 for m in call.finditer(_mask(ln)[0])]
+        variables = [v for _a, _b, v in sites]
+        handlers = {v: next((n for n in procs if n.lower() == v.lower() + '_click'), None) for v in variables}
+        if not variables or not all(handlers.values()):
+            continue
+        ok = all(all(re.fullmatch(r'(?:Me\s*\.\s*)?(\w+)\s*\.\s*Value\s*=\s*\d+', _mask(ln)[0].strip(), re.I)
+                     and re.fullmatch(r'(?:Me\s*\.\s*)?(\w+)\s*\.\s*Value\s*=\s*\d+', _mask(ln)[0].strip(), re.I).group(1).lower() in pages
+                     for ln in procs[h]['body'] if _mask(ln)[0].strip()) for h in handlers.values())
+        if not ok:
+            continue
+        procs = {n: p for n, p in procs.items() if n != mk and n not in handlers.values()}
+        for pn, p in procs.items():
+            body = []
+            for ln in p['body']:
+                code, cm, strs = _mask(ln)
+                new = call.sub('', code)
+                if new == code:
+                    body.append(ln)
+                elif not re.sub(r'[\s:]+', '', new):
+                    body.append(f"{ln[:len(ln) - len(ln.lstrip())]}' （元: {ln.strip()}）← 実行中に作るタブは、HTML の MultiPage のタブの帯が受け持つ")
+                else:
+                    body.append(_unmask(re.sub(r'(?:\s*:\s*)+$', '', re.sub(r'^(?:\s*:\s*)+', '', new.replace(': :', ':'))), strs) + cm)
+            procs[pn] = dict(p, body=body)
+        dropped += [mk] + list(handlers.values())
+    return procs, dropped
+
+
 def _form_names(base):
     """フォームの名前（--name か元の名前）→ (名前に使える形, 開くマクロ, 応答の関数, モジュール名)"""
     ident = vba_ident(base, 'フォーム')
@@ -5084,6 +5277,10 @@ def cmd_html_form_from_userform(args):
     events = _canon_names(event_bodies(code), names)
     decls, procs = form_procs(code)
     procs = _canon_names(procs, names)
+    procs, added = _absorb_controls_add(procs, controls)
+    controls = controls + added
+    procs, controls = _absorb_multiline(procs, controls)
+    names |= {c['name'] for c in added}
     asks = list(getattr(args, 'ask', None) or [])
     resident = bool(getattr(args, 'resident', False))
     if resident:   # 常駐: 閉じる・キャンセルでないボタンは全部、開いたまま Excel に頼む
@@ -5115,7 +5312,8 @@ def cmd_html_form_from_userform(args):
     children, child_comps = _called_forms(xl, wb, comp, owner, code, active)
     vba = userform_macro(module, macro, answer, html_file, comp.Name, owner.Name if owner else wb.Name,
                          controls, asks, events, closed, procs, decls, report, title=title,
-                         children=children, as_child=bool(getattr(args, '_as_child', False)))
+                         children=children, as_child=bool(getattr(args, '_as_child', False)),
+                         size={'Height': info.get('height'), 'Width': info.get('width')})
     doc, skipped = userform_html(title, info, controls, asks, report.get('events'), report.get('keys'), report.get('allow'), report.get('hover'))
     try:
         vba.encode('cp932')
@@ -5198,6 +5396,8 @@ def cmd_html_form_from_userform(args):
     if report.get('hover'):
         print('マウスを乗せたときの見た目: ' + '・'.join(f"{n}（{'・'.join(f'{g[0]}.{g[1]}' for g in gs)}）" for n, gs in report['hover'].items())
               + ' を、画面で乗せたときに変えて外れたときに戻す形で写した（元の MouseMove。Excel には頼まない）')
+    if report.get('fake_tabs'):
+        print(f"写さなかった物: {'・'.join(report['fake_tabs'])}（実行中に作るタブの代わり。HTML の MultiPage のタブの帯が受け持つ）")
     if report.get('reset_procs'):
         print(f"元に戻す MouseMove: {'・'.join(report['reset_procs'])}（乗せたときの見た目は外れたときに自分で戻るので、写さない）")
     if report.get('needless'):

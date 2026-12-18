@@ -405,7 +405,7 @@ def test_userform_lists_helpers_and_declarations_move():
 
 def test_userform_falls_back_to_comments_when_it_cannot_move():
     """囲みの行が移せない・名前がぶつかる・呼ぶ手続きを移せないときは、今までどおりコメントで添える"""
-    code = ('Private Sub btn保存_Click()\n    If Me.Width = 1 Then\n        Range("A1").Value = 1\n    End If\nEnd Sub\n'
+    code = ('Private Sub btn保存_Click()\n    If Me.ActiveControl Is Nothing Then\n        Range("A1").Value = 1\n    End If\nEnd Sub\n'
             'Private Sub btn引く_Click()\n    Range("A2").Value = 2\n    If True Then\n        手伝い\n    End If\nEnd Sub\n'
             'Private Sub 手伝い()\n    For Each c In Me.Controls\n        c.Value = ""\n    Next\nEnd Sub\n')
     decls, procs = hf.form_procs(code)
@@ -413,7 +413,7 @@ def test_userform_falls_back_to_comments_when_it_cannot_move():
     vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
                             _uf_controls(), ['btn引く'], hf.event_bodies(code), None, procs, decls, report)
     assert report['moved'] == ['btn引く_Click'] and 'Private Sub 手伝い' not in vba
-    assert "'   If Me.Width = 1 Then" in vba                 # 囲みの行が移せない → 手続きごとコメント
+    assert "'   If Me.ActiveControl Is Nothing Then" in vba                 # 囲みの行が移せない → 手続きごとコメント
     assert _moved(vba, 'btn引く_Click') == ['Range("A2").Value = 2', 'If True Then', "' [移せない] 手伝い", 'End If']
     reasons = {p: w for p, _ln, w in report['notes']}
     assert 'Me' in reasons['btn保存_Click'] and '手伝い' in reasons['btn引く_Click'] and 'Me' in reasons['手伝い']
@@ -1179,3 +1179,52 @@ def test_userform_calling_another_form_opens_its_html_macro_with_start_values():
     assert 'Public Sub 名前入力フォームをHTMLで開く(Optional ByVal 持ち込み As Object = Nothing)' in cv
     assert '\nPublic 入力値 As String\nPublic 決定 As Boolean\n' in cv and '    入力値 = ""' in cv and '    決定 = False' in cv
     assert 'For Each HF_鍵 In 持ち込み.Keys: 値(HF_鍵) = 持ち込み(HF_鍵): Next' in cv
+
+
+_SIZE_CODE = '''Option Explicit
+Private Sub UserForm_Initialize()
+    With Me.Controls.Add("Forms.Label.1", "lblTab")   ' 選んでいるタブの名前
+        .Left = 218: .Top = 75: .width = 123: .Height = 16
+        .TextAlign = 3          ' fmTextAlignRight
+        .BackStyle = 0          ' 透明
+        .Font.Bold = True
+        .Font.Size = 10
+        .ForeColor = RGB(0, 70, 160)
+    End With
+    Me.Controls("lblTab").Caption = "表示中：自動"
+End Sub
+Private Sub UserForm_DblClick(ByVal Cancel As MSForms.ReturnBoolean)
+    If Me.Height < 450 Then
+        Me.Height = 520
+        txtA.Height = 332
+    Else
+        Me.Height = 390
+        txtA.Height = 205
+    End If
+End Sub
+'''
+
+
+def test_userform_window_height_double_click_and_runtime_label_move():
+    """窓の地のダブルクリックで Me.Height を替える手・実行中に作る定数だけのラベルは、HTML に最初からある欄にする"""
+    ctrls = [{'name': 'txtA', 'type': 'TextBox', 'left': 8, 'top': 8, 'width': 100, 'height': 205, 'value': '', 'multiline': True}]
+    decls, procs = hf.form_procs(_SIZE_CODE)
+    procs, added = hf._absorb_controls_add(procs, ctrls)
+    assert [(c['name'], c['left'], c['top'], c['width'], c['height'], c['font_size'], c['bold']) for c in added] == [('lblTab', 218, 75, 123, 16, 10, True)]
+    assert added[0]['css'] == 'text-align:right;background:transparent;color:#0046a0'
+    ctrls = ctrls + added
+    report = {}
+    vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm', ctrls, [],
+                            hf.event_bodies(_SIZE_CODE), None, procs, decls, report, size={'Height': 390, 'Width': 300})
+    assert report['notes'] == [] and report['events'] == {'__form': 'dblclick:UserForm_DblClick'}
+    init = _moved(vba, 'UserForm_Initialize')
+    assert init[0].startswith("' （元: With Me.Controls.Add") and any('".Caption") = CStr("表示中：自動")' in x for x in init)
+    dbl = _moved(vba, 'UserForm_DblClick')
+    assert 'If CLng(Val(HF_性質("_form.Height"))) < 450 Then' in ' '.join(dbl) or 'If Val(HF_性質("_form.Height")) < 450 Then' in ' '.join(dbl)
+    assert '答え("_form.Height") = CStr(520): HF_性質札.Item("_form.Height") = 答え("_form.Height")' in dbl
+    assert '答え("txtA.Height") = CStr(332): HF_性質札.Item("txtA.Height") = 答え("txtA.Height")' in dbl
+    assert '    HF_性質札.Item("_form.Height") = "390"' in vba
+    doc, _ = hf.userform_html('t', {'inside_width': 300, 'inside_height': 240, 'width': 300, 'height': 390}, ctrls, [], report['events'])
+    assert 'data-form-height="390"' in doc and '<form data-on="dblclick:UserForm_DblClick">' in doc
+    assert 'data-ctl="lblTab"' in doc and 'text-align:right;background:transparent;color:#0046a0' in doc
+    assert "name === '_form'" in doc and "e.type === 'dblclick' && e.target !== form" in doc
