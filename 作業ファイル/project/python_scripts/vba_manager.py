@@ -1072,6 +1072,7 @@ def build_parser():
     p.add_argument("--ask", action="append", default=[], help="開いたまま Excel に頼むボタンの名前（何度でも）")
     p.add_argument("--resident", action="store_true", help="常駐（モードレス）: 窓を開いたまま Excel も使える。閉じる以外のボタンは全部開いたまま頼む")
     p.add_argument("--overwrite", action="store_true", help="同じ名前の HTML を作り直す（控えを取る）")
+    p.add_argument("--theme", default=None, help="見た目のテーマ: standard（今の見た目）・compact（こんもりと詰める）・calm（落ち着いた配色）・large（見やすさ重視・文字と欄を大きめ）")
     p.add_argument("--png", action="store_true", help="作った画面を写真に")
     p.add_argument("--test", dest="test_flag", action="store_true", help="続けて html-form-test で決定まで通す")
     p.add_argument("--with-modules", dest="with_modules", action="store_true",
@@ -1083,6 +1084,7 @@ def build_parser():
     p.add_argument("--stay", action="append", default=[], help="開いたまま頼むボタンにする名前（html-form-from-userform の --ask）")
     p.add_argument("--resident", action="store_true", help="常駐（モードレス）")
     p.add_argument("--with-modules", dest="with_modules", action="store_true", help="元のブックにだけあるモジュールも一緒に写す")
+    p.add_argument("--theme", default=None, help="見た目のテーマ: standard・compact・calm・large（html-form-from-userform と同じ）")
     p.add_argument("--cancel", action="store_true", help="決定でなくキャンセルを押す")
     p.add_argument("--keep", action="store_true", help="変わったセルを戻さずに残す")
     p = sub.add_parser("html-form-from-table", help="表の見出しと中身から HTML の入力フォームと 1 行足すマクロを作る")

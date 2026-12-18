@@ -211,6 +211,23 @@ def _uf_controls():
     ]
 
 
+def test_userform_themes_change_look_but_not_layout_and_large_zooms_the_window():
+    info = {'inside_width': 300, 'inside_height': 180}
+    std, _ = hf.userform_html('登録', info, _uf_controls(), ['btn引く'])
+    none, _ = hf.userform_html('登録', info, _uf_controls(), ['btn引く'], theme='standard')
+    assert std == none and 'テーマ' not in std                      # 既定は今までどおり
+    big, _ = hf.userform_html('登録', info, _uf_controls(), ['btn引く'], theme='large')
+    assert '.uf { zoom: 1.3; }' in big and 'data-width="520" data-height="312"' in big   # 400×1.3、240×1.3
+    assert 'style="width:400px;height:240px"' in big                        # 欄を置く枠の大きさは元のまま（拡大は zoom）
+    assert 'left:16px;top:21px' in big                                    # 欄の位置も元のまま
+    for name in ('compact', 'calm'):
+        doc, _ = hf.userform_html('登録', info, _uf_controls(), ['btn引く'], theme=name)
+        assert f'テーマ: {name}' in doc and '.uf { zoom' not in doc and 'data-width="400"' in doc
+    odd, _ = hf.userform_html('登録', info, _uf_controls(), ['btn引く'], theme='ありません')
+    assert odd == std                                                      # 知らない名前は既定の見た目
+    assert set(hf._THEMES) == {'standard', 'compact', 'calm', 'large'}
+
+
 def test_userform_to_html_keeps_layout_names_and_roles():
     doc, skipped = hf.userform_html('登録', {'inside_width': 300, 'inside_height': 180}, _uf_controls(), ['btn引く'])
     assert skipped == ['img（Image）'] and hf.PART_MARK in doc

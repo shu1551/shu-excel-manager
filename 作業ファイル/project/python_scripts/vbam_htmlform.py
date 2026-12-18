@@ -2493,6 +2493,58 @@ _UF_STYLE = '''<style>
   [data-message]:empty { display: none; }
 </style>'''
 
+# 見た目のテーマ（html-form-from-userform --theme）。値は (基本の CSS に足す上書き, フォーム全体の拡大率)。
+# 欄の位置と大きさは元の UserForm のまま（テーマで変えるのは色・角・枠・文字の感じ）。拡大率は .uf の zoom と窓の大きさに同じ比で効かせる
+_THEMES = {
+    'standard': ('', 1.0),
+    'compact': ('''  body { background: #fff; font-size: 11px; }
+  input, select, textarea { border-color: #9ca3af; border-radius: 2px; padding: 0 4px; }
+  button { border-radius: 2px; border-color: #9ca3af; background: #f3f4f6; font-weight: 600; }
+  button.default { background: #1d4ed8; border-color: #1d4ed8; }
+  .tgl { border-radius: 2px; border-color: #9ca3af; background: #f3f4f6; }
+  .frame { border-radius: 2px; border-color: #9ca3af; }
+  .frame > .cap { background: #fff; }
+  .mp { border-color: #9ca3af; }
+  .mp > .tabs button { border-radius: 2px 2px 0 0; }
+  .mp > .tabs button.on { background: #1d4ed8; border-color: #1d4ed8; }''', 1.0),
+    'calm': ('''  body { background: #f6f4ef; color: #292524; }
+  input, select, textarea { border-color: #a8a29e; border-radius: 6px; background: #fffdf9; }
+  :focus { outline-color: #0f766e; }
+  button { background: #fffdf9; border-color: #d6d3d1; border-radius: 8px; color: #292524; }
+  button.default { background: #0f766e; border-color: #0f766e; color: #fff; }
+  .tgl { background: #fffdf9; border-color: #d6d3d1; border-radius: 8px; }
+  .tgl:has(input:checked) { border-color: #0f766e; }
+  .frame { border-color: #d6d3d1; border-radius: 8px; }
+  .frame > .cap { background: #f6f4ef; }
+  .mp { border-color: #d6d3d1; }
+  .mp > .tabs button.on { background: #0f766e; border-color: #0f766e; }''', 1.0),
+    'large': ('''  body { background: #fff; color: #0f172a; }
+  input, select, textarea { border: 2px solid #475569; border-radius: 6px; padding: 1px 6px; }
+  :focus { outline: 3px solid #1d4ed8; }
+  button { border: 2px solid #475569; color: #0f172a; border-radius: 8px; }
+  button.default { background: #1d4ed8; border-color: #1e3a8a; color: #fff; }
+  .tgl { border: 2px solid #475569; border-radius: 8px; }
+  .frame { border: 2px solid #475569; }
+  .frame > .cap { background: #fff; }
+  .mp { border: 2px solid #475569; }
+  .mp > .tabs button.on { background: #1d4ed8; border-color: #1e3a8a; }
+  [data-message] { font-size: 16px; }''', 1.3),
+}
+_THEME_WORDS = 'standard（今の見た目）・compact（こんもりと詰める）・calm（落ち着いた配色）・large（見やすさ重視・文字と欄を大きめ）'
+
+
+def _theme_style(theme):
+    """基本の CSS にテーマの上書き（と拡大率）を足した <style>"""
+    css, zoom = _THEMES.get(theme or 'standard', _THEMES['standard'])
+    if zoom != 1.0:
+        css += f'\n  .uf {{ zoom: {zoom:g}; }}'
+    return _UF_STYLE if not css else _UF_STYLE.replace('</style>', f'  /* テーマ: {theme} */\n{css}\n</style>')
+
+
+def _theme_zoom(theme):
+    return _THEMES.get(theme or 'standard', _THEMES['standard'])[1]
+
+
 _TABS_SCRIPT = '''<script>
 /* マルチページのタブ（html-form-from-userform が作った） */
 for (const mp of document.querySelectorAll('.mp')) {
@@ -2599,7 +2651,7 @@ def _form_size_attrs(info):
     return out
 
 
-def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None, hover=None):
+def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None, hover=None, theme=None):
     """UserForm の配置（form_inspect.collect_controls に style・password・value などを足した物）→ (HTML, 写せなかった物)。
     位置は元のまま（pt → px）、フレームとマルチページは入れ子、ボタンは button_role の役にする。
     on は {欄の名前: 'change:頼み blur:頼み'}（写した Change・Exit などのイベント → data-on）、
@@ -2752,8 +2804,8 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None
     has_tabs = any(uf_kind(c) in ('MultiPage', 'TabStrip') for c in controls)
     doc = ('<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n'
            f'<!-- html-form-from-userform が UserForm の配置から作った（{date.today():%Y-%m-%d}）。欄の name は元のコントロール名 -->\n'
-           '<title>' + _esc(title, False) + '</title>\n' + _UF_STYLE + '\n</head>\n'
-           f'<body data-width="{max(240, iw)}" data-height="{ih}"' + _form_size_attrs(info) + '>\n<form' + (f' data-on="{_esc(on["__form"])}"' if on.get('__form') else '') + '>\n'
+           '<title>' + _esc(title, False) + '</title>\n' + _theme_style(theme) + '\n</head>\n'
+           f'<body data-width="{max(240, round(iw * _theme_zoom(theme)))}" data-height="{round(ih * _theme_zoom(theme))}"' + _form_size_attrs(info) + '>\n<form' + (f' data-on="{_esc(on["__form"])}"' if on.get('__form') else '') + '>\n'
            f'  <div class="uf" style="width:{iw}px;height:{ih}px">\n' + '\n'.join(body) + '\n  </div>\n'
            f'  <input type="hidden" name="{_PRESSED}" value="{_esc(default)}">\n'
            '  <div data-message></div>\n</form>\n\n'
@@ -5420,7 +5472,11 @@ def cmd_html_form_from_userform(args):
     t0 = time.time()
     pos = list(args.posargs or [])
     if not pos:
-        print("使い方: html-form-from-userform <フォーム名> [--name 名前] [--ask ボタン名 ...] [--overwrite] [--png] [--test]")
+        print("使い方: html-form-from-userform <フォーム名> [--name 名前] [--ask ボタン名 ...] [--overwrite] [--png] [--test] [--theme 名前]")
+        return False
+    theme = getattr(args, 'theme', None)
+    if theme and theme not in _THEMES:
+        print(f"エラー: テーマ「{theme}」はありません。あるのは: {_THEME_WORDS}")
         return False
     xl, wb = get_workbook(None)
     if not wb.Path:
@@ -5483,7 +5539,8 @@ def cmd_html_form_from_userform(args):
                          controls, asks, events, closed, procs, decls, report, title=title,
                          children=children, as_child=bool(getattr(args, '_as_child', False)),
                          size={'Height': info.get('height'), 'Width': info.get('width')})
-    doc, skipped = userform_html(title, info, controls, asks, report.get('events'), report.get('keys'), report.get('allow'), report.get('hover'))
+    doc, skipped = userform_html(title, info, controls, asks, report.get('events'), report.get('keys'), report.get('allow'), report.get('hover'),
+                               theme=getattr(args, 'theme', None))
     try:
         vba.encode('cp932')
     except UnicodeEncodeError as e:
@@ -5648,7 +5705,8 @@ def cmd_html_form_check(args):
                          resident=bool(getattr(args, 'resident', False)), overwrite=True, png=True, test_flag=True,
                          with_modules=bool(getattr(args, 'with_modules', False)), check_pairs=pairs,
                          check_steps=list(getattr(args, 'ask', None) or []),
-                         check_cancel=bool(getattr(args, 'cancel', False)), check_keep=bool(getattr(args, 'keep', False)))
+                         check_cancel=bool(getattr(args, 'cancel', False)), check_keep=bool(getattr(args, 'keep', False)),
+                         theme=getattr(args, 'theme', None))
     t0 = time.time()
     ok = cmd_html_form_from_userform(ns)
     call_log_write('html-form-check', args, sec=round(time.time() - t0, 2), ok=ok)
