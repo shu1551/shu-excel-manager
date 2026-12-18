@@ -358,6 +358,8 @@ def _run_deferred_saves():
 
 
 _RELOAD_ORDER = ['py_symbols',   # 2026-12-10 名前で直す・呼び元の確かめ（vba_manager・vbam_pytools が関数の中で import する）
+                 # 2026-12-18 フォームの下の層（vbam_htmlform などが関数の中で import する。ここに無いと reload しても古い版のまま）
+                 'form_layout', 'form_builder', 'form_inspect',
                  'vbam_core', 'vbam_view', 'vbam_edit', 'vbam_vba', 'vbam_form2vba', 'vbam_build',
                  'vbam_recipes', 'vbam_heavy',
                  # 2026-09-11 の分割: 下の層から順に（from X import * で結んでいるので、依存の順でないと古い物が残る）
