@@ -5644,7 +5644,7 @@ def _drop_added_list_rows(wb, before):
     return n
 
 
-def _run_test(macro, pairs, cancel, keep, steps=()):
+def _run_test(macro, pairs, cancel, keep, steps=(), auto_dialog=None, input_text=None):
     import threading
     from vbam_vba import cmd_run_macro
     _xl, wb = get_workbook(None)
@@ -5656,7 +5656,9 @@ def _run_test(macro, pairs, cancel, keep, steps=()):
     presser = threading.Thread(target=_press_by_cdp, args=(stop, info, port), daemon=True)
     presser.start()
     try:
-        cmd_run_macro(SimpleNamespace(posargs=[macro], timeout=120))
+        # 窓の先で出る確かめの窓（MsgBox・ファイル選択）は、既定ではキャンセル側で自動解除される。
+        # --input-text で入力欄（ファイル名など）に値を入れて確定、--auto-dialog ok|yes|no で答えを決められる
+        cmd_run_macro(SimpleNamespace(posargs=[macro], timeout=120, auto_dialog=auto_dialog, input_text=input_text))
         # 常駐の窓はマクロがすぐ戻る。Excel が手すきの間に見張りが結末を書くまで待つ
         if _test_value('Resident') == '1':
             end = time.time() + 90
@@ -5711,7 +5713,7 @@ def _run_test(macro, pairs, cancel, keep, steps=()):
 
 
 def cmd_html_form_test(args):
-    """マクロを本物の窓で通す: html-form-test <マクロ名> [名前=値 ...] [--ask 頼み ...] [--cancel] [--keep]"""
+    """マクロを本物の窓で通す: html-form-test <マクロ名> [名前=値 ...] [--ask 頼み ...] [--cancel] [--keep] [--input-text 値 ...] [--auto-dialog ok|yes|no]"""
     pos = list(args.posargs or [])
     if not pos:
         print("使い方: html-form-test <マクロ名> [名前=値 ...] [--ask 頼み ...] [--cancel] [--keep]")
@@ -5723,7 +5725,8 @@ def cmd_html_form_test(args):
         return False
     t0 = time.time()
     ok = _run_test(pos[0], pairs, bool(getattr(args, 'cancel', False)), bool(getattr(args, 'keep', False)),
-                   steps=list(getattr(args, 'ask', None) or []))
+                   steps=list(getattr(args, 'ask', None) or []), auto_dialog=getattr(args, 'auto_dialog', None),
+                   input_text=getattr(args, 'input_text', None))
     call_log_write('html-form-test', args, sec=round(time.time() - t0, 2), ok=ok)
     return ok
 

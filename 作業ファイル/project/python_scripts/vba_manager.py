@@ -1099,6 +1099,10 @@ def build_parser():
     p.add_argument("--cancel", action="store_true", help="決定でなくキャンセルを押す")
     p.add_argument("--keep", action="store_true", help="変わったセルを戻さずに残す")
     p.add_argument("--ask", action="append", default=[], help="決定の前に、開いたまま Excel に頼むボタン（data-ask）をこの順で押す（何度でも）")
+    p.add_argument("--auto-dialog", dest="auto_dialog", default=None,
+                   help="窓の先で出る MsgBox に答える ok|cancel|yes|no（既定はキャンセル側で自動解除）")
+    p.add_argument("--input-text", dest="input_text", action="append", default=None,
+                   help="窓の先で出る入力欄つきの窓（InputBox・ファイル選択のファイル名）にこの値を入れて確定（複数回指定で出た順）")
 
     p = sub.add_parser("form-test",
                        help="台本（JSON）に従ってフォームの開く・入れる・押す・表を確かめるを自動実行する")
