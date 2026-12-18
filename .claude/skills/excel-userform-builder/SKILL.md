@@ -78,7 +78,7 @@ py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...
   位置と大きさは元のまま（pt→px）、フレーム・マルチページは入れ子、元で見えない物は隠す。欄の name は元のコントロール名
   （`結果("txt名前")` が元の `Me.txt名前`）、オプションボタンは組の名前で選んだボタン名、押したボタンは `結果("押したボタン")`。
   Cancel か「閉じる・キャンセル」の字のボタンはキャンセル、`--ask` のボタンは開いたまま頼む、ほかは決定。初めの値は
-  `HTMLフォームを辞書で開く(パス, 辞書)` に元の値で並べる。TabStrip・Image・スピン等と Change などのイベントは写さず、返事に並べる（手で足す）。
+  `HTMLフォームを辞書で開く(パス, 辞書)` に元の値で並べる。TabStrip・Image・スピン等と KeyPress・MouseMove などのイベントは写さず、返事に並べる（手で足す）。
 - 元のコードの読み替え: UserForm_Initialize・各ボタンの _Click・キャンセルのボタンの _Click と、そこから呼ぶフォーム内の
   Sub/Function・宣言部の変数を、動く VBA に読み替えて生成モジュールの Private の手続きに写す（元の名前のまま。開くマクロ・応答の関数・
   閉じたときの Sub から呼ぶ）。欄の値は決定の形で `結果("名前")`、開いたまま頼む形と初めの値で `値("名前")`、欄に書くのは `答え("名前")`
@@ -91,7 +91,15 @@ py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...
   - ListBox・ComboBox の一覧は `名前_並び`（0 始まりの配列）と `名前_選び`（ListIndex）をモジュールに持つ: `.AddItem`・`.RemoveItem`・`.Clear`・
     `.List(i)`・`.ListCount`・`.ListIndex`・`.Selected(i) = True` を読み替え、応答のたびに `名前_list` と選んでいる値を答えに入れる。
   - キャンセルのボタンの中身は、窓が閉じて `結果` が Nothing のときに呼ぶ。
-  - 読み替えられない行（IMEMode・Caption・Enabled 等の欄の性質、Me そのもの、Controls(名前)、初めの SetFocus）は `' [移せない]` で元の行を
+  - 欄のイベント（`_Change`・ボタン以外の `_Click`・`_AfterUpdate`・`_BeforeUpdate`・`_DblClick`・`_Exit`）は開いたまま頼む形で写し、
+    HTML の欄に `data-on="change:手続き名 blur:手続き名"` を付ける（頼みの名は元の手続きの名前）。Change は打つたびでなく値が決まったとき
+    （change）、Exit は欄を離れたとき（blur）。`Cancel`（MSForms.ReturnBoolean）は Boolean で受け、Exit・BeforeUpdate で True なら
+    `__focus` で欄に留める。答えで欄に入れた値ではイベントは起きない。頼んでいる間の次の頼み・決定・キャンセルは、済んでから送る
+    （同じ頼みの重ね押しは 1 回）。
+  - `UserForm_Activate` は Initialize の後に呼ぶ。開いたときの `ctl.SetFocus` は `値("__focus") = "ctl"`（窓が開いたときその欄に入る）。
+  - `UserForm_QueryClose`・`UserForm_Terminate` は窓が閉じた後に呼ぶ（欄は読める・欄に書く行は `' [移せない]`）。CloseMode はキャンセル・×
+    なら vbFormControlMenu、`__close`（元の Unload Me）や決定なら vbFormCode。Cancel で閉じるのを止めるのは効かない。
+  - 読み替えられない行（IMEMode・SelStart・Caption・Enabled 等の欄の性質、Me そのもの、Controls(名前)）は `' [移せない]` で元の行を
     残し、返事に行と理由を並べる。囲みの行（If・For・With 等）が読み替えられない・コントロールと同じ名前の変数がある・元のコードが
     値/答え/結果/頼み の名前を使う、のときは手続きごと今までどおりコメントで移す場所に添える。
   - 取り込んだ後に全体コンパイルし、写した手続きの中で通らない行（ほかのモジュールの変数など）は `' [通らない]` でコメントに落として

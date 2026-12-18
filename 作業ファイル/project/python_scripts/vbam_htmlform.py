@@ -852,7 +852,10 @@ PART_SCRIPT = r'''<script>
    ・data-ask="頼み" のボタンは、窓を閉じずに Excel に頼む（入力を添えて送り、答えで欄が埋まる・知らせが出る）。
      data-check を付けると送る前に入力を確かめる。自分の script からは window.htmlFormAsk(頼み, {名前: 値})。
      答えを受けたときに何かしたければ window.htmlFormOnAnswer = 答え => { ... }
-   ・この script は Excel マネージャーの html-form-module <この HTML> で新しい版に入れ替えられる（版: 2026-12-18i） */
+   ・欄に data-on="change:頼み blur:頼み" を付けると、その時（値が決まった・欄を離れた・dblclick など）に開いたまま頼む
+     （元のフォームの Change・Exit などのイベント）。頼んでいる間の次の頼みや決定は、済んでから送る
+   ・Excel から "__focus" で欄の名前を渡すと、開いたときにその欄に入る（元の SetFocus）
+   ・この script は Excel マネージャーの html-form-module <この HTML> で新しい版に入れ替えられる（版: 2026-12-18j） */
 (() => {
   const SEP = '\u001f';
   const params = new URLSearchParams(location.hash.slice(1));
@@ -985,11 +988,25 @@ PART_SCRIPT = r'''<script>
     return true;
   }
 
+  // 頼んでいる間に来た次の頼み（欄の Change の後に押したボタンなど）は、済むのを待ってから送る。
+  // 同じ頼みの重ね押しは 1 回に（待つのは窓の中だけ・Excel には聞きに行かない）
+  const waiting = new Set();
+  let current = '';
+  const idle = async () => { while (busy) await new Promise(r => setTimeout(r, 50)); };
+  // 呼ぶ側は while (busy) で回す（空いていれば待たずにそのまま進む＝同じ時に 2 つが動き出さない）
+  async function after(key) {
+    if (key === current || waiting.has(key)) return false;
+    waiting.add(key);
+    try { await idle(); } finally { waiting.delete(key); }
+    return true;
+  }
+
   async function ask(name, extra, check) {
-    if (busy) return null;
+    while (busy) if (!await after(name)) return null;
     if (!nonce) { say('見本の表示です（Excel から開くと頼めます）。'); return null; }
     if (check && !checked()) return null;
     busy = true;
+    current = name;
     window.htmlFormReady = false;
     let closing = false;
     try {
@@ -1014,6 +1031,7 @@ PART_SCRIPT = r'''<script>
       return data;
     } finally {
       busy = false;
+      current = '';
       // __close="1" の答えは、頼んだ仕事が済んだので窓を閉じる（元の Unload Me・Me.Hide）。今の値を決定として返す
       if (closing) deliver('OK', collect());
       else window.htmlFormReady = true;
@@ -1027,8 +1045,8 @@ PART_SCRIPT = r'''<script>
     if (test !== null) deliver('ERROR', [['message', text]]);
   }
 
-  function send(status) {
-    if (busy) return;
+  async function send(status) {
+    while (busy) if (!await after('__' + status)) return;
     if (!nonce) { say('見本の表示です（Excel から開くと送れます）。'); return; }
     if (status === 'OK' && typeof window.htmlFormCheck === 'function') {
       const problem = window.htmlFormCheck();
@@ -1040,6 +1058,13 @@ PART_SCRIPT = r'''<script>
   form.addEventListener('submit', e => { e.preventDefault(); send('OK'); });
   for (const b of document.querySelectorAll('[data-cancel]')) b.addEventListener('click', () => send('CANCEL'));
   for (const b of document.querySelectorAll('[data-ask]')) b.addEventListener('click', () => ask(b.dataset.ask, null, b.hasAttribute('data-check')));
+  // 欄のイベント（元の Change・Exit など）: data-on="change:頼み blur:頼み"。窓が答えで欄に入れたときは起きない
+  for (const el of form.querySelectorAll('[data-on]')) {
+    for (const pair of el.dataset.on.split(/\s+/).filter(Boolean)) {
+      const at = pair.indexOf(':');
+      if (at > 0) el.addEventListener(pair.slice(0, at), () => ask(pair.slice(at + 1)));
+    }
+  }
   document.addEventListener('keydown', e => {
     if (e.isComposing) return;  // 日本語の変換中の Enter・Esc は変換のためのもの
     if (e.key === 'Escape') send('CANCEL');
@@ -1090,7 +1115,8 @@ PART_SCRIPT = r'''<script>
     moveTo((screen.availWidth - w) / 2, (screen.availHeight - h) / 2);
   }
   setTimeout(fit, 200);
-  (form.querySelector('[autofocus]') || form.querySelector('input, select, textarea'))?.focus();
+  const first = params.get('__focus');
+  ((first && named(first)[0]) || form.querySelector('[autofocus]') || form.querySelector('input, select, textarea'))?.focus();
   window.htmlFormReady = true;
 })();
 </script>'''
@@ -2266,9 +2292,11 @@ def _labels_for(group, ids):
     return out
 
 
-def userform_html(title, info, controls, asks=()):
+def userform_html(title, info, controls, asks=(), on=None):
     """UserForm の配置（form_inspect.collect_controls に style・password・value などを足した物）→ (HTML, 写せなかった物)。
-    位置は元のまま（pt → px）、フレームとマルチページは入れ子、ボタンは button_role の役にする"""
+    位置は元のまま（pt → px）、フレームとマルチページは入れ子、ボタンは button_role の役にする。
+    on は {欄の名前: 'change:頼み blur:頼み'}（写した Change・Exit などのイベント → data-on）"""
+    on = on or {}
     names = {c['name'] for c in controls if c.get('name')}
     page_of = {}
     for c in controls:
@@ -2303,6 +2331,10 @@ def userform_html(title, info, controls, asks=()):
             s += ';display:none'
         return f' style="{s}{extra}"'
 
+    def ev(c):   # 写したイベント（Change・Exit など）は、その時に開いたまま頼む
+        v = on.get(c['name'])
+        return f' data-on="{_esc(v)}"' if v else ''
+
     def ak(c):   # 元の Accelerator（Alt+字で押す・移る）
         a = str(c.get('accel') or '').strip()[:1]
         return f' accesskey="{_esc(a.lower())}"' if a else ''
@@ -2323,26 +2355,26 @@ def userform_html(title, info, controls, asks=()):
             elif k == 'TextBox':
                 val = _esc(c.get('value') or '')
                 if c.get('multiline'):
-                    out.append(f'{pad}<textarea id="{i}" name="{n}"{box(c)}>{_esc(c.get("value") or "", False)}</textarea>')
+                    out.append(f'{pad}<textarea id="{i}" name="{n}"{ev(c)}{box(c)}>{_esc(c.get("value") or "", False)}</textarea>')
                 else:
                     typ = 'password' if c.get('password') else 'text'
-                    out.append(f'{pad}<input type="{typ}" id="{i}" name="{n}" value="{val}"{box(c)}>')
+                    out.append(f'{pad}<input type="{typ}" id="{i}" name="{n}" value="{val}"{ev(c)}{box(c)}>')
             elif k == 'ComboBox':
                 if c.get('style') == 2:
-                    out.append(f'{pad}<select id="{i}" name="{n}"{box(c)}></select>')
+                    out.append(f'{pad}<select id="{i}" name="{n}"{ev(c)}{box(c)}></select>')
                 else:
-                    out.append(f'{pad}<input type="text" id="{i}" name="{n}" list="{i}_list" value="{_esc(c.get("value") or "")}"{box(c)}>')
+                    out.append(f'{pad}<input type="text" id="{i}" name="{n}" list="{i}_list" value="{_esc(c.get("value") or "")}"{ev(c)}{box(c)}>')
                     out.append(f'{pad}<datalist id="{i}_list"></datalist>')
             elif k == 'ListBox':
                 rows = max(2, int(float(c.get('height') or 30) // ((c.get('font_size') or 9) * 1.4)))
-                out.append(f'{pad}<select id="{i}" name="{n}" size="{rows}"{box(c)}></select>')
+                out.append(f'{pad}<select id="{i}" name="{n}" size="{rows}"{ev(c)}{box(c)}></select>')
             elif k in ('CheckBox', 'ToggleButton'):
-                on = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
-                out.append(f'{pad}<label class="chk"{box(c)}><input type="checkbox" id="{i}" name="{n}"{on}{ak(c)}>{cap}</label>')
+                on_ = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
+                out.append(f'{pad}<label class="chk"{box(c)}><input type="checkbox" id="{i}" name="{n}"{on_}{ev(c)}{ak(c)}>{cap}</label>')
             elif k == 'OptionButton':
                 group_name = _esc(c.get('group') or c.get('parent') or 'option')
-                on = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
-                out.append(f'{pad}<label class="chk"{box(c)}><input type="radio" id="{i}" name="{group_name}" value="{n}"{on}{ak(c)}>{cap}</label>')
+                on_ = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
+                out.append(f'{pad}<label class="chk"{box(c)}><input type="radio" id="{i}" name="{group_name}" value="{n}"{on_}{ev(c)}{ak(c)}>{cap}</label>')
             elif k == 'CommandButton':
                 role = button_role(c, asks)
                 # 元の Default のボタンは data-default（入力欄で Enter を押すとこれを押す）。開いたまま頼むボタンでも
@@ -2443,13 +2475,22 @@ _BLOCK = re.compile(r'^(?:If\b.*\bThen$|ElseIf\b|Else$|End\s+(?:If|Select|With)\
 _RESERVED = ('値', '答え', '結果', '頼み', '頼みの値')
 _MODES = {
     # read: 欄を読む先・write: 欄に書く先・close / focus: 'answer'（答えで頼む）・'drop'（もう閉じている＝要らない）・None（移せない）
-    'init': {'read': '値', 'write': '値', 'close': None, 'focus': None, 'msg': False},
+    # focus 'value': 開くときに渡す "__focus"（初めに入る欄）
+    'init': {'read': '値', 'write': '値', 'close': None, 'focus': 'value', 'msg': False},
     'submit': {'read': '結果', 'write': '結果', 'close': 'drop', 'focus': 'drop', 'msg': False},
     'ask': {'read': '値', 'write': '答え', 'close': 'answer', 'focus': 'answer', 'msg': True},
     'cancel': {'read': None, 'write': None, 'close': 'drop', 'focus': 'drop', 'msg': False},
     'helper': {'read': '値', 'write': '答え', 'close': 'answer', 'focus': 'answer', 'msg': True},
     'helper_closed': {'read': '値', 'write': '答え', 'close': 'drop', 'focus': 'drop', 'msg': False},
+    # 窓が閉じた後（元の QueryClose・Terminate）: 欄は読めるが、書く先の窓はもう無い
+    'closing': {'read': '値', 'write': None, 'close': 'drop', 'focus': 'drop', 'msg': False},
 }
+# 欄のイベント → HTML のどの時に頼むか（Change は打つたびでなく値が決まったとき。Cancel のあるものは欄に留める）
+_FIELD_EVENTS = {'Change': 'change', 'Click': 'change', 'AfterUpdate': 'change', 'BeforeUpdate': 'change',
+                 'DblClick': 'dblclick', 'Exit': 'blur'}
+_FIELD_EVENT_KINDS = ('TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'ToggleButton', 'OptionButton')
+_EVENT_WHEN = {'change': '値が決まったとき', 'blur': '欄を離れたとき', 'dblclick': 'ダブルクリックしたとき'}
+_CLOSERS = ('UserForm_QueryClose', 'UserForm_Terminate')
 
 
 def form_procs(code):
@@ -2619,7 +2660,11 @@ def _tr_stmt(st, ctx, mode):
             return f'答え("__focus") = "{name}"', None
         if mode['focus'] == 'drop':
             return None, None
+        if mode['focus'] == 'value':
+            return f'{mode["write"]}("__focus") = "{name}"', None
         return st, '初めの焦点は画面が決める（SetFocus は移せない）'
+    if name and re.match(r'\.\s*IMEMode\b', rest, re.I):
+        return st, 'Edge の HTML には IME を切り替える手が無い（字の種類は人が切り替える）'
     mb = re.fullmatch(r'(?:Call\s+)?MsgBox\b\s*(.*)', s, re.I)
     if mb and mode['msg']:
         args = mb.group(1).strip()
@@ -2898,16 +2943,30 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         if body is None:
             return False
         head = re.sub(r'^\s*(?:(?:Private|Public|Friend)\s+)?', 'Private ', p['head'])
+        # Exit・DblClick などの Cancel（MSForms.ReturnBoolean）は、ただの Boolean で受けて呼び元が見る
+        head = re.sub(r'\b(?:ByVal\s+)?(\w+)\s+As\s+(?:MSForms\s*\.\s*)?ReturnBoolean\b', r'\1 As Boolean', head, flags=re.I)
         moved[name], modes[name] = [head] + body + [f'End {p["kind"]}'], mode
         return True
 
     move('UserForm_Initialize', 'init')
+    move('UserForm_Activate', 'init')
     for c in submits:
         move(c['name'] + '_Click', 'submit')
     for c in asked:
         move(c['name'] + '_Click', 'ask')
     for c in cancels:
         move(c['name'] + '_Click', 'cancel')
+    # 欄のイベント（Change・Exit など）は、その時に開いたまま頼む。窓が閉じたとき（QueryClose・Terminate）は閉じた後に
+    low = {k.lower(): k for k in procs}
+    field_events = []   # (欄の名前, HTML の時, 手続きの名前)
+    for c in controls:
+        if uf_kind(c) in _FIELD_EVENT_KINDS:
+            for ev, dom in _FIELD_EVENTS.items():
+                n = low.get(f"{c['name']}_{ev}".lower())
+                if n and move(n, 'ask'):
+                    field_events.append((c['name'], dom, n))
+    for n in _CLOSERS:
+        move(n, 'closing')
     helpers = [n for n in procs if not _is_event(n, ctx.kinds)]
     asks_of, todo = {}, [(n, modes[n] == 'ask') for n in moved]
     while todo:
@@ -2934,7 +2993,17 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                 notes.append((n, body[i].strip(), f'呼んでいる {hit[0]} を移せなかった'))
                 body[i] = f"{pad}' [移せない] {body[i].strip()}"
     lists = [n for n in ctx.lists if any(f'{n}_並び' in x or f'{n}_選び' in x for b in moved.values() for x in b)]
-    report.update(moved=list(moved), notes=notes, lists=lists)
+    field_events = [e for e in field_events if e[2] in moved]
+    on = {}
+    for k, dom, n in field_events:
+        on[k] = (on.get(k, '') + f' {dom}:{n}').strip()
+    closers = [n for n in _CLOSERS if n in moved]
+    asking = bool(asked or field_events)
+    report.update(moved=list(moved), notes=notes, lists=lists, events=on, field_events=field_events)
+
+    def closing(how):   # 窓が閉じたときに元の QueryClose・Terminate を呼ぶ行（値・答え は呼ぶ前に決めておく）
+        return [f"UserForm_QueryClose HF_閉じ止め, {how}   ' 元の UserForm_QueryClose（下に写した。閉じるのは止められない）"
+                if n == 'UserForm_QueryClose' else f"{n}   ' 元の {n}（下に写した）" for n in closers]
 
     lines = [
         f'Attribute VB_Name = {q(module)}', 'Option Explicit', '',
@@ -2955,7 +3024,8 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
             lines += [f"' [移せない] {d.strip()}" if re.search(r'\bWithEvents\b|^\s*(?:Public\s+)?Event\b|^\s*Implements\b', d, re.I)
                       else d for d in own]
         lines.append('')
-    lines += [f'Public Sub {macro}()'] + ([] if moved else ['    Dim 値 As Object, 結果 As Object']) + [
+    lines += [f'Public Sub {macro}()'] + ([] if moved else ['    Dim 値 As Object, 結果 As Object']) + (
+        ['    Dim HF_閉じ止め As Integer'] if 'UserForm_QueryClose' in closers and not closed else []) + [
         '', "    ' 初めの値（選択肢は 名前_list に範囲か配列）"]
     if 'UserForm_Initialize' not in moved:
         lines += _commented(events.get('UserForm_Initialize'), '    ', '元の UserForm_Initialize')
@@ -2979,18 +3049,20 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
         lines.append(f'    値({q(g)}) = {q(on)}')
     for n in lists:
         lines += [f'    {n}_並び = HF_並び(値({q(n + "_list")}))', f'    {n}_選び = HF_位置({n}_並び, CStr(値({q(n)})))']
-    if 'UserForm_Initialize' in moved:
-        lines += ['    Set 答え = 値', "    UserForm_Initialize   ' 元の UserForm_Initialize（下に写した）"]
+    starts = [n for n in ('UserForm_Initialize', 'UserForm_Activate') if n in moved]
+    if starts:
+        lines.append('    Set 答え = 値')
+        lines += [f"    {n}   ' 元の {n}（下に写した）" for n in starts]
         for n in lists:
             lines.append(f'    値({q(n + "_list")}) = {n}_並び')
             if ctx.kinds[n] == 'ListBox':
                 lines.append(f'    値({q(n)}) = HF_項目({n}_並び, {n}_選び)')
-    if asked:
+    if asking:
         lines.append(f'    値("__応答") = "\'" & ThisWorkbook.Name & "\'!{module}.{answer}"')
     cancel_calls = [f"{c['name']}_Click   ' 元の {c['name']}_Click（下に写した）" for c in cancels
                     if c['name'] + '_Click' in moved]
     cancel_block = (['If 結果 Is Nothing Then', '    Set 値 = CreateObject("Scripting.Dictionary"): Set 答え = 値']
-                    + ['    ' + x for x in cancel_calls]) if cancel_calls else []
+                    + ['    ' + x for x in cancel_calls + closing('vbFormControlMenu')]) if cancel_calls or closers else []
     if closed:
         # 常駐: 開いてすぐ戻る。ボタンは応答の関数へ、窓が閉じたら closed へ
         lines += [f'    If Not HTMLフォームを常駐で開く(ThisWorkbook.Path & "\\{html_file}", 値, "\'" & ThisWorkbook.Name & "\'!{module}.{closed}") Then',
@@ -3000,9 +3072,15 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                   'End Sub', '',
                   "' 窓が閉じたとき（閉じる・キャンセル・窓の × は 結果 が Nothing）",
                   f'Public Sub {closed}(ByVal 結果 As Object)']
-        lines += ['    ' + x for x in cancel_block] + (['    End If'] if cancel_block else [])
-        lines += _commented(events.get('UserForm_QueryClose') or events.get('UserForm_Terminate'), '    ',
-                            '元の UserForm_QueryClose / Terminate')
+        if 'UserForm_QueryClose' in closers:
+            lines.append('    Dim HF_閉じ止め As Integer')
+        lines += ['    ' + x for x in cancel_block]
+        if closers:   # 閉じる手（__close="1"＝元の Unload Me）で閉じたときは、そのときの値で
+            lines += ['    Else', '        Set 値 = 結果: Set 答え = 結果'] + ['        ' + x for x in closing('vbFormCode')]
+        lines += ['    End If'] if cancel_block else []
+        if not closers:
+            lines += _commented(events.get('UserForm_QueryClose') or events.get('UserForm_Terminate'), '    ',
+                                '元の UserForm_QueryClose / Terminate')
     else:
         lines.append(f'    Set 結果 = HTMLフォームを辞書で開く(ThisWorkbook.Path & "\\{html_file}", 値)')
         if cancel_block:
@@ -3022,13 +3100,17 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
             else:
                 lines += _commented(events.get(n), '            ', f'元の {n}')
         lines.append('    End Select')
+    if closers and not closed:
+        lines += ['    Set 値 = 結果: Set 答え = 結果'] + ['    ' + x for x in closing('vbFormCode')]
     lines.append('End Sub')
-    if asked:
+    if asking:
         lines += ['', "' 開いたまま押されたボタンに答える（答えの Dictionary: 名前→値で欄に入る・__message・__error・__clear・__focus・__close=\"1\" で閉じる）"]
         if moved:
             lines += [f'Public Function {answer}(ByVal 頼み As String, ByVal 頼みの値 As Object) As Object',
                       '    Set 値 = 頼みの値', '    Set 答え = CreateObject("Scripting.Dictionary")']
             lines += [f'    {n}_選び = HF_位置({n}_並び, CStr(値({q(n)})))' for n in lists]
+            if any(re.search(r'\(\s*[^)\s]', procs[n]['head']) for _k, _d, n in field_events):
+                lines.append('    Dim HF_止め As Boolean   \' 元の Cancel（True なら欄に留める）')
         else:
             lines += [f'Public Function {answer}(ByVal 頼み As String, ByVal 値 As Object) As Object',
                       '    Dim 答え As Object', '    Set 答え = CreateObject("Scripting.Dictionary")']
@@ -3041,6 +3123,13 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                 continue
             lines += _commented(events.get(n), '            ', f'元の {n}')
             lines.append(f'            答え("__message") = {q("「" + _flat(c.get("caption") or c["name"]) + "」を受け取りました。")}')
+        for k, dom, n in field_events:
+            lines.append(f"        Case {q(n)}   ' {k} の{_EVENT_WHEN[dom]}")
+            if re.search(r'\(\s*[^)\s]', procs[n]['head']):
+                stay = f': If HF_止め Then 答え("__focus") = {q(k)}' if re.search(r'_(?:Exit|BeforeUpdate)$', n, re.I) else ''
+                lines.append(f"            HF_止め = False: {n} HF_止め{stay}   ' 元の {n}（下に写した）")
+            else:
+                lines.append(f"            {n}   ' 元の {n}（下に写した）")
         lines.append('    End Select')
         for n in lists:
             lines.append(f'    答え({q(n + "_list")}) = {n}_並び')
@@ -3173,10 +3262,10 @@ def cmd_html_form_from_userform(args):
             return False
         print(f"前の画面の控え: {_backup_file(html_path)}")
 
-    doc, skipped = userform_html(title, info, controls, asks)
     report = {}
     vba = userform_macro(module, macro, answer, html_file, comp.Name, owner.Name if owner else wb.Name,
                          controls, asks, events, closed, procs, decls, report)
+    doc, skipped = userform_html(title, info, controls, asks, report.get('events'))
     try:
         vba.encode('cp932')
     except UnicodeEncodeError as e:
@@ -3214,8 +3303,15 @@ def cmd_html_form_from_userform(args):
     helpers = [n for n in report['moved'] if not _is_event(n, names)]
     if helpers:
         print(f"写したフォームの手続き: {'・'.join(helpers)}（Private で写した）")
-    if 'UserForm_Initialize' in report['moved']:
-        print("元の UserForm_Initialize: 読み替えて写した（初めの値を作った後に呼ぶ）")
+    for n in ('UserForm_Initialize', 'UserForm_Activate'):
+        if n in report['moved']:
+            print(f"元の {n}: 読み替えて写した（初めの値を作った後に呼ぶ）")
+    if report.get('field_events'):
+        print('欄のイベント: ' + '・'.join(f'{n}（{_EVENT_WHEN[d]}）' for _k, d, n in report['field_events'])
+              + ' を、その時に開いたまま頼む形で写した（Change は打つたびでなく、値が決まったとき）')
+    closers = [n for n in _CLOSERS if n in report['moved']]
+    if closers:
+        print(f"元の {'・'.join(closers)}: 窓が閉じた後に呼ぶ（閉じるのを Cancel で止めるのは効かない）")
     if report['notes']:
         print(f"読み替えられなかった行 {len(report['notes'])} 本（元の行をコメントで残した）:")
         for p, ln, why in report['notes'][:30]:
@@ -3232,7 +3328,7 @@ def cmd_html_form_from_userform(args):
     others = sorted(n for n in procs if _is_event(n, names) and n not in report['moved']
                     and n != 'UserForm_Initialize' and n not in pressed)
     if others:
-        print(f"移していないイベント: {'・'.join(others[:12])}{' ほか' if len(others) > 12 else ''}（Change などは HTML の script か、開いたままの頼みで）")
+        print(f"移していないイベント: {'・'.join(others[:12])}{' ほか' if len(others) > 12 else ''}（KeyPress・MouseMove などは HTML の script で）")
     if resident:
         print("常駐: 窓を開いたまま Excel も使えます（ボタンは応答の関数へ・窓が閉じたら " + str(closed) + " へ）")
     print(f"マクロ: {module}.{macro}" + (f"・{module}.{answer}（開いたままの頼み）" if asks else '')

@@ -317,7 +317,7 @@ def test_userform_lists_helpers_and_declarations_move():
     assert _moved(vba, 'UserForm_Initialize') == [
         'ListBox1_並び = Array(): ListBox1_選び = -1', 'ListBox1_並び = HF_足す(ListBox1_並び, "a")',
         'ListBox1_並び = HF_足す(ListBox1_並び, "b")', 'ListBox1_選び = 0', '値("txtNew") = ListBox1_並び(0)',
-        "' [移せない] txtNew.IMEMode = fmIMEModeOn", "' [移せない] ListBox1.SetFocus"]
+        "' [移せない] txtNew.IMEMode = fmIMEModeOn", '値("__focus") = "ListBox1"']
     assert ('    ListBox1_並び = HF_並び(値("ListBox1_list"))\n    ListBox1_選び = HF_位置(ListBox1_並び, CStr(値("ListBox1")))\n'
             '    Set 答え = 値\n    UserForm_Initialize') in vba
     assert '    値("ListBox1_list") = ListBox1_並び\n    値("ListBox1") = HF_項目(ListBox1_並び, ListBox1_選び)' in vba
@@ -368,6 +368,74 @@ def test_compile_fix_drops_only_lines_in_moved_procs():
     assert "    ' [通らない] If b Then\n        ' [通らない] c\n    ' [通らない] End If" in new and "' [通らない] a = 1" in new
     assert hf.compile_fix(text, {'proc': '開く', 'text': 'x'}, ['btn_Click']) == (None, '')
     assert hf.compile_fix(text, {'proc': 'btn_Click', 'text': 'zzz'}, ['btn_Click']) == (None, '')
+
+
+_EVENT_CODE = '''Option Explicit
+Private Sub UserForm_Initialize()
+    txt名前.Value = "はじめ"
+    txt名前.SetFocus
+End Sub
+Private Sub UserForm_Activate()
+    chk済.Value = True
+End Sub
+Private Sub txt名前_Change()
+    If Me.txt名前.Value = "" Then MsgBox "空です", vbExclamation
+End Sub
+Private Sub txt名前_Exit(ByVal Cancel As MSForms.ReturnBoolean)
+    If Len(txt名前.Value) > 3 Then Cancel = True
+End Sub
+Private Sub chk済_Click()
+    txt名前.Value = "済んだ"
+End Sub
+Private Sub txt名前_KeyPress(ByVal KeyAscii As MSForms.ReturnInteger)
+    KeyAscii = 0
+End Sub
+Private Sub btn保存_Click()
+    Range("A1").Value = txt名前.Value
+    Unload Me
+End Sub
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    Range("B1").Value = txt名前.Value
+    txt名前.Value = ""
+End Sub
+'''
+
+
+def test_userform_field_events_activate_and_close_move():
+    """欄の Change・Click・Exit はその時に開いたまま頼む（data-on）、Activate は Initialize の後、
+    開いたときの SetFocus は __focus、QueryClose は窓が閉じた後に呼ぶ。KeyPress は移さない"""
+    decls, procs = hf.form_procs(_EVENT_CODE)
+    events = hf.event_bodies(_EVENT_CODE)
+    report = {}
+    vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
+                            _uf_controls(), [], events, None, procs, decls, report)
+    vba.encode('cp932')
+    assert _moved(vba, 'UserForm_Initialize') == ['値("txt名前") = "はじめ"', '値("__focus") = "txt名前"']
+    assert '    Set 答え = 値\n    UserForm_Initialize' in vba and '\n    UserForm_Activate   ' in vba
+    assert '値("__応答") = "\'" & ThisWorkbook.Name & "\'!HF_登録.登録の応答"' in vba
+    assert _moved(vba, 'txt名前_Change') == ['If CStr(値("txt名前")) = "" Then 答え("__error") = "空です"']
+    assert 'Private Sub txt名前_Exit(Cancel As Boolean)' in vba and 'ReturnBoolean' not in vba
+    assert '            HF_止め = False: txt名前_Exit HF_止め: If HF_止め Then 答え("__focus") = "txt名前"' in vba
+    assert '    Dim HF_止め As Boolean' in vba and '        Case "chk済_Click"' in vba
+    assert report['events'] == {'txt名前': 'change:txt名前_Change blur:txt名前_Exit', 'chk済': 'change:chk済_Click'}
+    assert 'txt名前_KeyPress' not in report['moved']
+    # 閉じた後: キャンセルは ×（0）、決定はコードで閉じた（1）。欄に書く行はもう窓が無いので残す
+    assert _moved(vba, 'UserForm_QueryClose')[0] == 'Range("B1").Value = CStr(値("txt名前"))'
+    assert "' [移せない] txt名前.Value = \"\"" in vba
+    assert ('    If 結果 Is Nothing Then\n        Set 値 = CreateObject("Scripting.Dictionary"): Set 答え = 値\n'
+            '        UserForm_QueryClose HF_閉じ止め, vbFormControlMenu') in vba
+    assert '    Set 値 = 結果: Set 答え = 結果\n    UserForm_QueryClose HF_閉じ止め, vbFormCode' in vba
+    assert '    Dim HF_閉じ止め As Integer' in vba
+    doc, _ = hf.userform_html('登録', {'inside_width': 200, 'inside_height': 100}, _uf_controls(), [], report['events'])
+    assert 'data-on="change:txt名前_Change blur:txt名前_Exit"' in doc and 'data-on="change:chk済_Click"' in doc
+    assert "querySelectorAll('[data-on]')" in doc and "params.get('__focus')" in doc and 'while (busy) if (!await after(name)) return null;' in doc
+    # 常駐: 閉じたらの Sub の中で、閉じ方ごとに呼ぶ
+    vba2 = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
+                             _uf_controls(), ['btn保存'], events, '登録を閉じた', procs, decls, {})
+    tail = vba2[vba2.index('Public Sub 登録を閉じた'):]
+    assert ('    Else\n        Set 値 = 結果: Set 答え = 結果\n        UserForm_QueryClose HF_閉じ止め, vbFormCode') in tail
+    assert tail.index('    Dim HF_閉じ止め As Integer') < tail.index('    If 結果 Is Nothing Then')
+    assert all(line.count('"') % 2 == 0 for line in vba.splitlines() if not line.lstrip().startswith("'"))
 
 
 def test_table_macro_plain_range():
