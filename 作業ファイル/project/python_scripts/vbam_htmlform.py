@@ -7,6 +7,7 @@ VBA の部品（モジュール HtmlForm）と HTML の部品（script）が対�
   html-form-module      部品をブックに入れる・新しくする（--html で HTML の部品の script も新しく）
   html-form-from-table  表の見出しと中身から、HTML の入力フォームと 1 行足すマクロを作る
   html-form-from-userform  今ある UserForm の配置から、同じ並びの HTML と開くマクロを作る（元のイベントの中身はコメントで添える）
+  html-form-check       UserForm を置き直し・写真・本物の窓で決定までを 1 回で（中身の名前=値 を渡せる）
   html-form-shot        HTML フォームを写真にする（Edge の headless）
   html-form-test        マクロを本物の窓で走らせ、渡した値で決定まで通し、変わったセルを返す（既定は元に戻す）
 
@@ -4707,11 +4708,38 @@ def cmd_html_form_from_userform(args):
           + f"／部品 {MODULE_NAME}: {_MODULE_WORDS[st]}")
     print(f"次の手: html-form-shot {_quote_arg(html_path)} で見る／html-form-test {macro} で通す")
     ok = True
+    pairs = getattr(args, 'check_pairs', None) or []     # html-form-check が渡す 名前=値（写真と試しに同じ物）
     if getattr(args, 'png', False):
-        ok = _shot(html_path, [], None) and ok
+        ok = _shot(html_path, pairs, None) and ok
     if getattr(args, 'test_flag', False):
         print('\n--- 続けて html-form-test ---')
-        ok = _run_test(macro, [], cancel=False, keep=False) and ok
+        ok = _run_test(macro, pairs, cancel=bool(getattr(args, 'check_cancel', False)),
+                       keep=bool(getattr(args, 'check_keep', False)), steps=list(getattr(args, 'check_steps', None) or [])) and ok
+    return ok
+
+
+def cmd_html_form_check(args):
+    """UserForm を HTML に置き直し、写真を撮り、本物の窓で決定まで通すを 1 回で:
+    html-form-check <フォーム名> [名前=値 ...] [--ask 頼み ...] [--stay ボタン ...] [--resident] [--with-modules] [--cancel] [--keep]
+    名前=値 は写真と試しの両方に入れる。--ask は html-form-test と同じ（決定の前に開いたまま頼む物を押す）、--stay は
+    html-form-from-userform の --ask（開いたまま頼むボタンにする）"""
+    pos = list(args.posargs or [])
+    if not pos:
+        print("使い方: html-form-check <フォーム名> [名前=値 ...] [--ask 頼み ...] [--stay ボタン ...] [--resident] [--with-modules] [--cancel] [--keep]")
+        return False
+    try:
+        pairs = parse_pairs(pos[1:])
+    except ValueError as e:
+        print(f"エラー: {e}")
+        return False
+    ns = SimpleNamespace(posargs=[pos[0]], name=getattr(args, 'name', None), ask=list(getattr(args, 'stay', None) or []),
+                         resident=bool(getattr(args, 'resident', False)), overwrite=True, png=True, test_flag=True,
+                         with_modules=bool(getattr(args, 'with_modules', False)), check_pairs=pairs,
+                         check_steps=list(getattr(args, 'ask', None) or []),
+                         check_cancel=bool(getattr(args, 'cancel', False)), check_keep=bool(getattr(args, 'keep', False)))
+    t0 = time.time()
+    ok = cmd_html_form_from_userform(ns)
+    call_log_write('html-form-check', args, sec=round(time.time() - t0, 2), ok=ok)
     return ok
 
 
@@ -4922,4 +4950,4 @@ def cmd_html_form_test(args):
     return ok
 
 
-__all__ = ['cmd_html_form_module', 'cmd_html_form_from_table', 'cmd_html_form_shot', 'cmd_html_form_test']
+__all__ = ['cmd_html_form_module', 'cmd_html_form_from_table', 'cmd_html_form_shot', 'cmd_html_form_test', 'cmd_html_form_check']

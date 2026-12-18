@@ -147,7 +147,7 @@ from vbam_build import *  # noqa: F401,F403
 from vbam_formbuild import *
 from vbam_formtest import cmd_form_test  # noqa: F401,F403
 from vbam_htmlform import (cmd_html_form_module, cmd_html_form_from_table,  # noqa: F401  (2026-12-18 HTML のフォーム)
-                           cmd_html_form_from_userform, cmd_html_form_shot, cmd_html_form_test)
+                           cmd_html_form_from_userform, cmd_html_form_shot, cmd_html_form_test, cmd_html_form_check)
 from vbam_devtools import *  # noqa: F401,F403  (2026-09-16 職場向け VBA ツール作りの手)
 from vbam_lineage import *  # noqa: F401,F403  (2026-09-17 系譜と閉じたブック: versions・history・list-file・grep-files・export-file)
 from vbam_audit import *  # noqa: F401,F403  (2026-09-17 数式・データ総合診断エンジン)
@@ -1076,6 +1076,15 @@ def build_parser():
     p.add_argument("--test", dest="test_flag", action="store_true", help="続けて html-form-test で決定まで通す")
     p.add_argument("--with-modules", dest="with_modules", action="store_true",
                    help="元のブックにだけある、写した手続きが使うモジュール（それが使う物も）を一緒に写す")
+    p = sub.add_parser("html-form-check", help="UserForm を HTML に置き直し・写真・本物の窓で決定までを 1 回で（名前=値 は写真と試しの両方に入る）")
+    p.add_argument("posargs", nargs="*", help="<フォーム名> [名前=値 ...]（名前=値 は --name などのオプションより前に置く）")
+    p.add_argument("--name", default=None, help="名前（既定はフォーム名）")
+    p.add_argument("--ask", action="append", default=[], help="決定の前に開いたまま Excel に頼む物をこの順で押す（html-form-test と同じ）")
+    p.add_argument("--stay", action="append", default=[], help="開いたまま頼むボタンにする名前（html-form-from-userform の --ask）")
+    p.add_argument("--resident", action="store_true", help="常駐（モードレス）")
+    p.add_argument("--with-modules", dest="with_modules", action="store_true", help="元のブックにだけあるモジュールも一緒に写す")
+    p.add_argument("--cancel", action="store_true", help="決定でなくキャンセルを押す")
+    p.add_argument("--keep", action="store_true", help="変わったセルを戻さずに残す")
     p = sub.add_parser("html-form-from-table", help="表の見出しと中身から HTML の入力フォームと 1 行足すマクロを作る")
     p.add_argument("posargs", nargs="*", help="[table_name | range]")
     p.add_argument("--name", default=None, help="フォームの名前（既定はテーブル名かシート名）")
@@ -2606,6 +2615,7 @@ def _raw_command_table():
         "html-form-from-table": cmd_html_form_from_table,
         "html-form-from-userform": cmd_html_form_from_userform,
         "html-form-shot":    cmd_html_form_shot,
+        "html-form-check":   cmd_html_form_check,
         "html-form-test":    cmd_html_form_test,
         "create-sample-table": cmd_create_sample_table,
         "form-set":          cmd_form_set,

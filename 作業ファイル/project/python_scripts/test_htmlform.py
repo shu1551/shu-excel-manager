@@ -720,6 +720,20 @@ def test_userform_mousemove_color_becomes_hover_and_reset_mousemove_is_dropped()
     assert 'data-hover="[[&quot;btn&quot;, &quot;BackColor&quot;, &quot;9889535&quot;]]"' in doc
 
 
+def test_html_form_check_runs_convert_shot_and_test_with_the_same_values(monkeypatch):
+    """html-form-check は置き直し・写真・試しを 1 回で。名前=値 は写真と試しの両方、--ask は試しの steps、--stay は開いたまま頼むボタン"""
+    seen = {}
+    monkeypatch.setattr(hf, 'cmd_html_form_from_userform', lambda ns: seen.update(vars(ns)) or True)
+    monkeypatch.setattr(hf, 'call_log_write', lambda *a, **k: None)
+    args = argparse.Namespace(posargs=['F', '件数=3', '備考=x'], name='N', ask=['a_Change'], stay=['btn'], resident=False,
+                              with_modules=True, cancel=False, keep=True)
+    assert hf.cmd_html_form_check(args) is True
+    assert seen['posargs'] == ['F'] and seen['overwrite'] and seen['png'] and seen['test_flag']
+    assert seen['check_pairs'] == [('件数', '3'), ('備考', 'x')] and seen['check_steps'] == ['a_Change']
+    assert seen['ask'] == ['btn'] and seen['name'] == 'N' and seen['with_modules'] and seen['check_keep']
+    assert hf.cmd_html_form_check(argparse.Namespace(posargs=[])) is False
+
+
 def test_userform_multipage_value_and_label_caption_move():
     """マルチページの今のページは隠し欄（読む・書く・Change）、ラベルの字は "名前.Caption"。
     On Error と IMEMode だけの MouseMove は要らない仕分けで、その IMEMode は開くときに合わせる"""
