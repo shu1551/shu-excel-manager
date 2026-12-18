@@ -81,10 +81,12 @@ def test_userform_keeps_default_accel_multiline_and_close():
     assert 'data-ask="btnOK" data-default accesskey="k"' in doc and 'data-cancel accesskey="s"' in doc
     assert "const dflt = form.querySelector('[data-default]');" in doc and "if (closing) deliver('OK', collect());" in doc
     vba = hf.userform_macro('HF_名', '名をHTMLで開く', '名の応答', '名.html', '名', 'b.xlsm', ctrls, ['btnOK'],
-                            {'UserForm_Initialize': ['    a = Array(1, _', '        2)']})
+                            {'UserForm_Initialize': ['    a = Array(1, _', '        2)'],
+                             'btnOK_Click': ['    With Me', '        .Caption = "a" & _', '            "b"', '    End With']})
     assert '値("txt分類") = "範囲"\n    値("txt分類") = 値("txt分類") & vbCrLf & "AI"' in vba
     assert 'Case "btnOK"   \' O K' in vba and '「O K」を受け取りました' in vba
-    assert "'   a = Array(1, _（次の行へ続く）" in vba
+    assert '    a = Array(1, 2)' in vba                          # 行の継続はつないで写す
+    assert "'   .Caption = \"a\" & _（次の行へ続く）" in vba       # 移せない手続きはコメントのまま
     assert all(line.count('"') % 2 == 0 for line in vba.splitlines() if not line.lstrip().startswith("'"))
 
 
@@ -163,7 +165,7 @@ def test_userform_to_html_keeps_layout_names_and_roles():
                             _uf_controls(), ['btn引く'], events)
     vba.encode('cp932')
     assert '値("txt名前") = ""' in vba and '値("chk済") = "0"' in vba and '値("fra区分") = "opt正"' in vba
-    assert "'   Range(\"A1\").Value = Me.txt名前.Value" in vba and "'   Me.txt名前.Value = \"x\"" in vba
+    assert '    Range("A1").Value = CStr(結果("txt名前"))' in vba and '    値("txt名前") = "x"' in vba
     assert 'Case "btn保存"' in vba and 'Case "btn閉じる"' not in vba
     assert 'Public Function 登録の応答(' in vba and 'HTMLフォームを辞書で開く(ThisWorkbook.Path & "\\登録.html", 値)' in vba
     assert 'Public Function HTMLフォームを辞書で開く(' in hf._VBA_MODULE
@@ -172,12 +174,200 @@ def test_userform_to_html_keeps_layout_names_and_roles():
     res.encode('cp932')
     assert 'If Not HTMLフォームを常駐で開く(ThisWorkbook.Path & "\\登録.html", 値, "\'" & ThisWorkbook.Name & "\'!HF_登録.登録を閉じた") Then' in res
     assert 'Public Sub 登録を閉じた(ByVal 結果 As Object)' in res and 'Select Case 結果(' not in res
-    assert res.count('End Sub') == 2 and 'Case "btn保存"' in res
+    assert res.count('\nPublic Sub ') == 2 and res.count('\nPrivate Sub ') == 2 and 'Case "btn保存"' in res
     vba = hf._VBA_MODULE
     assert 'Public Function HTMLフォームを常駐で開く(' in vba and 'Public Sub HTMLフォームの常駐を見張る(Optional' in vba
     assert 'Application.OnTime 見張りの時刻,' in vba and 'Public Sub HTMLフォームの常駐を止める(' in vba
     assert 'FindWindowW(0, StrPtr' not in vba and vba.count('Edgeの窓(題)') == 3
     assert vba.count('Private Function 窓を開く(') == 1 and '待つ秒 = 入力を待つ秒' in vba
+
+
+_FORM_CODE = '''Option Explicit
+Private Sub btn保存_Click()
+    Range("A1").Value = Me.txt名前.Value
+    Range("A2").Value = 登録.txt名前.Text
+    If chk済.Value Then Range("A3").Value = 1
+    If opt正 Then Range("A4").Value = 1
+    txt名前.SetFocus
+    Unload Me
+End Sub
+Private Sub btn引く_Click()
+    txt名前.Value = "引いた"
+    chk済.Value = True
+    If txt名前 = "" Then
+        MsgBox "名前を入れてください", vbExclamation, "登録"
+        txt名前.SetFocus
+        Exit Sub
+    End If
+    MsgBox "引きました"
+    If MsgBox("消しますか", vbYesNo) = vbNo Then Exit Sub
+    txt名前.IMEMode = fmIMEModeOn
+    Me.Hide
+End Sub
+Private Sub btn閉じる_Click()
+    Range("B1").Value = "閉じた"
+    Unload Me
+End Sub
+'''
+
+
+def _moved(vba, name):
+    """生成した VBA から、写した Private の手続き 1 本の行"""
+    lines = vba.splitlines()
+    i = next(i for i, ln in enumerate(lines) if re.match(rf'Private (Sub|Function) {name}\b', ln))
+    j = next(j for j in range(i, len(lines)) if re.match(r'End (Sub|Function)', lines[j]))
+    return [ln.strip() for ln in lines[i + 1:j]]
+
+
+def test_userform_clicks_become_working_vba():
+    """欄の読み書き・MsgBox・SetFocus・Unload Me を、決定の形（結果）と開いたまま頼む形（値・答え）に読み替える"""
+    decls, procs = hf.form_procs(_FORM_CODE)
+    report = {}
+    vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
+                            _uf_controls(), ['btn引く'], hf.event_bodies(_FORM_CODE), None, procs, decls, report)
+    vba.encode('cp932')
+    assert 'Private 値 As Object, 答え As Object, 結果 As Object' in vba and 'Dim 値 As Object, 結果 As Object' not in vba
+    assert _moved(vba, 'btn保存_Click') == [
+        'Range("A1").Value = CStr(結果("txt名前"))', 'Range("A2").Value = CStr(結果("txt名前"))',
+        'If (結果("chk済") = "1") Then Range("A3").Value = 1', 'If (結果("fra区分") = "opt正") Then Range("A4").Value = 1',
+        "' （元: txt名前.SetFocus）← 窓はもう閉じているので要らない", "' （元: Unload Me）← 窓はもう閉じているので要らない"]
+    assert _moved(vba, 'btn引く_Click') == [
+        '答え("txt名前") = "引いた"', '答え("chk済") = IIf(True, "1", "0")', 'If CStr(値("txt名前")) = "" Then',
+        '答え("__error") = "名前を入れてください"', '答え("__focus") = "txt名前"', 'Exit Sub', 'End If',
+        '答え("__message") = "引きました"', 'If MsgBox("消しますか", vbYesNo) = vbNo Then Exit Sub',
+        "' [移せない] txt名前.IMEMode = fmIMEModeOn", '答え("__close") = "1"']
+    assert '            btn保存_Click   \' 元の btn保存_Click（下に写した）' in vba
+    assert '            btn引く_Click   \' 元の btn引く_Click（下に写した）' in vba and 'を受け取りました' not in vba
+    assert 'Public Function 登録の応答(ByVal 頼み As String, ByVal 頼みの値 As Object) As Object\n    Set 値 = 頼みの値' in vba
+    assert '    Set 値 = 結果: Set 答え = 結果' in vba
+    # キャンセルのボタンの中身は、窓が閉じて 結果 が Nothing のときに呼ぶ（欄への手は要らない）
+    assert '    If 結果 Is Nothing Then\n        Set 値 = CreateObject("Scripting.Dictionary"): Set 答え = 値\n        btn閉じる_Click' in vba
+    assert _moved(vba, 'btn閉じる_Click')[0] == 'Range("B1").Value = "閉じた"'
+    assert [n for _p, n, _w in report['notes']] == ['txt名前.IMEMode = fmIMEModeOn']
+    assert set(report['moved']) == {'btn保存_Click', 'btn引く_Click', 'btn閉じる_Click'}
+    assert all(line.count('"') % 2 == 0 for line in vba.splitlines() if not line.lstrip().startswith("'"))
+
+
+_LIST_CODE = '''Option Explicit
+Private 回数 As Long
+Private Sub UserForm_Initialize()
+    ListBox1.Clear
+    ListBox1.AddItem "a"
+    ListBox1.AddItem "b"
+    ListBox1.Selected(0) = True
+    txtNew.Value = ListBox1.List(0)
+    txtNew.IMEMode = fmIMEModeOn
+    ListBox1.SetFocus
+End Sub
+Private Sub btnAdd_Click()
+    If Len(Trim$(txtNew.Value)) = 0 Then txtNew.SetFocus: Exit Sub
+    ListBox1.AddItem Trim$(txtNew.Value)
+    ListBox1.Selected(ListBox1.ListCount - 1) = True
+    保存する
+End Sub
+Private Sub btnDel_Click()
+    If ListBox1.ListIndex < 0 Then Exit Sub
+    ListBox1.RemoveItem ListBox1.ListIndex
+    txtNew.Value = ListBox1.Text
+End Sub
+Private Sub btnClose_Click()
+    Unload Me
+End Sub
+Private Sub 保存する()
+    回数 = 回数 + 1
+    MsgBox "保存しました（" & 回数 & "）"
+End Sub
+Private Function 呼ばれない( _
+        ByVal x As Long) As Long
+    呼ばれない = x
+End Function
+Public Property Get 名前() As String
+End Property
+'''
+
+
+def _list_controls():
+    return [
+        {'name': 'ListBox1', 'type': 'ListBox', 'left': 8, 'top': 8, 'width': 100, 'height': 80},
+        {'name': 'txtNew', 'type': 'TextBox', 'left': 8, 'top': 96, 'width': 100, 'height': 18, 'value': ''},
+        {'name': 'btnAdd', 'type': 'CommandButton', 'left': 120, 'top': 8, 'width': 50, 'height': 20, 'caption': '追加'},
+        {'name': 'btnDel', 'type': 'CommandButton', 'left': 120, 'top': 30, 'width': 50, 'height': 20, 'caption': '削除'},
+        {'name': 'btnClose', 'type': 'CommandButton', 'left': 120, 'top': 52, 'width': 50, 'height': 20, 'caption': '閉じる'},
+    ]
+
+
+def test_form_procs_reads_heads_bodies_and_declarations():
+    decls, procs = hf.form_procs(_LIST_CODE)
+    assert [d for d in decls if d] == ['Option Explicit', 'Private 回数 As Long']
+    assert list(procs) == ['UserForm_Initialize', 'btnAdd_Click', 'btnDel_Click', 'btnClose_Click', '保存する', '呼ばれない']
+    assert procs['呼ばれない']['head'] == 'Private Function 呼ばれない( ByVal x As Long) As Long'
+    assert procs['呼ばれない']['kind'] == 'Function' and procs['保存する']['body'] == ['    回数 = 回数 + 1',
+                                                                               '    MsgBox "保存しました（" & 回数 & "）"']
+
+
+def test_userform_lists_helpers_and_declarations_move():
+    """ListBox の AddItem・Clear・RemoveItem・List・ListIndex・Selected は 名前_並び と 名前_選び に、
+    ボタンから呼ぶフォームの手続きと宣言部も写す（呼ばない手続きは写さない）"""
+    decls, procs = hf.form_procs(_LIST_CODE)
+    report = {}
+    vba = hf.userform_macro('HF_一覧', '一覧をHTMLで開く', '一覧の応答', '一覧.html', '一覧', 'b.xlsm', _list_controls(),
+                            ['btnAdd', 'btnDel'], hf.event_bodies(_LIST_CODE), '一覧を閉じた', procs, decls, report)
+    vba.encode('cp932')
+    assert 'Private ListBox1_並び As Variant, ListBox1_選び As Long' in vba and '\nPrivate 回数 As Long\n' in vba
+    assert _moved(vba, 'UserForm_Initialize') == [
+        'ListBox1_並び = Array(): ListBox1_選び = -1', 'ListBox1_並び = HF_足す(ListBox1_並び, "a")',
+        'ListBox1_並び = HF_足す(ListBox1_並び, "b")', 'ListBox1_選び = 0', '値("txtNew") = ListBox1_並び(0)',
+        "' [移せない] txtNew.IMEMode = fmIMEModeOn", "' [移せない] ListBox1.SetFocus"]
+    assert ('    ListBox1_並び = HF_並び(値("ListBox1_list"))\n    ListBox1_選び = HF_位置(ListBox1_並び, CStr(値("ListBox1")))\n'
+            '    Set 答え = 値\n    UserForm_Initialize') in vba
+    assert '    値("ListBox1_list") = ListBox1_並び\n    値("ListBox1") = HF_項目(ListBox1_並び, ListBox1_選び)' in vba
+    assert _moved(vba, 'btnAdd_Click') == [
+        'If Len(Trim$(CStr(値("txtNew")))) = 0 Then 答え("__focus") = "txtNew": Exit Sub',
+        'ListBox1_並び = HF_足す(ListBox1_並び, Trim$(CStr(値("txtNew"))))',
+        'ListBox1_選び = HF_件数(ListBox1_並び) - 1', '保存する']
+    assert _moved(vba, 'btnDel_Click') == [
+        'If ListBox1_選び < 0 Then Exit Sub', 'ListBox1_並び = HF_外す(ListBox1_並び, ListBox1_選び)',
+        '答え("txtNew") = HF_項目(ListBox1_並び, ListBox1_選び)']
+    assert _moved(vba, '保存する') == ['回数 = 回数 + 1', '答え("__message") = "保存しました（" & 回数 & "）"']
+    assert '呼ばれない' not in vba and 'Property' not in vba
+    assert ('    Select Case 頼み' in vba and '    答え("ListBox1_list") = ListBox1_並び\n'
+            '    答え("ListBox1") = HF_項目(ListBox1_並び, ListBox1_選び)\n    Set 一覧の応答 = 答え') in vba
+    assert vba.index('    ListBox1_選び = HF_位置(ListBox1_並び, CStr(値("ListBox1")))\n    Select Case 頼み') > 0
+    for fn in ('HF_並び', 'HF_件数', 'HF_足す', 'HF_外す', 'HF_位置', 'HF_項目'):
+        assert f'Private Function {fn}(' in vba, fn
+    assert '保存する' in report['moved'] and report['lists'] == ['ListBox1']
+
+
+def test_userform_falls_back_to_comments_when_it_cannot_move():
+    """囲みの行が移せない・名前がぶつかる・呼ぶ手続きを移せないときは、今までどおりコメントで添える"""
+    code = ('Private Sub btn保存_Click()\n    If Me.Caption = "x" Then\n        Range("A1").Value = 1\n    End If\nEnd Sub\n'
+            'Private Sub btn引く_Click()\n    Range("A2").Value = 2\n    If True Then\n        手伝い\n    End If\nEnd Sub\n'
+            'Private Sub 手伝い()\n    With txt名前\n        .Value = ""\n    End With\nEnd Sub\n')
+    decls, procs = hf.form_procs(code)
+    report = {}
+    vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
+                            _uf_controls(), ['btn引く'], hf.event_bodies(code), None, procs, decls, report)
+    assert report['moved'] == ['btn引く_Click'] and 'Private Sub 手伝い' not in vba
+    assert "'   If Me.Caption = \"x\" Then" in vba                 # 囲みの行が移せない → 手続きごとコメント
+    assert _moved(vba, 'btn引く_Click') == ['Range("A2").Value = 2', 'If True Then', "' [移せない] 手伝い", 'End If']
+    reasons = {p: w for p, _ln, w in report['notes']}
+    assert 'Me' in reasons['btn保存_Click'] and '手伝い' in reasons['btn引く_Click'] and 'With' in reasons['手伝い']
+    code2 = 'Private Sub btn保存_Click()\n    Dim 結果 As Long\n    結果 = 1\nEnd Sub\n'
+    decls, procs = hf.form_procs(code2)
+    report = {}
+    hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',
+                      _uf_controls(), [], hf.event_bodies(code2), None, procs, decls, report)
+    assert report['moved'] == [] and '結果' in report['notes'][0][2]
+
+
+def test_compile_fix_drops_only_lines_in_moved_procs():
+    text = ('Public Sub 開く()\n    x\nEnd Sub\n\nPrivate Sub btn_Click()\n    a = 1\n    If b Then\n        c\n    End If\nEnd Sub\n')
+    new, bad = hf.compile_fix(text, {'proc': 'btn_Click', 'text': 'a = 1'}, ['btn_Click'])
+    assert bad == 'a = 1' and "    ' [通らない] a = 1\n    If b Then" in new
+    new, bad = hf.compile_fix(text, {'proc': 'btn_Click', 'text': 'If b Then'}, ['btn_Click'])
+    assert "    ' [通らない] If b Then\n        ' [通らない] c\n    ' [通らない] End If" in new and "' [通らない] a = 1" in new
+    assert hf.compile_fix(text, {'proc': '開く', 'text': 'x'}, ['btn_Click']) == (None, '')
+    assert hf.compile_fix(text, {'proc': 'btn_Click', 'text': 'zzz'}, ['btn_Click']) == (None, '')
 
 
 def test_table_macro_plain_range():
