@@ -1228,3 +1228,35 @@ def test_userform_window_height_double_click_and_runtime_label_move():
     assert 'data-form-height="390"' in doc and '<form data-on="dblclick:UserForm_DblClick">' in doc
     assert 'data-ctl="lblTab"' in doc and 'text-align:right;background:transparent;color:#0046a0' in doc
     assert "name === '_form'" in doc and "e.type === 'dblclick' && e.target !== form" in doc
+
+
+_ANYKEY_CODE = '''Option Explicit
+Private Sub lst_KeyPress(ByVal KeyAscii As MSForms.ReturnInteger)
+    出力
+End Sub
+Private Sub txt_KeyPress(ByVal KeyAscii As MSForms.ReturnInteger)
+    集計
+End Sub
+Private Sub 出力()
+    Range("A1").Value = lst.Value
+    Unload Me
+End Sub
+Private Sub 集計()
+    Range("A2").Value = txt.Value
+End Sub
+'''
+
+
+def test_userform_any_key_press_that_closes_the_window_is_asked_once_for_every_key():
+    """どのキーでも動く KeyPress は、窓を閉じる手だけ移す（頼むのは 1 回で終わる）。閉じない手は打つたびになるので移さない"""
+    ctrls = [{'name': 'lst', 'type': 'ListBox', 'left': 8, 'top': 8, 'width': 100, 'height': 60},
+             {'name': 'txt', 'type': 'TextBox', 'left': 8, 'top': 80, 'width': 100, 'height': 20, 'value': ''}]
+    decls, procs = hf.form_procs(_ANYKEY_CODE)
+    report = {}
+    vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm', ctrls, [],
+                            hf.event_bodies(_ANYKEY_CODE), None, procs, decls, report)
+    assert report['keys'] == {'lst': 'keypress:lst_KeyPress:*'} and 'lst_KeyPress' in report['moved']
+    assert [p for p, _l, w in report['notes'] if 'どのキーでも' in w] == ['txt_KeyPress']
+    assert _moved(vba, '出力') == ['Range("A1").Value = HF_項目(lst_並び, lst_選び)', '答え("__close") = "1"']
+    doc, _ = hf.userform_html('t', {'inside_width': 200, 'inside_height': 120}, ctrls, [], report['events'], report['keys'])
+    assert 'data-keys="keypress:lst_KeyPress:*"' in doc and "codes === '*' ? null" in doc and '(want && !want.includes(code))' in doc

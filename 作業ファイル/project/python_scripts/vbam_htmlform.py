@@ -1230,10 +1230,10 @@ PART_SCRIPT = r'''<script>
   for (const el of form.querySelectorAll('[data-keys]')) {
     for (const it of el.dataset.keys.split(/\s+/).filter(Boolean)) {
       const [type, name, codes, stop] = it.split(':');
-      const want = (codes || '').split(',').map(Number);
+      const want = codes === '*' ? null : (codes || '').split(',').map(Number);     // * はどのキーでも
       el.addEventListener(type, e => {
         const code = type === 'keypress' ? (e.charCode || e.keyCode) : e.keyCode;
-        if (e.isComposing || code === 229 || !want.includes(code) || (code === 13 && e.ctrlKey)) return;
+        if (e.isComposing || code === 229 || (want && !want.includes(code)) || (code === 13 && e.ctrlKey)) return;
         if (stop) { e.preventDefault(); e.stopPropagation(); }
         ask(name, { __key: String(code), __shift: String((e.shiftKey ? 1 : 0) + (e.ctrlKey ? 2 : 0) + (e.altKey ? 4 : 0)) });
       });
@@ -2995,6 +2995,23 @@ def _hover_assign(body, owner, canon):
     return out or None
 
 
+def _closes_form(name, procs, kinds):
+    """手続き（と、そこから呼ぶフォームの手続き）が窓を閉じる（Unload Me・Me.Hide）か。どのキーでも動く KeyPress でも、
+    閉じるものなら頼むのは 1 回で終わるので移せる"""
+    helpers = [n for n in procs if not _is_event(n, kinds)]
+    seen, todo = set(), [name]
+    while todo:
+        n = todo.pop()
+        if n in seen or n not in procs:
+            continue
+        seen.add(n)
+        body = procs[n]['body']
+        if any(re.search(r'\bUnload\s+Me\b|(?<![\w.])Me\s*\.\s*Hide\b|^\s*Hide\s*$', _mask(ln)[0], re.I) for ln in body):
+            return True
+        todo += _calls(body, [h for h in helpers if h not in seen])
+    return False
+
+
 def _needless(body):
     """MouseMove などが、HTML の窓では要らないものだけ（一覧のホイール・IMEMode の入れ直し）か"""
     lines = [_mask(ln.strip())[0].strip() for ln in _logical(body)]
@@ -4519,9 +4536,9 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                     allow_procs.append(n)
                 elif _key_trivial(procs[n]['body']):    # 端で ↑↓ を止める・行送りだけ（textarea はもともとそう動く）
                     key_needless.append(n)
-                elif not codes:
+                elif not codes and not _closes_form(n, procs, ctx.kinds):
                     notes.append((n, '（手続きごと）', 'どのキーでも動く（打つたびに Excel に頼むことになる）ので移さない'))
-                elif move(n, 'ask'):
+                elif move(n, 'ask'):      # どのキーでも動くもの（codes が空）は、窓を閉じる手だけ（頼むのは 1 回で終わる）
                     key_events.append((c['name'], dom, n, codes, stop))
             for ev in ('MouseUp', 'MouseDown'):      # 右クリックだけの手（If Button = 2 Then …）は、窓の右クリックのときに頼む
                 n = low.get(f"{c['name']}_{ev}".lower())
@@ -4608,7 +4625,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
     key_events = [e for e in key_events if e[2] in moved]
     keys = {}
     for k, dom, n, codes, stop in key_events:
-        keys[k] = (keys.get(k, '') + f" {dom}:{n}:{','.join(map(str, codes))}" + (':stop' if stop else '')).strip()
+        keys[k] = (keys.get(k, '') + f" {dom}:{n}:{','.join(map(str, codes)) or '*'}" + (':stop' if stop else '')).strip()
     closers = [n for n in _CLOSERS if n in moved]
     asking = bool(asked or field_events or key_events)
     report.update(moved=list(moved), notes=notes, lists=lists, events=on, field_events=field_events,
@@ -4799,7 +4816,7 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
             else:
                 lines.append(f"            {n}   ' 元の {n}（下に写した）")
         for k, dom, n, codes, _stop in key_events:
-            lines.append(f"        Case {q(n)}   ' {k} で{_EVENT_WHEN[dom]}（キー {','.join(map(str, codes))}）")
+            lines.append(f"        Case {q(n)}   ' {k} で{_EVENT_WHEN[dom]}（キー {','.join(map(str, codes)) or 'どれでも'}）")
             two = procs[n]['head'].count(',') >= 1
             lines.append(f'            HF_キー = CInt("0" & 値("__key")): {n} HF_キー' + (', CInt("0" & 値("__shift"))' if two else '')
                          + f"   ' 元の {n}（下に写した）")
@@ -5387,7 +5404,7 @@ def cmd_html_form_from_userform(args):
         print('欄のイベント: ' + '・'.join(f'{n}（{_EVENT_WHEN[d]}）' for _k, d, n in report['field_events'])
               + ' を、その時に開いたまま頼む形で写した（Change は打つたびでなく、値が決まったとき）')
     if report.get('key_events'):
-        print('キーのイベント: ' + '・'.join(f"{n}（キー {','.join(map(str, cs))}{'・ふだんの働きを止める' if st else ''}）"
+        print('キーのイベント: ' + '・'.join(f"{n}（キー {','.join(map(str, cs)) or 'どれでも'}{'・ふだんの働きを止める' if st else ''}）"
                                      for _k, _d, n, cs, st in report['key_events'])
               + ' を、そのキーのときだけ開いたまま頼む形で写した')
     if report.get('allow_procs'):
