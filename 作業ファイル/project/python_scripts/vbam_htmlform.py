@@ -5069,7 +5069,7 @@ def _specialize_control_params(procs, names):
     return procs
 
 
-_ADD_KINDS = {'label': 'Label'}
+_ADD_KINDS = {'label': 'Label', 'commandbutton': 'CommandButton'}
 _ADD_HEAD = re.compile(r'\s*With\s+(?:(?:Me)\s*\.\s*)?Controls\s*\.\s*Add\s*\(\s*"Forms\.(\w+)\.1"\s*,\s*"(\w+)"\s*\)\s*$', re.I)
 
 
@@ -5095,6 +5095,126 @@ def _add_value(prop, raw):
         if m and all(int(x) < 256 for x in m.groups()):
             return 'css', ('color:' if p == 'forecolor' else 'background:') + '#' + ''.join(f'{int(x):02x}' for x in m.groups())
     return None
+
+
+_FOR_HEAD = r'For\s+(\w+)\s*=\s*(-?\d+)\s+To\s+(-?\d+)(?:\s+Step\s+(-?\d+))?'
+_ADD_CALL = r'(?:Me\s*\.\s*)?Controls\s*\.\s*Add\s*\(\s*"Forms\.(\w+)\.1"\s*,\s*(.+)\)'
+
+
+def _const_masked(code, strs, var, val):
+    """ループの変数 var を数 val にして、右辺（文字は印にしてある）を定数の文字にする: "btn" & i → "btn3"、10 + (i - 1) * 50 → 110。
+    決められなければ None"""
+    s = code.strip()
+    word = r'(?<![\w.])' + re.escape(var) + r'(?!\w)'
+    if not re.search(word, s, re.I):
+        return _unmask(s, strs)
+    parts = _split_top(s, '&')
+    if len(parts) > 1:
+        out = ''
+        for part in parts:
+            v = _const_masked(part, strs, var, val)
+            if v is None:
+                return None
+            out += v[1:-1] if v.startswith('"') and v.endswith('"') else v
+        return '"' + out + '"'
+    m = re.fullmatch(r'CStr\s*\((.*)\)', s, re.I)
+    if m:
+        v = _const_masked(m.group(1), strs, var, val)
+        if v is None:
+            return None
+        return v if v.startswith('"') else '"' + v + '"'
+    expr = re.sub(r'\bMod\b', '%', re.sub(word, str(val), s, flags=re.I).replace('\\', '//'), flags=re.I)
+    if '**' in expr or not re.fullmatch(r'[\d\s.+\-*/%()]+', expr):
+        return None
+    try:
+        n = eval(expr, {'__builtins__': {}}, {})
+    except (SyntaxError, ArithmeticError, ValueError, TypeError):
+        return None
+    if isinstance(n, float):
+        n = int(n) if n == int(n) else round(n, 4)
+    return str(n)
+
+
+def _const_text(expr, var, val):
+    code, _comment, strs = _mask(expr.strip())
+    return _const_masked(code, strs, var, val)
+
+
+def _try_unroll(body, i):
+    """body[i] から始まる「回数が決まったループで欄を作る塊」を、1 つずつの With ... End With にする → (行の並び, 次の行) か None。
+    For 変数 = 数 To 数 [Step 数] の中が、With Me.Controls.Add("Forms.種類.1", 名前の式) の塊か、
+    Set 変数 = Me.Controls.Add(…) と 変数.性質 = 式 の並びだけのとき。式は変数が数の算術と & だけ"""
+    if not body[i].lstrip().lower().startswith('for'):
+        return None
+    head = re.fullmatch(_FOR_HEAD, _unmask(*_mask(body[i])[::2]).strip(), re.I)
+    if not head:
+        return None
+    var, a, b, step = head.group(1), int(head.group(2)), int(head.group(3)), int(head.group(4) or 1)
+    if step == 0:
+        return None
+    vals = list(range(a, b + (1 if step > 0 else -1), step))
+    if not 1 <= len(vals) <= 200:
+        return None
+    j = next((k for k in range(i + 1, len(body)) if re.fullmatch(r'\s*Next(?:\s+\w+)?\s*', _mask(body[k])[0], re.I)), None)
+    if j is None:
+        return None
+    inner = [x for x in (_unmask(*_mask(ln)[::2]).strip() for ln in body[i + 1:j]) if x]
+    if not inner or any(re.match(r'(?:For|Do|While|If|Select)\b', x, re.I) for x in inner):
+        return None
+    m = re.fullmatch(r'With\s+' + _ADD_CALL, inner[0], re.I)
+    if m:
+        if len(inner) < 2 or not re.fullmatch(r'End\s+With', inner[-1], re.I):
+            return None
+        setvar, kind, nameexpr, lines = None, m.group(1), m.group(2), inner[1:-1]
+    else:
+        m = re.fullmatch(r'Set\s+(\w+)\s*=\s*' + _ADD_CALL, inner[0], re.I)
+        if not m:
+            return None
+        setvar, kind, nameexpr, lines = m.group(1), m.group(2), m.group(3), inner[1:]
+    if kind.lower() not in _ADD_KINDS:
+        return None
+    lead = r'\.' if setvar is None else re.escape(setvar) + r'\s*\.'
+    props = []
+    for x in lines:
+        pm = re.fullmatch(lead + r'\s*([\w.]+?)\s*=\s*(.+)', x, re.I)
+        if not pm:
+            return None
+        props.append((pm.group(1), pm.group(2)))
+    pad = body[i][:len(body[i]) - len(body[i].lstrip())]
+    out, seen = [f"{pad}' （元: {body[i].strip()} … Next）← 回数が決まったループで作る欄を、1 つずつの欄に展開した"], set()
+    for v in vals:
+        nm = _const_text(nameexpr, var, v)
+        if nm is None or not re.fullmatch(r'"\w+"', nm) or nm.lower() in seen:
+            return None
+        seen.add(nm.lower())
+        out.append(f'{pad}With Me.Controls.Add("Forms.{kind}.1", {nm})')
+        for pr, ex in props:
+            val = _const_text(ex, var, v)
+            if val is None:
+                return None
+            if pr.lower() == 'caption' and re.fullmatch(r'-?\d+(?:\.\d+)?', val):
+                val = '"' + val + '"'
+            out.append(f'{pad}    .{pr} = {val}')
+        out.append(f'{pad}End With')
+    return out, j + 1
+
+
+def _unroll_control_loops(procs):
+    """回数が決まったループで作る欄（For i = 1 To 6 … Controls.Add(…, "btn" & i)）を 1 つずつの欄に展開する
+    （そのあと _absorb_controls_add が HTML に最初からある欄にする）。当てはまらないループはそのまま"""
+    out = {}
+    for pn, p in procs.items():
+        body, new, i, changed = p['body'], [], 0, False
+        while i < len(body):
+            got = _try_unroll(body, i)
+            if got:
+                new.extend(got[0])
+                i, changed = got[1], True
+            else:
+                new.append(body[i])
+                i += 1
+        out[pn] = dict(p, body=new) if changed else p
+    return out
 
 
 def _absorb_controls_add(procs, controls):
@@ -5326,7 +5446,7 @@ def cmd_html_form_from_userform(args):
     events = _canon_names(event_bodies(code), names)
     decls, procs = form_procs(code)
     procs = _canon_names(procs, names)
-    procs, added = _absorb_controls_add(procs, controls)
+    procs, added = _absorb_controls_add(_unroll_control_loops(procs), controls)
     controls = controls + added
     procs, controls = _absorb_multiline(procs, controls)
     names |= {c['name'] for c in added}

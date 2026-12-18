@@ -1205,6 +1205,40 @@ End Sub
 '''
 
 
+def test_fixed_count_loop_that_makes_controls_is_unrolled_and_absorbed():
+    body_with = [
+        '    Dim i As Long',
+        '    For i = 1 To 3',
+        '        With Me.Controls.Add("Forms.CommandButton.1", "btnDay" & i)',
+        '            .Caption = "日" & i',
+        '            .Left = 10 + (i - 1) * 50',
+        '            .Top = 40: .Width = 45',
+        '        End With',
+        '    Next i',
+    ]
+    body_set = [
+        '    For k = 1 To 2',
+        '        Set b = Me.Controls.Add("Forms.Label.1", "lbl" & CStr(k))',
+        '        b.Caption = k',
+        '        b.Top = k * 20',
+        '    Next',
+    ]
+    procs = {'UserForm_Initialize': {'kind': 'Sub', 'name': 'UserForm_Initialize', 'body': body_with},
+             'Sub2': {'kind': 'Sub', 'name': 'Sub2', 'body': body_set}}
+    unrolled = hf._unroll_control_loops(procs)
+    assert not any(ln.strip().startswith(('For ', 'Next')) for ln in unrolled['UserForm_Initialize']['body'])
+    out, added = hf._absorb_controls_add(unrolled, [])
+    got = {c['name']: c for c in added}
+    assert sorted(got) == ['btnDay1', 'btnDay2', 'btnDay3', 'lbl1', 'lbl2']
+    assert got['btnDay2']['caption'] == '日2' and got['btnDay2']['left'] == 60 and got['btnDay3']['left'] == 110
+    assert got['btnDay1']['top'] == 40 and got['btnDay1']['width'] == 45 and got['btnDay1']['type'] == 'CommandButton'
+    assert got['lbl2']['caption'] == '2' and got['lbl2']['top'] == 40
+    # 当てはまらないループ（回数が変数・中に他の文）はそのまま
+    keep = {'A': {'kind': 'Sub', 'name': 'A', 'body': ['    For i = 1 To n', '        With Me.Controls.Add("Forms.Label.1", "x" & i)', '        End With', '    Next i']},
+            'B': {'kind': 'Sub', 'name': 'B', 'body': ['    For i = 1 To 2', '        Debug.Print i', '        With Me.Controls.Add("Forms.Label.1", "y" & i)', '        End With', '    Next i']}}
+    assert hf._unroll_control_loops(keep) == keep
+
+
 def test_userform_window_height_double_click_and_runtime_label_move():
     """窓の地のダブルクリックで Me.Height を替える手・実行中に作る定数だけのラベルは、HTML に最初からある欄にする"""
     ctrls = [{'name': 'txtA', 'type': 'TextBox', 'left': 8, 'top': 8, 'width': 100, 'height': 205, 'value': '', 'multiline': True}]
