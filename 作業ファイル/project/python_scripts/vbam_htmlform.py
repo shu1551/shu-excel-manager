@@ -33,7 +33,7 @@ from urllib.parse import quote, urlencode
 from vbam_core import BACKUP_DIR, SCRIPT_DIR, call_log_write, check_vba_identifier, get_workbook
 
 MODULE_NAME = 'HtmlForm'
-MODULE_VERSION = '2026-12-18j'
+MODULE_VERSION = '2026-12-18k'
 TEMPLATE_FILE = 'htmlform_template.html'
 SHOT_FILE = os.path.join(SCRIPT_DIR, '_last_html_form.png')
 PART_MARK = '/* ===== HTMLフォームの部品'
@@ -49,7 +49,7 @@ _VBA_MODULE = r'''Attribute VB_Name = "HtmlForm"
 Option Explicit
 
 ' ============================================================
-'  HTMLフォーム（部品）  版: 2026-12-18j
+'  HTMLフォーム（部品）  版: 2026-12-18k
 '  HTML 1 ファイルを Edge の小さな窓で開き、入力された値を受け取る。
 '  Excel マネージャーの html-form-module が入れ、新しくする部品（ここは書き換えない）。
 '
@@ -117,21 +117,21 @@ Private 常駐 As Object, 見張りの時刻 As Date, 見張りの前の番号 A
 Private 開くときのIME As String, 頼みの窓 As LongPtr
 
 Public Function HTMLフォームを開く(ByVal HTMLのパス As String, ParamArray 渡すもの() As Variant) As Object
-    Dim 組 As Variant, 試し As String
+    Dim 組 As Variant, 試し As String, 子 As Boolean
 
     ' Excel マネージャーの html-form-test からの試しの頼み（1 回読んだら消す）
-    試し = 試しの値("Fill", True)
+    試し = 試しの頼み(子)
 
     組 = 渡すもの
     Set HTMLフォームを開く = 窓で受け取る(HTMLのパス, 組, 試し)
-    If Len(試し) > 0 Then 試しに書く "Result", HTMLフォームの結末
+    If Len(試し) > 0 And Not 子 Then 試しに書く "Result", HTMLフォームの結末
 End Function
 
 ' 渡すものを Dictionary（名前 → 値）で渡す形。欄が多いときに使う（行の継続 _ は 24 本までなので）。省くなら Nothing
 Public Function HTMLフォームを辞書で開く(ByVal HTMLのパス As String, Optional ByVal 渡すもの As Object = Nothing) As Object
-    Dim 組 As Variant, 鍵 As Variant, i As Long, 試し As String
+    Dim 組 As Variant, 鍵 As Variant, i As Long, 試し As String, 子 As Boolean
 
-    試し = 試しの値("Fill", True)
+    試し = 試しの頼み(子)
 
     If 渡すもの Is Nothing Then
         組 = Array()
@@ -146,7 +146,7 @@ Public Function HTMLフォームを辞書で開く(ByVal HTMLのパス As String
         Next 鍵
     End If
     Set HTMLフォームを辞書で開く = 窓で受け取る(HTMLのパス, 組, 試し)
-    If Len(試し) > 0 Then 試しに書く "Result", HTMLフォームの結末
+    If Len(試し) > 0 And Not 子 Then 試しに書く "Result", HTMLフォームの結末
 End Function
 
 ' 常駐（モードレス）で開く: 窓を開いてすぐ戻る（開けなければ False。理由は HTMLフォームの結末）。
@@ -809,6 +809,17 @@ Private Function 試しの値(ByVal 名前 As String, Optional ByVal 消す As B
     試しの値 = Trim$(行)
     If 消す Then Kill 先
 無い:
+End Function
+
+' 試しの頼み（Fill）を 1 回読んで消す。試しの最中（道具が口を渡している間）に、決定で開いた子の窓には Fill が無いので、
+' キャンセルで閉じる頼みを付ける（誰も閉じない子の窓を、マクロが待ち続けるのを防ぐ）。子の窓は結末（Result）を書かない
+Private Function 試しの頼み(ByRef 子 As Boolean) As String
+    試しの頼み = 試しの値("Fill", True)
+    子 = False
+    If Len(試しの頼み) = 0 And Len(試しの値("Port")) > 0 Then
+        試しの頼み = "__action=cancel"
+        子 = True
+    End If
 End Function
 
 Private Sub 試しに書く(ByVal 名前 As String, ByVal 値 As String)
@@ -1950,11 +1961,11 @@ def _cdp_get(port, path):
         return json.load(r)
 
 
-def _find_page(port, want):
-    """Edge の口から、URL が want に合う page の websocket の番地を探す（まだ無ければ None）"""
+def _find_page(port, want, skip=()):
+    """Edge の口から、URL が want に合う page の websocket の番地を探す（まだ無ければ None。skip は押し終えた窓）"""
     try:
         return next((t.get('webSocketDebuggerUrl') for t in _cdp_get(port, '/json/list')
-                     if t.get('type') == 'page' and want(t.get('url', ''))), None)
+                     if t.get('type') == 'page' and want(t.get('url', '')) and t.get('webSocketDebuggerUrl') not in skip), None)
     except (OSError, ValueError):
         return None
 
@@ -1965,16 +1976,23 @@ def _press_by_cdp(stop, info, port):
     ほかのアプリ（Claude など）が手前にいると効かない（どちらも 12/18 実機）。CDP の入力は押されたのと同じに数えられ、
     窓が手前に無くても届く。頼みの手順（__steps）があるときは、画面が次を受けられる（htmlFormReady）たびに
     押し、答えを info['answers'] に残す。送れなかったときは info['cdp_error'] に理由を残す"""
+    done = set()
     end = time.time() + 40
-    ws = None
-    while not stop.is_set() and time.time() < end and not ws:
-        ws = _find_page(port, lambda url: '__test=' in url)
+    while not stop.is_set() and time.time() < end:
+        ws = _find_page(port, lambda url: '__test=' in url, done)
         if not ws:
             stop.wait(0.2)
-    if not ws:
-        if not stop.is_set():
-            info['cdp_error'] = '試しの窓が Edge の口に出てきませんでした'
-        return
+            continue
+        done.add(ws)
+        _press_page(stop, info, ws)
+        end = time.time() + 20   # 決定で開いた子の窓（VBA が試しのキャンセルを付けて開く）も同じに押して閉じる
+    if not done and not stop.is_set():
+        info['cdp_error'] = '試しの窓が Edge の口に出てきませんでした'
+
+
+def _press_page(stop, info, ws):
+    """1 つの試しの窓に Ctrl+Enter を送る（_press_by_cdp が窓ごとに呼ぶ）"""
+    end = time.time() + 40
     key = {'modifiers': 2, 'windowsVirtualKeyCode': 13, 'code': 'Enter', 'key': 'Enter'}
     # 古い部品の画面には htmlFormReady が無い（undefined は押してよいに数える）
     # 答えは押せない間も読む（__close の答えはすぐ窓が閉じ、押せるようになるを待つと拾えない・12/18 実機）
