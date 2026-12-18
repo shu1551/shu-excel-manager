@@ -704,6 +704,22 @@ def test_userform_spin_label_click_and_allow_render():
     assert 'data-ctl="lbl" data-on="click:lbl_Click"' in doc and 'data-allow="48-57"' in doc
 
 
+def test_userform_mousemove_color_becomes_hover_and_reset_mousemove_is_dropped():
+    """MouseMove で色を定数に変えるだけなら画面の data-hover（Excel には頼まない）。元に戻す MouseMove は要らない"""
+    canon = {'btn': 'btn', 'txt': 'txt'}
+    got = hf._hover_assign(['    btn.BackColor = RGB(255, 230, 150)', '    Me.txt.Font.Bold = True'], 'btn', canon)
+    assert got == [('btn', 'BackColor', '9889535'), ('txt', 'Font.Bold', '1')]
+    assert hf._hover_assign(['.ForeColor = &HFF&'], 'btn', canon) == [('btn', 'ForeColor', '255')]
+    assert hf._hover_assign(['btn.BackColor = vbRed'], None, canon) == [('btn', 'BackColor', '255')]
+    assert hf._hover_assign(['btn.BackColor = x'], 'btn', canon) is None            # 定数でない
+    assert hf._hover_assign(['btn.Caption = "a"'], 'btn', canon) is None           # 字の差し替えは戻せない
+    assert hf._hover_assign(['btn.BackColor = vbRed', 'Call foo'], 'btn', canon) is None   # ほかの仕事がある
+    doc, _ = hf.userform_html('t', {'inside_width': 200, 'inside_height': 60},
+                              [{'name': 'btn', 'type': 'CommandButton', 'left': 8, 'top': 8, 'width': 60, 'height': 20, 'caption': '押'}],
+                              hover={'btn': [['btn', 'BackColor', '9889535']]})
+    assert 'data-hover="[[&quot;btn&quot;, &quot;BackColor&quot;, &quot;9889535&quot;]]"' in doc
+
+
 def test_userform_multipage_value_and_label_caption_move():
     """マルチページの今のページは隠し欄（読む・書く・Change）、ラベルの字は "名前.Caption"。
     On Error と IMEMode だけの MouseMove は要らない仕分けで、その IMEMode は開くときに合わせる"""

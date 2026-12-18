@@ -1207,6 +1207,17 @@ PART_SCRIPT = r'''<script>
     el.addEventListener('keypress', e => { if (!e.isComposing && e.charCode >= 32 && !inside(e.charCode)) e.preventDefault(); });
     el.addEventListener('input', e => { if (e.isComposing) return; const v = [...el.value].filter(ok).join(''); if (v !== el.value) el.value = v; });
   }
+  // マウスを乗せたときの見た目（元の MouseMove の「色や太字を変える」）: data-hover='[["名前","BackColor","値"],…]'。外れたら元に戻す（Excel には頼まない）
+  for (const el of form.querySelectorAll('[data-hover]')) {
+    const list = JSON.parse(el.dataset.hover);
+    let saved = null;
+    el.addEventListener('mouseenter', () => {
+      const names = [...new Set(list.map(([n]) => n))];
+      saved = [...document.querySelectorAll('[data-ctl]')].filter(b => names.includes(b.dataset.ctl)).map(b => [b, b.style.cssText]);
+      for (const [n, p, v] of list) prop(n + '.' + p, v);
+    });
+    el.addEventListener('mouseleave', () => { if (saved) for (const [b, css] of saved) b.style.cssText = css; saved = null; });
+  }
   document.addEventListener('keydown', e => {
     if (e.isComposing) return;  // 日本語の変換中の Enter・Esc は変換のためのもの
     if (e.key === 'Escape') send('CANCEL');
@@ -2501,12 +2512,12 @@ def _labels_for(group, ids):
     return out
 
 
-def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None):
+def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None, hover=None):
     """UserForm の配置（form_inspect.collect_controls に style・password・value などを足した物）→ (HTML, 写せなかった物)。
     位置は元のまま（pt → px）、フレームとマルチページは入れ子、ボタンは button_role の役にする。
     on は {欄の名前: 'change:頼み blur:頼み'}（写した Change・Exit などのイベント → data-on）、
     keys は {欄の名前: 'keydown:頼み:40,13:stop'}（写した KeyDown など → data-keys）"""
-    on, keys, allow = on or {}, keys or {}, allow or {}
+    on, keys, allow, hover = on or {}, keys or {}, allow or {}, hover or {}
     names = {c['name'] for c in controls if c.get('name')}
     page_of = {}
     for c in controls:
@@ -2545,7 +2556,8 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None
         v, k = on.get(c['name']), keys.get(c['name'])
         a = allow.get(c['name'])   # 元の KeyPress の「範囲の外の字は捨てる」（数字だけの欄など）
         return ((f' data-on="{_esc(v)}"' if v else '') + (f' data-keys="{_esc(k)}"' if k else '')
-                + (f' data-allow="{_esc(a)}"' if a else ''))
+                + (f' data-allow="{_esc(a)}"' if a else '')
+                + (f' data-hover="{_esc(json.dumps(hover[c["name"]], ensure_ascii=False))}"' if c['name'] in hover else ''))
 
     def ak(c):   # 元の Accelerator（Alt+字で押す・移る）
         a = str(c.get('accel') or '').strip()[:1]
@@ -2596,11 +2608,11 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None
                     cls = ' class="default"' if dflt else ''    # 元の Default は見た目も青い「決定」の形（開いたまま頼むボタンでも）
                     out.append(f'{pad}<button type="button" id="{i}"{cls} data-ask="{n}" data-ctl="{n}"{ev(c)}{dflt}{ak(c)}{box(c)}>{cap}</button>')
                 elif role == 'cancel':
-                    out.append(f'{pad}<button type="button" id="{i}" data-cancel data-ctl="{n}"{ak(c)}{box(c)}>{cap}</button>')
+                    out.append(f'{pad}<button type="button" id="{i}" data-cancel data-ctl="{n}"{ev(c)}{ak(c)}{box(c)}>{cap}</button>')
                 else:
                     cls = ' class="default"' if c['name'] == default else ''
                     dflt = ' data-default' if c['name'] == default else ''
-                    out.append(f'{pad}<button type="submit" id="{i}" data-ctl="{n}"{cls}{dflt}{ak(c)}{box(c)} '
+                    out.append(f'{pad}<button type="submit" id="{i}" data-ctl="{n}"{cls}{dflt}{ev(c)}{ak(c)}{box(c)} '
                                f'onclick="this.form.elements[\'{_PRESSED}\'].value=\'{n}\'">{cap}</button>')
             elif k == 'SpinButton':
                 horiz = float(c.get('width') or 0) > float(c.get('height') or 0)
@@ -2834,6 +2846,54 @@ def _key_cond_allowed(cond):
         if not drop:
             out.add(code)
     return out
+
+
+_VB_COLORS = {'vbblack': 0, 'vbred': 255, 'vbgreen': 65280, 'vbyellow': 65535, 'vbblue': 16711680,
+              'vbmagenta': 16711935, 'vbcyan': 16776960, 'vbwhite': 16777215}
+_HOVER_KINDS = ('CommandButton', 'Label', 'TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'OptionButton', 'ToggleButton')
+_HOVER_PROPS = ('BackColor', 'ForeColor', 'Font.Bold', 'Font.Italic', 'Font.Size', 'Font.Name', 'Visible')
+
+
+def _hover_value(prop, rhs):
+    """MouseMove で代入する「定数」を画面に渡す値の字に（色は Excel の数・真偽は 1/0・字の大きさ・名前）。定数でなければ None"""
+    r = rhs.strip()
+    if prop in ('Font.Bold', 'Font.Italic', 'Visible'):
+        return {'true': '1', 'false': '0'}.get(r.lower())
+    if prop == 'Font.Name':
+        m = re.fullmatch(r'"([^"]*)"', r)
+        return m.group(1) if m else None
+    if prop == 'Font.Size':
+        return r if re.fullmatch(r'\d+(?:\.\d+)?', r) else None
+    m = re.fullmatch(r'RGB\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)', r, re.I)
+    if m and all(int(x) < 256 for x in m.groups()):
+        return str(int(m.group(1)) + int(m.group(2)) * 256 + int(m.group(3)) * 65536)
+    m = re.fullmatch(r'&H([0-9A-F]+)&?', r, re.I)
+    if m:
+        return str(int(m.group(1), 16))
+    if re.fullmatch(r'\d+', r):
+        return r
+    return str(_VB_COLORS[r.lower()]) if r.lower() in _VB_COLORS else None
+
+
+def _hover_assign(body, owner, canon):
+    """MouseMove の中身が「色・太字・字の大きさ・表示を定数に変える」代入だけなら [(欄, 性質, 値), ...]。違えば None
+    owner は代入先の名前を省いたとき（`.BackColor = …`）の欄。Me. は付けても付けなくてもよい"""
+    out = []
+    for ln in _logical(body):
+        x = ln.strip()
+        if not x or x.startswith("'"):
+            continue
+        m = re.fullmatch(r'(?:Me\s*\.\s*)?(?:(\w+)\s*)?\.\s*' + _PROP_RX + r'\s*=\s*(.+?)\s*(?:\'.*)?', x, re.I) \
+            or re.fullmatch(r'(?:Me\s*\.\s*)?(\w+)\s*\.\s*' + _PROP_RX + r'\s*=\s*(.+?)\s*(?:\'.*)?', x, re.I)
+        if not m:
+            return None
+        name = canon.get((m.group(1) or owner or '').lower())
+        prop = next((p for p in _HOVER_PROPS if re.sub(r'\s+', '', m.group(2)).lower() == p.lower()), None)
+        val = _hover_value(prop, m.group(3)) if prop else None
+        if not name or val is None:
+            return None
+        out.append((name, prop, val))
+    return out or None
 
 
 def _needless(body):
@@ -4070,6 +4130,26 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
             n = low.get(f"{c['name']}_DblClick".lower())
             if n and move(n, 'ask'):
                 field_events.append((c['name'], 'dblclick', n))
+    # MouseMove で色・太字などを定数に変えるだけのものは、画面で（Excel に頼まずに）乗せたら変えて外れたら戻す。
+    # 窓全体・枠の MouseMove が同じ物を元に戻す代入だけなら、外れたら戻る動きに含まれるので要らない
+    hover, hover_procs, reset_procs = {}, [], []
+    for n in procs:
+        m = re.fullmatch(r'(\w+)_MouseMove', n, re.I)
+        if not m or not _is_event(n, ctx.kinds):
+            continue
+        own = ctx.canon.get(m.group(1).lower())
+        if own and uf_kind(next(c for c in controls if c['name'] == own)) in _HOVER_KINDS:
+            got = _hover_assign(procs[n]['body'], own, ctx.canon)
+            if got:
+                hover.setdefault(own, []).extend([list(g) for g in got])
+                hover_procs.append(n)
+    covered = {(g[0], g[1]) for gs in hover.values() for g in gs}
+    for n in procs:
+        m = re.fullmatch(r'(\w+)_MouseMove', n, re.I)
+        if m and n not in hover_procs and _is_event(n, ctx.kinds) and covered:
+            got = _hover_assign(procs[n]['body'], None, ctx.canon)
+            if got and all((g[0], g[1]) in covered for g in got):
+                reset_procs.append(n)
     needless = [n for n in procs if re.search(r'_Mouse(?:Move|Down|Up)$', n, re.I) and _is_event(n, ctx.kinds)
                 and _needless(procs[n]['body'])]
     for n in _CLOSERS:
@@ -4115,7 +4195,8 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
     closers = [n for n in _CLOSERS if n in moved]
     asking = bool(asked or field_events or key_events)
     report.update(moved=list(moved), notes=notes, lists=lists, events=on, field_events=field_events,
-                  keys=keys, key_events=key_events, needless=needless, allow=allow, allow_procs=allow_procs)
+                  keys=keys, key_events=key_events, needless=needless, allow=allow, allow_procs=allow_procs,
+                  hover=hover, hover_procs=hover_procs, reset_procs=reset_procs)
 
     def closing(how):   # 窓が閉じたときに元の QueryClose・Terminate を呼ぶ行（値・答え は呼ぶ前に決めておく）
         return [f"UserForm_QueryClose HF_閉じ止め, {how}   ' 元の UserForm_QueryClose（下に写した。閉じるのは止められない）"
@@ -4494,7 +4575,7 @@ def cmd_html_form_from_userform(args):
     report = {}
     vba = userform_macro(module, macro, answer, html_file, comp.Name, owner.Name if owner else wb.Name,
                          controls, asks, events, closed, procs, decls, report)
-    doc, skipped = userform_html(title, info, controls, asks, report.get('events'), report.get('keys'), report.get('allow'))
+    doc, skipped = userform_html(title, info, controls, asks, report.get('events'), report.get('keys'), report.get('allow'), report.get('hover'))
     try:
         vba.encode('cp932')
     except UnicodeEncodeError as e:
@@ -4570,6 +4651,11 @@ def cmd_html_form_from_userform(args):
     if report.get('allow_procs'):
         print('欄の字の制限: ' + '・'.join(f'{k}（字コード {v}）' for k, v in report['allow'].items())
               + ' を、画面で打てない字を捨てる形で写した（元の KeyPress。Excel には頼まない）')
+    if report.get('hover'):
+        print('マウスを乗せたときの見た目: ' + '・'.join(f"{n}（{'・'.join(f'{g[0]}.{g[1]}' for g in gs)}）" for n, gs in report['hover'].items())
+              + ' を、画面で乗せたときに変えて外れたときに戻す形で写した（元の MouseMove。Excel には頼まない）')
+    if report.get('reset_procs'):
+        print(f"元に戻す MouseMove: {'・'.join(report['reset_procs'])}（乗せたときの見た目は外れたときに自分で戻るので、写さない）")
     if report.get('needless'):
         print(f"要らないイベント: {'・'.join(report['needless'])}（HTML の窓では一覧のホイールがそのまま効き、"
               "IME は窓が開いたときに Excel が合わせる）")
@@ -4611,7 +4697,8 @@ def cmd_html_form_from_userform(args):
     pressed = {c['name'] + '_Click' for c in controls if uf_kind(c) == 'CommandButton'}
     others = sorted(n for n in procs if _is_event(n, names) and n not in report['moved']
                     and n != 'UserForm_Initialize' and n not in pressed and n not in report.get('needless', [])
-                    and n not in report.get('allow_procs', []))
+                    and n not in report.get('allow_procs', []) and n not in report.get('hover_procs', [])
+                    and n not in report.get('reset_procs', []))
     if others:
         print(f"移していないイベント: {'・'.join(others[:12])}{' ほか' if len(others) > 12 else ''}（KeyPress・MouseMove などは HTML の script で）")
     if resident:
