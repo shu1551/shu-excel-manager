@@ -1201,9 +1201,10 @@ PART_SCRIPT = r'''<script>
   }
   // 欄に入れてよい字の範囲（元の KeyPress の「範囲の外は KeyAscii = 0」）: data-allow="48-57"。打てない字を捨てる（貼り付けも）
   for (const el of form.querySelectorAll('[data-allow]')) {
-    const [lo, hi] = el.dataset.allow.split('-').map(Number);
-    const ok = ch => { const c = ch.charCodeAt(0); return c < 32 || (c >= lo && c <= hi); };
-    el.addEventListener('keypress', e => { if (!e.isComposing && e.charCode >= 32 && !(e.charCode >= lo && e.charCode <= hi)) e.preventDefault(); });
+    const spans = el.dataset.allow.split(',').map(s => s.split('-').map(Number)).map(([lo, hi]) => [lo, hi === undefined ? lo : hi]);
+    const inside = c => spans.some(([lo, hi]) => c >= lo && c <= hi);
+    const ok = ch => { const c = ch.charCodeAt(0); return c < 32 || inside(c); };
+    el.addEventListener('keypress', e => { if (!e.isComposing && e.charCode >= 32 && !inside(e.charCode)) e.preventDefault(); });
     el.addEventListener('input', e => { if (e.isComposing) return; const v = [...el.value].filter(ok).join(''); if (v !== el.value) el.value = v; });
   }
   document.addEventListener('keydown', e => {
@@ -2776,21 +2777,63 @@ def _key_codes(body):
 
 
 def _key_allow(body):
-    """KeyPress の中身が「範囲の外の字は KeyAscii = 0 で捨てる」だけなら (最小, 最大)（数字だけの欄など）。違えば None"""
+    """KeyPress の中身が「打てない字は KeyAscii = 0 で捨てる」だけなら、打てる字コードの範囲 [(最小, 最大), ...]（数字だけ・数字と小数点だけの欄など）。違えば None。
+    条件式（KeyAscii の比較と And・Or・Not）は字コードごとに評価して範囲にまとめる。Select Case KeyAscii の Case 一覧も同じ"""
     lines = [_mask(ln.strip())[0].strip() for ln in _logical(body)]
     lines = [x for x in lines if x and not x.startswith("'")]
-    head = (r'If\s+\(?\s*KeyAscii\s*<\s*(\d+)\s+Or\s+KeyAscii\s*>\s*(\d+)\s*\)?(?:\s+And\s+KeyAscii\s*<>\s*8)?\s+Then')
-    head2 = r'If\s+Not\s*\(\s*KeyAscii\s*>=\s*(\d+)\s+And\s+KeyAscii\s*<=\s*(\d+)\s*\)(?:\s+And\s+KeyAscii\s*<>\s*8)?\s+Then'
-    span, zero = None, False
+    allowed, zero, seen_if, in_case = None, False, False, None
     for x in lines:
-        m = re.fullmatch(head + r'\s*(KeyAscii\s*=\s*0)?', x, re.I) or re.fullmatch(head2 + r'\s*(KeyAscii\s*=\s*0)?', x, re.I)
-        if m and span is None:
-            span, zero = (int(m.group(1)), int(m.group(2))), zero or bool(m.group(3))
+        m = re.fullmatch(r'If\s+(.+?)\s+Then(?:\s+(KeyAscii\s*=\s*0))?', x, re.I)
+        c = re.fullmatch(r'Case\s+(.+)', x, re.I)
+        if m and not seen_if and in_case is None:
+            ok = _key_cond_allowed(m.group(1))
+            if ok is None:
+                return None
+            allowed, seen_if, zero = ok, True, zero or bool(m.group(2))
+        elif re.fullmatch(r'Select\s+Case\s+KeyAscii', x, re.I) and allowed is None and in_case is None:
+            in_case = set()
+        elif c and in_case is not None and re.fullmatch(r'else', c.group(1), re.I):
+            allowed, in_case = in_case, False
+        elif c and in_case is not None and in_case is not False:
+            for part in c.group(1).split(','):
+                r = re.fullmatch(r'\s*(\d+)(?:\s+To\s+(\d+))?\s*', part, re.I)
+                if not r:
+                    return None
+                in_case |= set(range(int(r.group(1)), int(r.group(2) or r.group(1)) + 1))
         elif re.fullmatch(r'KeyAscii\s*=\s*0', x, re.I):
             zero = True
-        elif not re.fullmatch(r'End\s+If|On\s+Error\b.*', x, re.I):
+        elif not re.fullmatch(r'End\s+(If|Select)|On\s+Error\b.*', x, re.I):
             return None
-    return span if span and zero and span[0] <= span[1] else None
+    if not allowed or not zero:
+        return None
+    codes = sorted(c for c in allowed if 32 <= c < 127)
+    if not codes or any(c > 127 for c in allowed):
+        return None     # 画面で表せるのは半角の字コードだけ
+    spans = []
+    for c in codes:
+        if spans and spans[-1][1] == c - 1:
+            spans[-1] = (spans[-1][0], c)
+        else:
+            spans.append((c, c))
+    return spans
+
+
+def _key_cond_allowed(cond):
+    """「この条件が真なら字を捨てる」の条件式で、捨てられない字コードの集合（半角 32-126 と全角側の見本 200 で評価）。読めない式は None"""
+    toks = re.findall(r'KeyAscii|\d+|<>|<=|>=|[<>=()]|And|Or|Not', cond, re.I)
+    if ''.join(toks).replace(' ', '').lower() != re.sub(r'\s+', '', cond).lower():
+        return None
+    py = {'<>': '!=', '=': '==', 'and': ' and ', 'or': ' or ', 'not': ' not '}
+    expr = ' '.join(py.get(t.lower(), t) for t in toks)
+    out = set()
+    for code in list(range(32, 127)) + [200]:
+        try:
+            drop = eval(expr.replace('KeyAscii', str(code)), {'__builtins__': {}}, {})
+        except Exception:
+            return None
+        if not drop:
+            out.add(code)
+    return out
 
 
 def _needless(body):
@@ -4014,10 +4057,10 @@ def userform_macro(module, macro, answer, html_file, form, book, controls, asks=
                 n = low.get(f"{c['name']}_{ev}".lower())
                 if not n:
                     continue
-                codes, stop = _key_codes(procs[n]['body'])
-                span = None if codes else _key_allow(procs[n]['body'])
-                if span and dom == 'keypress':     # 「範囲の外の字は捨てる」だけの KeyPress は、画面で捨てる（Excel には頼まない）
-                    allow[c['name']] = f'{span[0]}-{span[1]}'
+                span = _key_allow(procs[n]['body']) if dom == 'keypress' else None
+                codes, stop = ([], False) if span else _key_codes(procs[n]['body'])
+                if span:     # 「範囲の外の字は捨てる」だけの KeyPress は、画面で捨てる（Excel には頼まない）
+                    allow[c['name']] = ','.join(f'{a}-{b}' if a != b else str(a) for a, b in span)
                     allow_procs.append(n)
                 elif not codes:
                     notes.append((n, '（手続きごと）', 'どのキーでも動く（打つたびに Excel に頼むことになる）ので移さない'))

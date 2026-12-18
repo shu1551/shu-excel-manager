@@ -7311,13 +7311,13 @@ Sub 選んだ列の右に構成比列を足す()
 
     ' 選んだ列のうち数の列を使う（課名と金額を選んだとき・文字の列を選んだときに #VALUE! を作らない）。
     ' 数の列を選んでいなければ、表の右端の数の列を使う。数の列が無ければ何もしない（2026-09-22）
-    Dim ar As Range, nnum As Long, nAll As Long, rr As Long, cc As Long
+    Dim ar As Range, nNum As Long, nAll As Long, rr As Long, cc As Long
     selCol = 0
     For Each ar In Selection.Areas
         For cc = ar.Column To ar.Column + ar.Columns.Count - 1
             If selCol = 0 And cc >= urFirstCol And cc <= urLastCol Then
                 GoSub 数の列か
-                If nAll > 0 And nnum >= nAll * 0.6 Then selCol = cc
+                If nAll > 0 And nNum >= nAll * 0.6 Then selCol = cc
             End If
         Next cc
     Next ar
@@ -7325,7 +7325,7 @@ Sub 選んだ列の右に構成比列を足す()
         For cc = urLastCol To urFirstCol Step -1
             If selCol = 0 Then
                 GoSub 数の列か
-                If nAll > 0 And nnum >= nAll * 0.6 Then selCol = cc
+                If nAll > 0 And nNum >= nAll * 0.6 Then selCol = cc
             End If
         Next cc
     End If
@@ -7480,7 +7480,7 @@ CleanUp:
 
 数の列か:
     ' cc 列の見出しの下が数の値かを数える（nNum/nAll）
-    nnum = 0: nAll = 0
+    nNum = 0: nAll = 0
     Dim ccRel As Long
     ccRel = cc - urFirstCol + 1
     For rr = hdrRow + 1 To urLastRow
@@ -7491,7 +7491,7 @@ CleanUp:
         If Not isEmpty(cVal) Then
             nAll = nAll + 1
             If VarType(cVal) = vbDouble Or VarType(cVal) = vbCurrency Or (IsNumeric(cVal) And セルの字(cVal) <> "") Then
-                nnum = nnum + 1
+                nNum = nNum + 1
             End If
         End If
     Next rr
@@ -7574,12 +7574,12 @@ Sub 選んだ2列の増減額と増減率を足す()
     End If
 
     ' 2 列とも数の列でなければ何もしない（課名と金額を選んで #VALUE! を並べた。2026-09-22）
-    Dim chkC As Variant, rr As Long, nnum As Long, nAll As Long
+    Dim chkC As Variant, rr As Long, nNum As Long, nAll As Long
     Dim chkCol As Long, chkColRel As Long, rRel As Long, cVal As Variant
     For Each chkC In Array(sel1.Column, sel2.Column)
         chkCol = CLng(chkC)
         chkColRel = chkCol - urLeft + 1
-        nnum = 0: nAll = 0
+        nNum = 0: nAll = 0
         If chkColRel >= 1 And chkColRel <= nURCols Then
             For rr = hdrRow + 1 To urLast
                 rRel = rr - urTop + 1
@@ -7588,13 +7588,13 @@ Sub 選んだ2列の増減額と増減率を足す()
                     If Not isEmpty(cVal) And Not IsError(cVal) Then
                         nAll = nAll + 1
                         If VarType(cVal) = vbDouble Or VarType(cVal) = vbCurrency Or (IsNumeric(cVal) And セルの字(cVal) <> "") Then
-                            nnum = nnum + 1
+                            nNum = nNum + 1
                         End If
                     End If
                 End If
             Next rr
         End If
-        If nAll = 0 Or nnum < nAll * 0.6 Then GoTo CleanUp
+        If nAll = 0 Or nNum < nAll * 0.6 Then GoTo CleanUp
     Next chkC
 
     ' 本文の最終行
@@ -7911,13 +7911,13 @@ Sub 選んだ列の上位5件を右に抜き出す()
     hdrRow = Selection.Cells(1, 1).Row
     ' 選んだ列のうち数の列を使う。数の列を選んでいなければ表の右端の数の列。無ければ何もしない
     ' （番号・課名の列で LARGE を組んで #NUM! を並べた。2026-09-22）
-    Dim ar As Object, rr As Long, nnum As Long, nAll As Long
+    Dim ar As Object, rr As Long, nNum As Long, nAll As Long
     selCol = 0
     For Each ar In Selection.Areas
         For c = ar.Column To ar.Column + ar.Columns.Count - 1
             If selCol = 0 Then
                 GoSub 数の列か
-                If nAll > 0 And nnum >= nAll * 0.6 Then selCol = c
+                If nAll > 0 And nNum >= nAll * 0.6 Then selCol = c
             End If
         Next c
     Next ar
@@ -7925,7 +7925,7 @@ Sub 選んだ列の上位5件を右に抜き出す()
         For c = ur.Column + ur.Columns.Count - 1 To ur.Column Step -1
             If selCol = 0 Then
                 GoSub 数の列か
-                If nAll > 0 And nnum >= nAll * 0.6 Then selCol = c
+                If nAll > 0 And nNum >= nAll * 0.6 Then selCol = c
             End If
         Next c
     End If
@@ -8069,11 +8069,11 @@ colLetter:
 
 数の列か:
     ' c 列の見出しの下が数の値かを数える（nNum/nAll）
-    nnum = 0: nAll = 0
+    nNum = 0: nAll = 0
     For rr = hdrRow + 1 To ur.Row + ur.rows.Count - 1
         If Not isEmpty(ws.Cells(rr, c).Value) And Not IsError(ws.Cells(rr, c).Value) Then
             nAll = nAll + 1
-            If VarType(ws.Cells(rr, c).Value) = vbDouble Or VarType(ws.Cells(rr, c).Value) = vbCurrency Then nnum = nnum + 1
+            If VarType(ws.Cells(rr, c).Value) = vbDouble Or VarType(ws.Cells(rr, c).Value) = vbCurrency Then nNum = nNum + 1
         End If
     Next rr
     Return
@@ -8353,14 +8353,14 @@ Sub 選んだ列の右に順位列を足す()
     Dim hdrRow As Long
     hdrRow = Selection.Cells(1, 1).Row
     ' 選んだ列のうち数の列を使う。数の列を選んでいなければ表の右端の数の列。無ければ何もしない（文字の列に RANK を書いて #VALUE! を並べた。2026-09-22）
-    Dim urS As Range, ar As Range, cc As Long, rr As Long, nnum As Long, nAll As Long
+    Dim urS As Range, ar As Range, cc As Long, rr As Long, nNum As Long, nAll As Long
     Set urS = ws.UsedRange
     selCol = 0
     For Each ar In Selection.Areas
         For cc = ar.Column To ar.Column + ar.Columns.Count - 1
             If selCol = 0 Then
                 GoSub 数の列か
-                If nAll > 0 And nnum >= nAll * 0.6 Then selCol = cc
+                If nAll > 0 And nNum >= nAll * 0.6 Then selCol = cc
             End If
         Next cc
     Next ar
@@ -8368,7 +8368,7 @@ Sub 選んだ列の右に順位列を足す()
         For cc = urS.Column + urS.Columns.Count - 1 To urS.Column Step -1
             If selCol = 0 Then
                 GoSub 数の列か
-                If nAll > 0 And nnum >= nAll * 0.6 Then selCol = cc
+                If nAll > 0 And nNum >= nAll * 0.6 Then selCol = cc
             End If
         Next cc
     End If
@@ -8474,11 +8474,11 @@ NextRow:
 
 数の列か:
     ' cc 列の見出しの下が数の値かを数える（nNum/nAll）
-    nnum = 0: nAll = 0
+    nNum = 0: nAll = 0
     For rr = hdrRow + 1 To 表の本文の最終行(ws)
         If Not isEmpty(ws.Cells(rr, cc).Value) And Not IsError(ws.Cells(rr, cc).Value) Then
             nAll = nAll + 1
-            If VarType(ws.Cells(rr, cc).Value) = vbDouble Or VarType(ws.Cells(rr, cc).Value) = vbCurrency Then nnum = nnum + 1
+            If VarType(ws.Cells(rr, cc).Value) = vbDouble Or VarType(ws.Cells(rr, cc).Value) = vbCurrency Then nNum = nNum + 1
         End If
     Next rr
     Return
@@ -8640,13 +8640,13 @@ Sub 選んだ列の度数分布表を右に作る()
     Dim ur As Range
     Set ur = ws.UsedRange
     ' 選んだ列のうち数の列を使う。数の列を選んでいなければ表の右端の数の列。無ければ何もしない（2026-09-22）
-    Dim ar As Range, rr As Long, nnum As Long, nAll As Long, cs As Long
+    Dim ar As Range, rr As Long, nNum As Long, nAll As Long, cs As Long
     selCol = 0
     For Each ar In Selection.Areas
         For cs = ar.Column To ar.Column + ar.Columns.Count - 1
             If selCol = 0 Then
                 GoSub 数の列か
-                If nAll > 0 And nnum >= nAll * 0.6 Then selCol = cs
+                If nAll > 0 And nNum >= nAll * 0.6 Then selCol = cs
             End If
         Next cs
     Next ar
@@ -8654,7 +8654,7 @@ Sub 選んだ列の度数分布表を右に作る()
         For cs = ur.Column + ur.Columns.Count - 1 To ur.Column Step -1
             If selCol = 0 Then
                 GoSub 数の列か
-                If nAll > 0 And nnum >= nAll * 0.6 Then selCol = cs
+                If nAll > 0 And nNum >= nAll * 0.6 Then selCol = cs
             End If
         Next cs
     End If
@@ -8832,11 +8832,11 @@ Sub 選んだ列の度数分布表を右に作る()
 
 数の列か:
     ' cs 列の見出しの下が数の値かを数える（合計行の式も数に数える）
-    nnum = 0: nAll = 0
+    nNum = 0: nAll = 0
     For rr = hdrRow + 1 To 表の本文の最終行(ws)
         If Not isEmpty(ws.Cells(rr, cs).Value) And Not IsError(ws.Cells(rr, cs).Value) Then
             nAll = nAll + 1
-            If VarType(ws.Cells(rr, cs).Value) = vbDouble Or VarType(ws.Cells(rr, cs).Value) = vbCurrency Then nnum = nnum + 1
+            If VarType(ws.Cells(rr, cs).Value) = vbDouble Or VarType(ws.Cells(rr, cs).Value) = vbCurrency Then nNum = nNum + 1
         End If
     Next rr
     Return

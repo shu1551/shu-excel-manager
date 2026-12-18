@@ -102,7 +102,7 @@ Sub 表の仕上げ()
     '   見出し＝水色の塗り・太字・中央／番号とコードの列＝中央／日付＝左で yyyy/m/d／
     '   数＝右で #,##0（率・年・% の列は触らない）／そのほかの文字＝左／細い格子の罫線・上下中央・列幅 6～60
     Dim r As Range, c As Long, rr As Long, hname As String
-    Dim nnum As Long, nDate As Long, nAll As Long, v As Variant
+    Dim nNum As Long, nDate As Long, nAll As Long, v As Variant
     If m仕上げ範囲 Is Nothing Then Exit Sub
     Set r = m仕上げ範囲
     If r.rows.Count < 1 Then Set m仕上げ範囲 = Nothing: Exit Sub
@@ -135,7 +135,7 @@ Sub 表の仕上げ()
     End If
     For c = r.Column To r.Column + r.Columns.Count - 1
         hname = CStr(r.Worksheet.Cells(r.Row, c).Value)
-        nnum = 0: nDate = 0: nAll = 0
+        nNum = 0: nDate = 0: nAll = 0
         For rr = r.Row + 1 To r.Row + r.rows.Count - 1
             v = r.Worksheet.Cells(rr, c).Value
             If Not isEmpty(v) And Not IsError(v) Then
@@ -143,7 +143,7 @@ Sub 表の仕上げ()
                 If VarType(v) = vbDate Then
                     nDate = nDate + 1
                 ElseIf VarType(v) = vbDouble Or VarType(v) = vbCurrency Then
-                    nnum = nnum + 1
+                    nNum = nNum + 1
                 End If
             End If
         Next rr
@@ -153,7 +153,7 @@ Sub 表の仕上げ()
             ElseIf nAll > 0 And nDate >= nAll * 0.6 Then
                 .HorizontalAlignment = xlLeft
                 .NumberFormat = "yyyy/m/d"
-            ElseIf nAll > 0 And nnum >= nAll * 0.6 Then
+            ElseIf nAll > 0 And nNum >= nAll * 0.6 Then
                 .HorizontalAlignment = xlRight
                 If InStr(hname, "率") = 0 And InStr(hname, "年") = 0 And InStr(hname, "%") = 0 And InStr(hname, "順位") = 0 Then .NumberFormat = "#,##0"
             Else

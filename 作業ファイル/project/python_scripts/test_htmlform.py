@@ -679,10 +679,15 @@ def test_key_allow_recognizes_only_the_range_discard_idiom():
     ok = ['Private Sub t_KeyPress(ByVal KeyAscii As MSForms.ReturnInteger)',
           '    If KeyAscii < 48 Or KeyAscii > 57 Then KeyAscii = 0',
           'End Sub']
-    assert hf._key_allow(ok[1:2]) == (48, 57)
-    assert hf._key_allow(['If (KeyAscii < 48 Or KeyAscii > 57) And KeyAscii <> 8 Then', 'KeyAscii = 0', 'End If']) == (48, 57)
+    assert hf._key_allow(ok[1:2]) == [(48, 57)]
+    assert hf._key_allow(['If (KeyAscii < 48 Or KeyAscii > 57) And KeyAscii <> 8 Then', 'KeyAscii = 0', 'End If']) == [(48, 57)]
     assert hf._key_allow(['If KeyAscii = 13 Then Call x']) is None          # これはキーの頭の扱い
     assert hf._key_allow(['If KeyAscii < 48 Or KeyAscii > 57 Then KeyAscii = 0', 'Beep']) is None   # ほかの仕事がある
+    # 数字と小数点だけ（Not の形・And <> の形・Select Case の形）
+    assert hf._key_allow(['If Not (KeyAscii >= 48 And KeyAscii <= 57 Or KeyAscii = 46) Then KeyAscii = 0']) == [(46, 46), (48, 57)]
+    assert hf._key_allow(['If (KeyAscii < 48 Or KeyAscii > 57) And KeyAscii <> 46 And KeyAscii <> 8 Then KeyAscii = 0']) == [(46, 46), (48, 57)]
+    assert hf._key_allow(['Select Case KeyAscii', 'Case 48 To 57, 46, 8', 'Case Else', 'KeyAscii = 0', 'End Select']) == [(46, 46), (48, 57)]
+    assert hf._key_allow(['If KeyAscii < 48 Or KeyAscii > Len(x) Then KeyAscii = 0']) is None   # 式が読めない
 
 
 def test_userform_spin_label_click_and_allow_render():

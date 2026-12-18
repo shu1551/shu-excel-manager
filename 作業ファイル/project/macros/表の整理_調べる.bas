@@ -3202,7 +3202,7 @@ Sub 同じ形の表のシートを一覧にする()
     Dim wb As Workbook, sh As Object, out As Worksheet, old As Object
     Dim nM As String, nm0 As String, kk As Long, r As Long, rT As Long, j As Long, i As Long, hR As Long, nc As Long
     Dim ur As Range, hrow As Long, v As Variant, s As String, n As Long, a As Long, b As Long, common As Long, sim As Double
-    Dim nms() As String, dic() As Object, rowsN() As Long, k As Variant, 差A As String, 差B As String, cA As Long, cB As Long
+    Dim nms() As String, dic() As Object, rowsN() As Long, k As Variant, 差A As String, 差B As String, cA As Long, cb As Long
     On Error GoTo 失敗
     Set wb = ActiveWorkbook
     For Each sh In wb.Worksheets
@@ -3274,7 +3274,7 @@ Sub 同じ形の表のシートを一覧にする()
             Next k
             If dic(a).Count + dic(b).Count - common > 0 Then sim = common / (dic(a).Count + dic(b).Count - common) Else sim = 0
             If common >= 3 And sim >= 0.6 Then
-                差A = "": 差B = "": cA = 0: cB = 0
+                差A = "": 差B = "": cA = 0: cb = 0
                 For Each k In dic(a).keys
                     If Not dic(b).exists(k) Then
                         cA = cA + 1
@@ -3283,8 +3283,8 @@ Sub 同じ形の表のシートを一覧にする()
                 Next k
                 For Each k In dic(b).keys
                     If Not dic(a).exists(k) Then
-                        cB = cB + 1
-                        If cB <= 6 Then 差B = 差B & IIf(Len(差B) > 0, "、", "") & k
+                        cb = cb + 1
+                        If cb <= 6 Then 差B = 差B & IIf(Len(差B) > 0, "、", "") & k
                     End If
                 Next k
                 r = r + 1
