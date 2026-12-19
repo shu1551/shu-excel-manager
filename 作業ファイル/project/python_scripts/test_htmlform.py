@@ -217,15 +217,15 @@ def test_userform_themes_change_look_but_not_layout_and_large_zooms_the_window()
     none, _ = hf.userform_html('登録', info, _uf_controls(), ['btn引く'], theme='standard')
     assert std == none and 'テーマ' not in std                      # 既定は今までどおり
     big, _ = hf.userform_html('登録', info, _uf_controls(), ['btn引く'], theme='large')
-    assert '.uf { zoom: 1.3; }' in big and 'data-width="520" data-height="312"' in big   # 400×1.3、240×1.3
-    assert 'style="width:400px;height:240px"' in big                        # 欄を置く枠の大きさは元のまま（拡大は zoom）
+    assert '.uf { zoom: 0.975; }' in big and 'data-width="380" data-height="234"' in big   # 390×0.75×1.3、240×0.75×1.3
+    assert 'style="width:390px;height:240px"' in big                        # 欄を置く枠の大きさは元のまま（拡大は zoom）。右は左の余白だけ残して詰める
     assert 'left:16px;top:21px' in big                                    # 欄の位置も元のまま
     for name in ('compact', 'calm'):
         doc, _ = hf.userform_html('登録', info, _uf_controls(), ['btn引く'], theme=name)
-        assert f'テーマ: {name}' in doc and '.uf { zoom' not in doc and 'data-width="400"' in doc
+        assert f'テーマ: {name}' in doc and '.uf { zoom: 0.75; }' in doc and 'data-width="292"' in doc
     odd, _ = hf.userform_html('登録', info, _uf_controls(), ['btn引く'], theme='ありません')
     assert odd == std                                                      # 知らない名前は既定の見た目
-    assert set(hf._THEMES) == {'standard', 'compact', 'calm', 'large'}
+    assert set(hf._THEMES) == {'standard', 'compact', 'calm', 'large', 'dark', 'modern', 'wine', 'blue', 'green', 'cream', 'brown', 'purple'}
 
 
 def test_userform_to_html_keeps_layout_names_and_roles():
@@ -236,11 +236,19 @@ def test_userform_to_html_keeps_layout_names_and_roles():
     assert doc.index('class="frame"') < doc.index('value="opt正"') < doc.index('name="chk済"')   # フレームの中
     assert 'data-ask="btn引く"' in doc and 'data-cancel' in doc and 'class="default"' in doc
     assert '<input type="hidden" name="押したボタン" value="btn保存">' in doc
-    assert 'data-width="400" data-height="240"' in doc and 'height:24px;display:none">隠' in doc   # 知らせの帯は重ねるので高さに足さない
+    assert 'data-width="292" data-height="180"' in doc and 'height:24px;display:none">隠' in doc   # 知らせの帯は重ねるので高さに足さない（窓は元の 0.75 倍）
     assert '[data-message]:empty { display: none; }' in doc
     # 元のフォームの下の余りは、そのフォームの左の余白（12pt＝16px）だけ残して詰める
     tall, _ = hf.userform_html('登録', {'inside_width': 300, 'inside_height': 300}, _uf_controls(), ['btn引く'])
-    assert 'data-height="248"' in tall and 'style="width:400px;height:248px"' in tall
+    assert 'data-height="186"' in tall and 'style="width:390px;height:248px"' in tall
+    # 元の色: フォームの地・付けた色のボタンは写し、システムの色のボタンは銀色のまま
+    assert hf.ole_hex(0xDCCEC2) == ('#c2cedc', False) and hf.ole_hex(-2147483633) == ('#f0f0f0', True)
+    assert hf.ole_hex(-2147483645) == ('#bfcddb', True)
+    ctl = _uf_controls()
+    ctl[5].update(back='#f0f0f0', back_sys=True)
+    ctl[6].update(back='#ffcc00', back_sys=False)
+    col, _ = hf.userform_html('登録', {'inside_width': 300, 'inside_height': 180, 'back': '#c2cedc'}, ctl, ['btn引く'])
+    assert 'body, .frame > .cap { background: #c2cedc; }' in col and 'background:#ffcc00' in col and 'background:#f0f0f0' not in col
     events = hf.event_bodies('Private Sub btn保存_Click()\n    Range("A1").Value = Me.txt名前.Value\nEnd Sub\n'
                              'Private Sub UserForm_Initialize()\n    Me.txt名前.Value = "x"\nEnd Sub\n')
     vba = hf.userform_macro('HF_登録', '登録をHTMLで開く', '登録の応答', '登録.html', '登録', 'b.xlsm',

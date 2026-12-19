@@ -33,7 +33,7 @@ from urllib.parse import quote, urlencode
 from vbam_core import BACKUP_DIR, SCRIPT_DIR, call_log_write, check_vba_identifier, get_workbook
 
 MODULE_NAME = 'HtmlForm'
-MODULE_VERSION = '2026-12-18k'
+MODULE_VERSION = '2026-12-19b'
 TEMPLATE_FILE = 'htmlform_template.html'
 SHOT_FILE = os.path.join(SCRIPT_DIR, '_last_html_form.png')
 PART_MARK = '/* ===== HTMLフォームの部品'
@@ -49,7 +49,7 @@ _VBA_MODULE = r'''Attribute VB_Name = "HtmlForm"
 Option Explicit
 
 ' ============================================================
-'  HTMLフォーム（部品）  版: 2026-12-18k
+'  HTMLフォーム（部品）  版: 2026-12-19b
 '  HTML 1 ファイルを Edge の小さな窓で開き、入力された値を受け取る。
 '  Excel マネージャーの html-form-module が入れ、新しくする部品（ここは書き換えない）。
 '
@@ -100,6 +100,8 @@ Private Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal dwMilliseconds As Long)
 Private Declare PtrSafe Function ImmGetDefaultIMEWnd Lib "imm32" (ByVal hWnd As LongPtr) As LongPtr
 Private Declare PtrSafe Function SendMessageTimeoutW Lib "user32" (ByVal hWnd As LongPtr, ByVal wMsg As Long, ByVal wParam As LongPtr, _
     ByVal lParam As LongPtr, ByVal fuFlags As Long, ByVal uTimeout As Long, ByRef lpdwResult As LongPtr) As LongPtr
+Private Declare PtrSafe Function DwmSetWindowAttribute Lib "dwmapi" (ByVal hWnd As LongPtr, ByVal dwAttribute As Long, _
+    ByRef pvAttribute As Long, ByVal cbAttribute As Long) As Long
 
 Private Const CF_UNICODETEXT As Long = 13
 Private Const WM_CLOSE As Long = &H10
@@ -224,6 +226,7 @@ Public Sub HTMLフォームの常駐を見張る(Optional ByVal 内向き As Boo
             If 窓 <> 0 Then
                 項("窓") = 窓
                 項("窓の時") = Timer
+                明るい題の帯にする 窓
                 SetForegroundWindow 窓
             ElseIf 経過秒(項("始め")) > 窓を待つ秒 Then
                 HTMLフォームの結末 = "窓が開きませんでした"
@@ -301,6 +304,41 @@ Private Function Edgeの窓(ByVal 題 As String) As LongPtr
     Dim 類 As String
     類 = "Chrome_WidgetWin_1"
     Edgeの窓 = FindWindowW(StrPtr(類), StrPtr(題))
+End Function
+
+' ダークモード環境でも題の帯（タイトルバー）を明るくする（Windows 11 は帯を明るい灰色・字を黒に）
+Private Sub 明るい題の帯にする(ByVal 窓 As LongPtr)
+    Dim 値 As Long
+    If 窓 = 0 Then Exit Sub
+    On Error Resume Next
+    値 = 0
+    DwmSetWindowAttribute 窓, 20, 値, 4      ' DWMWA_USE_IMMERSIVE_DARK_MODE（0 = ライト）
+    値 = &HF0F0F0
+    DwmSetWindowAttribute 窓, 35, 値, 4      ' DWMWA_CAPTION_COLOR（明るい灰色）
+    値 = &H0
+    DwmSetWindowAttribute 窓, 36, 値, 4      ' DWMWA_TEXT_COLOR（黒）
+    On Error GoTo 0
+End Sub
+
+' フォーム専用の Edge 置き場（ライト固定）。普段の Edge 設定を変えずに題の帯を明るくする
+Private Function 明るい置き場() As String
+    Dim 作り手 As Object, 根 As String, 中 As String, 設定 As String, 書類 As Object
+    Set 作り手 = CreateObject("Scripting.FileSystemObject")
+    根 = Environ$("LOCALAPPDATA")
+    If Len(根) = 0 Then 根 = Environ$("TEMP")
+    根 = 作り手.BuildPath(根, "HtmlFormEdge")
+    中 = 作り手.BuildPath(根, "Default")
+    設定 = 作り手.BuildPath(中, "Preferences")
+    On Error Resume Next
+    If Not 作り手.FolderExists(根) Then 作り手.CreateFolder 根
+    If Not 作り手.FolderExists(中) Then 作り手.CreateFolder 中
+    If Not 作り手.FileExists(設定) Then
+        Set 書類 = 作り手.CreateTextFile(設定, True, False)
+        書類.Write "{""browser"":{""theme"":{""color_scheme"":1,""color_scheme2"":1}},""profile"":{""exit_type"":""Normal""}}"
+        書類.Close
+    End If
+    On Error GoTo 0
+    明るい置き場 = 根
 End Function
 
 Private Function 辞書を組に(ByVal 渡すもの As Object) As Variant
@@ -398,6 +436,9 @@ Private Function 窓を開く(ByVal HTMLのパス As String, ByVal 組 As Varian
             起こし方 = 起こし方 & " --user-data-dir=""" & 試しの置き場 & """ --remote-debugging-port=" & 試しの口 _
                 & " --no-first-run --no-default-browser-check"
         End If
+    Else
+        ' 普段の Edge がダーク設定でも、フォームの窓だけ明るい題の帯（ライト）で開く
+        起こし方 = 起こし方 & " --user-data-dir=""" & 明るい置き場() & """ --no-first-run --no-default-browser-check"
     End If
 
     Shell 起こし方 & " --app=""" & アドレス & """", vbNormalFocus
@@ -521,6 +562,7 @@ Private Function 結果を待つ(ByVal 頭 As String, ByVal 題 As String, ByVal
             窓 = Edgeの窓(題)
             If 窓 <> 0 Then
                 窓の時 = Timer
+                明るい題の帯にする 窓
                 SetForegroundWindow 窓
             ElseIf 経過秒(始め) > 窓を待つ秒 Then
                 HTMLフォームの結末 = "窓が開きませんでした"
@@ -2453,31 +2495,39 @@ _CANCEL_WORDS = ('キャンセル', '閉じる', 'やめる', '中止', '戻る'
 _PRESSED = '押したボタン'
 
 _UF_STYLE = '''<style>
+  /* 既定の見た目は元の UserForm に寄せる（銀色の立体ボタン・白い欄・青い選択行）。
+     白いボタンを白っぽい地に置くと見分けがつかず、色を付けるとけばけばしくなった（12/19 実機） */
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 0; font: 12px/1.3 "Yu Gothic UI", "Meiryo", sans-serif; background: #f8fafc; color: #1e293b; }
+  body { margin: 0; padding: 0; font: 12px/1.3 "Yu Gothic UI", "Meiryo", sans-serif; background: #f0f0f0; color: #000; overflow: hidden; }
   .uf { position: relative; }
   .uf > *, .frame > *, .mpage > * { position: absolute; }
   .lbl { white-space: pre-wrap; overflow: hidden; }
-  input, select, textarea { font: inherit; padding: 1px 5px; border: 1px solid #94a3b8; border-radius: 4px; background: #fff; }
+  input, select, textarea { font: inherit; padding: 1px 5px; border: 1px solid #7a7a7a; border-radius: 0; background: #fff; color: #000; }
+  select option:checked { background: #0078d7 linear-gradient(#0078d7, #0078d7); color: #fff; }
   textarea { resize: none; }
-  :focus { outline: 2px solid #2563eb; outline-offset: 0; }
-  button { font: inherit; font-weight: 700; padding: 0 2px; white-space: nowrap; overflow: hidden; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; }
+  :focus { outline: 2px solid #0078d7; outline-offset: 0; }
+  button { font: inherit; font-weight: 600; padding: 0 2px; white-space: nowrap; overflow: hidden; color: #000; cursor: pointer;
+           border-radius: 3px; border: 1px solid #707070; background: linear-gradient(#fdfdfd, #dcdcdc);
+           box-shadow: 1px 1px 2px rgba(0,0,0,.35), inset 0 1px 0 #fff; }
+  button:hover { background: linear-gradient(#ffffff, #e5f1fb); border-color: #0078d7; }
+  button:active { background: #cce4f7; box-shadow: inset 1px 1px 2px rgba(0,0,0,.35); }
   /* トグルボタン（元の ToggleButton）は押したままになるボタンの見た目。値は中のチェックで持つ */
-  .tgl { display: flex; align-items: center; justify-content: center; font-weight: 700; white-space: nowrap; overflow: hidden;
-         border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; user-select: none; }
+  .tgl { display: flex; align-items: center; justify-content: center; font-weight: 600; white-space: nowrap; overflow: hidden;
+         border-radius: 3px; border: 1px solid #707070; background: linear-gradient(#fdfdfd, #dcdcdc); cursor: pointer; user-select: none;
+         box-shadow: 1px 1px 2px rgba(0,0,0,.35), inset 0 1px 0 #fff; }
   .tgl input { position: absolute; opacity: 0; pointer-events: none; }
-  .tgl:has(input:checked) { border-color: #2563eb; box-shadow: inset 0 1px 3px rgba(0,0,0,.25); }
-  .tgl:has(input:focus-visible) { outline: 2px solid #2563eb; }
-  button.default { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .tgl:has(input:checked) { background: #fff; box-shadow: inset 1px 1px 2px rgba(0,0,0,.35); }
+  .tgl:has(input:focus-visible) { outline: 2px solid #0078d7; }
+  button.default { border: 2px solid #0078d7; }
   .chk { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
   .chk input { margin: 0; }
-  .frame { border: 1px solid #cbd5e1; border-radius: 6px; }
-  .frame > .cap { top: -0.75em; left: 8px; padding: 0 4px; background: #f8fafc; font-weight: 700; }
-  .mp { border: 1px solid #cbd5e1; }
+  .frame { border: 1px solid #a0a0a0; border-radius: 0; }
+  .frame > .cap { top: -0.75em; left: 8px; padding: 0 4px; background: #f0f0f0; font-weight: 700; }
+  .mp { border: 1px solid #a0a0a0; }
   .mp > .tabs { position: absolute; left: 0; top: 0; height: 24px; display: flex; gap: 2px; }
-  .mp > .tabs button { border-radius: 6px 6px 0 0; padding: 0 12px; }
-  .mp > .tabs button.on { background: #2563eb; border-color: #2563eb; color: #fff; }
-  .mpage { position: absolute; left: 0; top: 24px; right: 0; bottom: 0; }
+  .mp > .tabs button { border-radius: 3px 3px 0 0; padding: 0 12px; box-shadow: none; }
+  .mp > .tabs button.on { background: #fff; border-bottom-color: #fff; }
+  .mpage { position: absolute; left: 0; top: 24px; right: 0; bottom: 0; background: var(--pg, transparent); }
   .mp.notabs > .mpage { top: 0; }
   /* スピンボタン: ↑↓（横長なら←→）の 2 つ。値は隠し欄が持つ */
   .spin { display: flex; flex-direction: column; gap: 1px; }
@@ -2529,20 +2579,123 @@ _THEMES = {
   .mp { border: 2px solid #475569; }
   .mp > .tabs button.on { background: #1d4ed8; border-color: #1e3a8a; }
   [data-message] { font-size: 16px; }''', 1.3),
+    'dark': ('''  body { background: #1b2433; color: #f1f5f9; color-scheme: dark; }
+  input, select, textarea { border: 1px solid #7b8ba5; border-radius: 6px; padding: 1px 8px; background: #0d131d; color: #f8fafc; }
+  select option:checked { background: #38bdf8 linear-gradient(#38bdf8, #38bdf8); color: #06202e; }
+  :focus { outline: 2px solid #38bdf8; outline-offset: 0; }
+  button { background: linear-gradient(#475569, #364152); border: 1px solid #94a3b8; border-radius: 6px; color: #f8fafc; font-weight: 700;
+           box-shadow: 0 1px 3px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.18); }
+  button:hover { background: linear-gradient(#56667d, #435068); border-color: #38bdf8; }
+  button:active { background: #2a3445; box-shadow: inset 0 1px 3px rgba(0,0,0,.6); }
+  button.default { background: linear-gradient(#38bdf8, #0ea5e9); border: 1px solid #7dd3fc; color: #06202e; }
+  .tgl { background: linear-gradient(#475569, #364152); border: 1px solid #94a3b8; border-radius: 6px; color: #f8fafc;
+         box-shadow: 0 1px 3px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.18); }
+  .tgl:has(input:checked) { background: #38bdf8; border-color: #7dd3fc; color: #06202e; box-shadow: inset 0 1px 3px rgba(0,0,0,.35); }
+  .tgl:has(input:focus-visible) { outline: 2px solid #38bdf8; }
+  .frame { border: 1px solid #7b8ba5; border-radius: 6px; }
+  .frame > .cap { background: #1b2433; color: #f1f5f9; }
+  .mp { border: 1px solid #7b8ba5; }
+  .mp > .tabs button { border-radius: 6px 6px 0 0; box-shadow: none; }
+  .mp > .tabs button.on { background: #38bdf8; border-color: #7dd3fc; color: #06202e; }
+  .mpage { background: transparent; }
+  .lbl, .chk, .frame > .cap, button, .tgl, input, select, textarea { color: #f8fafc !important; }   /* 元の黒い文字色を写していても、濃い背景で読めるように */
+  button.default, .tgl:has(input:checked), .mp > .tabs button.on { color: #06202e !important; }
+  [data-message] { color: #fecaca; background: #450a0a; border-top-color: #991b1b; }''', 1.0),
+    'modern': ('''  body { background: #d9e1ee; color: #0f172a; }
+  input, select, textarea { border: 1px solid #64748b; border-radius: 6px; padding: 1px 8px; background: #fff; }
+  select option:checked { background: #4f46e5 linear-gradient(#4f46e5, #4f46e5); color: #fff; }
+  :focus { outline: 2px solid #4f46e5; outline-offset: 0; }
+  button { background: linear-gradient(#eceef2, #cdd3dc); border: 1px solid #64748b; border-radius: 6px; font-weight: 700;
+           box-shadow: 0 2px 0 #94a3b8, 0 3px 4px rgba(15,23,42,.25); }
+  button:hover { background: linear-gradient(#ffffff, #dbe4ff); border-color: #4f46e5; }
+  button:active { background: #c7d2fe; box-shadow: inset 0 2px 3px rgba(15,23,42,.3); transform: translateY(1px); }
+  button.default { background: linear-gradient(#6366f1, #4338ca); border: 1px solid #312e81; }
+  .tgl { background: linear-gradient(#eceef2, #cdd3dc); border: 1px solid #64748b; border-radius: 6px;
+         box-shadow: 0 2px 0 #94a3b8, 0 3px 4px rgba(15,23,42,.25); }
+  .tgl:has(input:checked) { background: #4f46e5; border-color: #312e81; box-shadow: inset 0 2px 3px rgba(0,0,0,.35); }
+  .tgl:has(input:focus-visible) { outline: 2px solid #4f46e5; }
+  .frame { border: 1px solid #64748b; border-radius: 8px; }
+  .frame > .cap { background: #d9e1ee; color: #0f172a; }
+  .mp { border: 1px solid #64748b; }
+  .mp > .tabs button { border-radius: 6px 6px 0 0; box-shadow: none; background: #b8c4d9; }
+  .mp > .tabs button.on { background: #4f46e5; border-color: #312e81; }
+  .mpage { background: transparent; }
+  .lbl, .chk, .frame > .cap, button, .tgl, input, select, textarea { color: #0f172a !important; }   /* 元の文字色が薄いときも、はっきり読めるように */
+  button.default, .tgl:has(input:checked), .mp > .tabs button.on { color: #fff !important; }''', 1.0),
 }
-_THEME_WORDS = 'standard（今の見た目）・compact（こんもりと詰める）・calm（落ち着いた配色）・large（見やすさ重視・文字と欄を大きめ）'
+
+# 色味のテーマ（背景に色を付け、白い立体ボタンを浮かせる。modern と同じ組みで色だけ変える）
+_TINT_CSS = '''  body { background: @BG@; color: #0f172a; }
+  input, select, textarea { border: 1px solid @LINE@; border-radius: 6px; padding: 1px 8px; background: #fff; }
+  select option:checked { background: @ACC@ linear-gradient(@ACC@, @ACC@); color: #fff; }
+  :focus { outline: 2px solid @ACC@; outline-offset: 0; }
+  button { background: linear-gradient(#eceef2, #cdd3dc); border: 1px solid @LINE@; border-radius: 6px; font-weight: 700;
+           box-shadow: 0 2px 0 @SHADE@, 0 3px 4px rgba(15,23,42,.25); }
+  button:hover { background: linear-gradient(#ffffff, @HOVER@); border-color: @ACC@; }
+  button:active { background: @HOVER@; box-shadow: inset 0 2px 3px rgba(15,23,42,.3); transform: translateY(1px); }
+  button.default { background: linear-gradient(@ACC@, @DARK@); border: 1px solid @DARK@; }
+  .tgl { background: linear-gradient(#eceef2, #cdd3dc); border: 1px solid @LINE@; border-radius: 6px;
+         box-shadow: 0 2px 0 @SHADE@, 0 3px 4px rgba(15,23,42,.25); }
+  .tgl:has(input:checked) { background: @ACC@; border-color: @DARK@; box-shadow: inset 0 2px 3px rgba(0,0,0,.35); }
+  .tgl:has(input:focus-visible) { outline: 2px solid @ACC@; }
+  .frame { border: 1px solid @LINE@; border-radius: 8px; }
+  .frame > .cap { background: @BG@; color: #0f172a; }
+  .mp { border: 1px solid @LINE@; }
+  .mp > .tabs button { border-radius: 6px 6px 0 0; box-shadow: none; background: @TAB@; }
+  .mp > .tabs button.on { background: @ACC@; border-color: @DARK@; }
+  .mpage { background: transparent; }
+  .lbl, .chk, .frame > .cap, button, .tgl, input, select, textarea { color: #0f172a !important; }
+  button.default, .tgl:has(input:checked), .mp > .tabs button.on { color: #fff !important; }'''
+
+
+def _tint_theme(bg, line, shade, tab, acc, dark, hover):
+    css = _TINT_CSS
+    for k, v in (('@BG@', bg), ('@LINE@', line), ('@SHADE@', shade), ('@TAB@', tab), ('@ACC@', acc), ('@DARK@', dark), ('@HOVER@', hover)):
+        css = css.replace(k, v)
+    return css, 1.0
+
+
+_THEMES['wine'] = _tint_theme('#ead9dd', '#7f5a64', '#a98891', '#cfb0b8', '#8b1e3f', '#5b0f2a', '#f6dde4')
+_THEMES['blue'] = _tint_theme('#d3e2f3', '#4f6d8f', '#8aa6c4', '#b0c8e4', '#1d5fb4', '#0f3b7a', '#dbeafe')
+_THEMES['green'] = _tint_theme('#d5e8da', '#4f7a5c', '#8fb59b', '#b3d2bc', '#1f7a4a', '#0f4d2d', '#dcf5e4')
+_THEMES['cream'] = _tint_theme('#f1e8cf', '#8a7a4f', '#b8a874', '#dccf9f', '#b7791f', '#7c4a0e', '#fbefc9')
+_THEMES['brown'] = _tint_theme('#e3d3c2', '#7a5c44', '#a88a70', '#c9b09a', '#6f4e37', '#432c1b', '#f3e3d2')
+_THEMES['purple'] = _tint_theme('#e4daf0', '#6e5a8a', '#a493bf', '#c9bbdf', '#7e22ce', '#4c1285', '#efe4fa')
+_THEME_WORDS = 'standard（元の UserForm に寄せた見た目）・compact（こんもりと詰める）・calm（落ち着いた配色）・large（見やすさ重視・文字と欄を大きめ）・dark（濃い背景・ボタンは明るい枠付き・水色の差し色）・modern（青灰の背景に白い立体ボタン・藍色の差し色）・wine（ワイン色）・blue（青）・green（緑）・cream（クリーム色）・brown（茶色）・purple（紫）'
+
+
+# 元の UserForm と同じくらいの大きさに見せる倍率。pt を 4/3 倍の px にそのまま写すと、実機の UserForm より一回り大きく
+# 画面からはみ出しそうになった（12/19 実機。0.72 前後で元と同じ大きさ）。.uf の zoom と窓の大きさに同じ比で効かせる
+# （transform で縮めると窓の大きさと食い違い、右と下が大きく空いた・12/19 実機）
+_UF_ZOOM = 0.75
 
 
 def _theme_style(theme):
     """基本の CSS にテーマの上書き（と拡大率）を足した <style>"""
-    css, zoom = _THEMES.get(theme or 'standard', _THEMES['standard'])
-    if zoom != 1.0:
-        css += f'\n  .uf {{ zoom: {zoom:g}; }}'
-    return _UF_STYLE if not css else _UF_STYLE.replace('</style>', f'  /* テーマ: {theme} */\n{css}\n</style>')
+    css, _z = _THEMES.get(theme or 'standard', _THEMES['standard'])
+    style = _UF_STYLE.replace('</style>', f'  .uf {{ zoom: {_theme_zoom(theme):g}; }}\n</style>')
+    return style if not css else style.replace('</style>', f'  /* テーマ: {theme} */\n{css}\n</style>')
 
 
 def _theme_zoom(theme):
-    return _THEMES.get(theme or 'standard', _THEMES['standard'])[1]
+    return round(_UF_ZOOM * _THEMES.get(theme or 'standard', _THEMES['standard'])[1], 4)
+
+
+# 元の色（OLE の色の数）→ #rrggbb。&H80000000 台はシステムの色（非アクティブ見出し・ボタンの面・窓の字など）
+_SYS_COLORS = {0x02: '#99b4d1', 0x03: '#bfcddb', 0x04: '#f0f0f0', 0x05: '#ffffff', 0x08: '#000000',
+               0x0D: '#0078d7', 0x0E: '#ffffff', 0x0F: '#f0f0f0',
+               0x10: '#a0a0a0', 0x11: '#6d6d6d', 0x12: '#000000', 0x14: '#ffffff', 0x16: '#e3e3e3'}
+
+
+def ole_hex(v):
+    """→ (#rrggbb, システムの色か)。読めないときは (None, False)"""
+    try:
+        n = int(v) & 0xFFFFFFFF
+    except (TypeError, ValueError):
+        return None, False
+    if n & 0x80000000:
+        return _SYS_COLORS.get(n & 0xFF), True
+    return '#%02x%02x%02x' % (n & 0xFF, (n >> 8) & 0xFF, (n >> 16) & 0xFF), False
 
 
 _TABS_SCRIPT = '''<script>
@@ -2687,6 +2840,18 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None
             s += f";font-size:{_px(c['font_size'])}px"
         if c.get('bold'):
             s += ';font-weight:700'
+        # 元の色（デザイナーで付けた色）。ボタンはシステムの色なら銀色の立体のまま、付けた色だけ写す。
+        # マルチページの色はページの地に（タブの帯はフォームの地のまま）
+        kind = uf_kind(c)
+        if c.get('fore') and kind not in ('MultiPage', 'TabStrip', 'Frame'):
+            s += f";color:{c['fore']}"
+        if c.get('back'):
+            if kind in ('MultiPage', 'TabStrip'):
+                s += f";--pg:{c['back']}"
+            elif kind == 'Frame' or (kind in ('CommandButton', 'ToggleButton') and not c.get('back_sys')):
+                s += f";background:{c['back']}"
+            elif kind in ('TextBox', 'ComboBox', 'ListBox') and c['back'] != '#ffffff':
+                s += f";background:{c['back']}"
         if c.get('css'):                       # 実行中に作る欄の見た目（右寄せ・透明・色）
             s += ';' + c['css']
         if c.get('visible') is False:          # 元で「見えない」にしてある物（コードで出す物）は隠して置く
@@ -2793,19 +2958,27 @@ def userform_html(title, info, controls, asks=(), on=None, keys=None, allow=None
 
     iw = _px(info.get('inside_width') or info.get('width') or 300)
     ih = _px(info.get('inside_height') or info.get('height') or 200)
-    # 元のフォームの下の余りは、そのフォーム自身の左の余白と同じだけ残して詰める（デザイナーで大きめに取った分が空白になる）
+    # 元のフォームの右と下の余りは、そのフォーム自身の左の余白と同じだけ残して詰める（デザイナーで大きめに取った分が空白になる。
+    # 右を詰めずに残すと、窓の右が大きく空いた・12/19 実機）
     tops = [c for c in kids.get(None, []) if c.get('visible', True) is not False]
     if tops:
         bottom = max(_px(c.get('top')) + _px(c.get('height')) for c in tops)
+        right = max(_px(c.get('left')) + _px(c.get('width')) for c in tops)
         margin = min(_px(c.get('left')) for c in tops)
         if bottom > 0 and ih > bottom + margin:
             ih = bottom + margin
+        if right > 0 and iw > right + margin:
+            iw = right + margin
     body = emit(None, 2)
     has_tabs = any(uf_kind(c) in ('MultiPage', 'TabStrip') for c in controls)
+    style = _theme_style(theme)
+    if info.get('back') and (theme or 'standard') == 'standard':   # 元のフォームの地の色（テーマを選んだときはテーマの色）
+        style = style.replace('</style>', f"  body, .frame > .cap {{ background: {info['back']}; }}\n</style>")
+    z = _theme_zoom(theme)
     doc = ('<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n'
            f'<!-- html-form-from-userform が UserForm の配置から作った（{date.today():%Y-%m-%d}）。欄の name は元のコントロール名 -->\n'
-           '<title>' + _esc(title, False) + '</title>\n' + _theme_style(theme) + '\n</head>\n'
-           f'<body data-width="{max(240, round(iw * _theme_zoom(theme)))}" data-height="{round(ih * _theme_zoom(theme))}"' + _form_size_attrs(info) + '>\n<form' + (f' data-on="{_esc(on["__form"])}"' if on.get('__form') else '') + '>\n'
+           '<title>' + _esc(title, False) + '</title>\n' + style + '\n</head>\n'
+           f'<body data-width="{max(160, round(iw * z))}" data-height="{round(ih * z)}"' + _form_size_attrs(info) + '>\n<form' + (f' data-on="{_esc(on["__form"])}"' if on.get('__form') else '') + '>\n'
            f'  <div class="uf" style="width:{iw}px;height:{ih}px">\n' + '\n'.join(body) + '\n  </div>\n'
            f'  <input type="hidden" name="{_PRESSED}" value="{_esc(default)}">\n'
            '  <div data-message></div>\n</form>\n\n'
@@ -4937,7 +5110,7 @@ _UF_EXTRA = {'ComboBox': ('Style', 'RowSource', 'Value', 'IMEMode', 'ColumnCount
 def _uf_extras(comp, controls):
     """collect_controls に無い属性（コンボの形・行の元・伏せ字・初めの値）を足す"""
     for c in controls:
-        props = _UF_EXTRA.get(uf_kind(c) or '', ()) + ('Visible', 'Accelerator')
+        props = _UF_EXTRA.get(uf_kind(c) or '', ()) + ('Visible', 'Accelerator', 'BackColor', 'ForeColor')
         try:
             ct = comp.Designer.Controls(c['name'])
         except Exception:
@@ -4958,6 +5131,12 @@ def _uf_extras(comp, controls):
             elif p == 'Accelerator':
                 if str(v or '').strip():
                     c['accel'] = str(v).strip()[:1]
+            elif p in ('BackColor', 'ForeColor'):
+                hx, sys_ = ole_hex(v)
+                if hx:
+                    c['back' if p == 'BackColor' else 'fore'] = hx
+                    if p == 'BackColor':
+                        c['back_sys'] = sys_
             elif p in ('Min', 'Max', 'SmallChange'):
                 c['small_change' if p == 'SmallChange' else p.lower()] = v
             elif p == 'IMEMode':
@@ -5492,6 +5671,10 @@ def cmd_html_form_from_userform(args):
         print(f"エラー: フォーム '{comp.Name}' が画面に出ているので配置を読めません（close-form で閉じてから）")
         return False
     info = form_inspect.get_form_info(comp)
+    try:   # 元のフォームの地の色（青灰などを付けたフォームは、その色で写す）
+        info['back'] = ole_hex(comp.Designer.BackColor)[0]
+    except Exception:
+        pass
     controls = _uf_extras(comp, form_inspect.collect_controls(comp))
     try:
         cm = comp.CodeModule
@@ -5673,6 +5856,7 @@ def cmd_html_form_from_userform(args):
         print(f"移していないイベント: {'・'.join(others[:12])}{' ほか' if len(others) > 12 else ''}（KeyPress・MouseMove などは HTML の script で）")
     if resident:
         print("常駐: 窓を開いたまま Excel も使えます（ボタンは応答の関数へ・窓が閉じたら " + str(closed) + " へ）")
+        print("  ※ 前の窓が開いたままだと、開き直しても作り直した画面は出ません（× で閉じてから開く）")
     print(f"マクロ: {module}.{macro}" + (f"・{module}.{answer}（開いたままの頼み）" if asks else '')
           + f"／部品 {MODULE_NAME}: {_MODULE_WORDS[st]}")
     print(f"次の手: html-form-shot {_quote_arg(html_path)} で見る／html-form-test {macro} で通す")
