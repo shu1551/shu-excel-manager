@@ -16,13 +16,13 @@
 import re
 
 TURBO_RUNTIME_NAME = 'TurboWV2'
-TURBO_RUNTIME_VERSION = '2026-12-20g'
+TURBO_RUNTIME_VERSION = '2026-12-20h'
 
 _TURBO_RUNTIME_VBA = r'''Attribute VB_Name = "TurboWV2"
 Option Explicit
 
 ' ============================================================
-'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-20g
+'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-20h
 '  64bit 純 VBA / UserForm なし / 外部 DLL なし / 複数階層モーダル対応
 '  メモリ直結（postMessage + ExecuteScript）・クリップボード・一時ファイル不使用
 ' ============================================================
@@ -942,19 +942,7 @@ Public Function Turbo_WndProc(ByVal 窓 As LongPtr, ByVal 知らせ As Long, ByV
         Case TB_WM_SETFOCUS
             If m枠(槽).操作 <> 0 Then 呼ぶ1長 m枠(槽).操作, TB_VT_CTRL_MOVE_FOCUS, 0
         Case TB_WM_CLOSE
-            If m枠(槽).再利用 Then
-                If Len(m枠(槽).窓口) > 0 Then
-                    If m枠(槽).届いた Is Nothing Then Set m枠(槽).届いた = New Collection
-                    m枠(槽).届いた.Add "TURBO:" & m枠(槽).目印 & ":CLOSE"
-                Else
-                    m枠(槽).閉じた = True
-                    m枠(槽).見せた = False
-                    窓を隠して親へ戻す 槽, True
-                End If
-            Else
-                If m枠(槽).親窓 <> 0 And IsWindow(m枠(槽).親窓) <> 0 Then EnableWindow m枠(槽).親窓, 1
-                DestroyWindow 窓
-            End If
+            閉じ要求を受ける 槽, True
         Case TB_WM_DESTROY
             窓の後始末 槽
             Turbo_WndProc = DefWindowProcW(窓, 知らせ, 引1, 引2)
@@ -962,6 +950,36 @@ Public Function Turbo_WndProc(ByVal 窓 As LongPtr, ByVal 知らせ As Long, ByV
             Turbo_WndProc = DefWindowProcW(窓, 知らせ, 引1, 引2)
     End Select
 End Function
+
+Private Sub 閉じ要求を受ける(ByVal 槽 As Long, ByVal 直破棄 As Boolean)
+    If m枠(槽).再利用 Then
+        If Len(m枠(槽).窓口) > 0 Then
+            If m枠(槽).届いた Is Nothing Then Set m枠(槽).届いた = New Collection
+            m枠(槽).届いた.Add "TURBO:" & m枠(槽).目印 & ":CLOSE"
+            ' モードレス常駐中（スロット0）は OnTime の最大1秒待ちをせず即座に QueryClose 判定＆非表示を実行
+            If m常駐中 Then
+                If 槽 = 0 Then
+                    On Error Resume Next
+                    常駐を見張る
+                    On Error GoTo 0
+                End If
+            End If
+        Else
+            m枠(槽).閉じた = True
+            m枠(槽).見せた = False
+            窓を隠して親へ戻す 槽, True
+        End If
+    Else
+        If m枠(槽).親窓 <> 0 And IsWindow(m枠(槽).親窓) <> 0 Then EnableWindow m枠(槽).親窓, 1
+        If m枠(槽).窓 <> 0 Then
+            If 直破棄 Then
+                DestroyWindow m枠(槽).窓
+            Else
+                PostMessageW m枠(槽).窓, TB_WM_CLOSE, 0, 0
+            End If
+        End If
+    End If
+End Sub
 
 Private Sub 窓の後始末(ByVal 槽 As Long)
     Dim 印値 As LongPtr
@@ -1162,16 +1180,7 @@ Public Function Turbo_InvokeClose(ByVal 己 As LongPtr, ByVal 送り手 As LongP
     Dim 槽 As Long
     CopyMemory VarPtr(槽), 己 + 16, 4
     If 槽 < 0 Or 槽 > TB_MAX_DEPTH Then Exit Function
-    m枠(槽).閉じた = True
-    m枠(槽).見せた = False
-    If m枠(槽).窓 <> 0 Then
-        If m枠(槽).再利用 Then
-            窓を隠して親へ戻す 槽, True
-        Else
-            If m枠(槽).親窓 <> 0 And IsWindow(m枠(槽).親窓) <> 0 Then EnableWindow m枠(槽).親窓, 1
-            PostMessageW m枠(槽).窓, TB_WM_CLOSE, 0, 0
-        End If
-    End If
+    閉じ要求を受ける 槽, False
 End Function
 
 Public Function Turbo_InvokeMsg(ByVal 己 As LongPtr, ByVal 送り手 As LongPtr, ByVal 引数 As LongPtr) As Long

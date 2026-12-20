@@ -446,4 +446,54 @@ End Sub
     assert '名前入力フォーム' in used
 
 
+def test_combo_listindex_sync_bare_ctl_dangling_else_dyn_val_and_multipage_tabs():
+    """ComboBox.ListIndexの値同期・裸のコントロール参照・ダングリングElse防止・コロン途中If束ね・動的Controls.Value・OptionButton解除を検証"""
+    info = {'caption': '深層', 'inside_width': 300, 'inside_height': 220}
+    ctls = [
+        {'name': 'cmbEngine', 'type': 'ComboBox', 'style': 0, 'left': 10, 'top': 10, 'width': 120, 'height': 22},
+        {'name': 'txtName', 'type': 'TextBox', 'left': 10, 'top': 40, 'width': 120, 'height': 22},
+        {'name': 'chkFlag', 'type': 'CheckBox', 'left': 10, 'top': 70, 'width': 120, 'height': 22},
+        {'name': 'optA', 'type': 'OptionButton', 'group_name': 'g1', 'left': 10, 'top': 100, 'width': 80, 'height': 22},
+        {'name': 'lstA', 'type': 'ListBox', 'left': 150, 'top': 10, 'width': 120, 'height': 100},
+        {'name': 'mpMain', 'type': 'MultiPage', 'left': 10, 'top': 130, 'width': 260, 'height': 80,
+         'pages': [{'name': 'Page1', 'caption': 'P1'}]},
+    ]
+    code = '''
+Private Sub UserForm_Initialize()
+    Dim i As Long
+    cmbEngine.AddItem "claude"
+    cmbEngine.ListIndex = 0
+    If chkFlag Then MsgBox txtName
+    Me.Controls("txt" & "Name").Value = "初期"
+    optA.Value = False
+    mpMain.Pages.Add "Page2", "P2"
+    i = 1: If i = 0 Then lstA.IntegralHeight = False: Exit Sub
+    If i = 99 Then Unload Me Else txtName.Value = "継続"
+End Sub
+Private Sub cmbEngine_Change()
+End Sub
+'''
+    vba, meta, ctls_out, _ = tb.build_turbo_module('TB_D', 'DOpen', 'DDisp', 'd.html', 'D', info, ctls, code)
+    html, _, _ = tb.build_turbo_html('D', info, ctls_out, meta)
+
+    # 1) TB_選択設定 で TB_値(名) が同期され、ComboBox の _Change も自動発火対象に入ること
+    assert 'If 新位置 >= 0 Then TB_値(名) = TB_列を読む(cmbEngine_並び, 新位置, 0) Else TB_値(名) = ""' in vba
+    assert 'If TB_実行中 <> "cmbengine_change" Then cmbEngine_Change' in vba
+    # 2) Me. 無しの裸のコントロール参照が変換されること
+    assert 'If (TB_文字("chkFlag") = "1") Then MsgBox TB_文字("txtName")' in vba
+    # 3) Controls(...).Value が TB_動的値書く へ変換されること
+    assert 'TB_動的値書く CStr("txt" & "Name"), ("初期")' in vba
+    # 4) OptionButton = False が TB_択一書く になり、JS 側も空文字で全解除できること
+    assert 'TB_択一書く "g1", "optA", CBool(False)' in vba
+    assert 'r.checked = false' in html
+    # 5) コロン途中 If の省略時に Exit Sub が If の外へ飛び出さないこと
+    assert 'i = 1: If i = 0 Then Exit Sub' in vba
+    # 6) If ... Then Unload Me Else ... がブロック If に展開されダングリング Else にならないこと
+    assert 'If i = 99 Then\r\n' in vba and '\r\n    Else\r\n' in vba and '\r\n    End If' in vba
+    # 7) MultiPage の動的タブ増減が JS 側 renderTabs に実装され、ランタイムが閉じ要求を即時処理すること
+    assert 'btns.length === caps.length' in html
+    assert '閉じ要求を受ける' in wv2.turbo_runtime_source()
+
+
+
 

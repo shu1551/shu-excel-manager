@@ -1314,11 +1314,35 @@ _TURBO_JS = r'''<script>
       });
     } else if (el.dataset.kind === 'MultiPage') {
       const bar = el.querySelector(':scope > .tb-mp-tabs');
-      if (!bar) return;
-      const btns = bar.querySelectorAll('.tb-mp-tab');
-      caps.forEach((cap, i) => {
-        if (btns[i]) btns[i].textContent = String(cap);
-      });
+      const body = el.querySelector(':scope > .tb-mp-body');
+      if (bar) {
+        const btns = bar.querySelectorAll('.tb-mp-tab');
+        if (btns.length === caps.length) {
+          caps.forEach((cap, i) => { btns[i].textContent = String(cap); });
+        } else {
+          bar.innerHTML = '';
+          caps.forEach((cap, i) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'tb-mp-tab' + (i === cur ? ' active' : '');
+            b.textContent = String(cap);
+            b.addEventListener('click', () => {
+              setMultiPage(el, i);
+              if (el.dataset.change) sendEvent(el.dataset.change);
+            });
+            bar.appendChild(b);
+          });
+        }
+      }
+      if (body) {
+        const pgs = body.querySelectorAll(':scope > .tb-mp-page');
+        for (let i = pgs.length; i < caps.length; i++) {
+          const pg = document.createElement('div');
+          pg.className = 'tb-mp-page' + (i === cur ? ' active' : '');
+          pg.dataset.page = String(i);
+          body.appendChild(pg);
+        }
+      }
     }
   }
 
@@ -1414,8 +1438,13 @@ _TURBO_JS = r'''<script>
       }
       const el = byName(k);
       if (!el) {
-        const opt = document.querySelector('[data-kind="OptionButton"][data-group="' + CSS.escape(k) + '"][data-ctl="' + CSS.escape(String(v)) + '"] input');
-        if (opt) opt.checked = true;
+        const sv = String(v ?? '');
+        if (sv === '') {
+          document.querySelectorAll('[data-kind="OptionButton"][data-group="' + CSS.escape(k) + '"] input').forEach(r => { r.checked = false; });
+        } else {
+          const opt = document.querySelector('[data-kind="OptionButton"][data-group="' + CSS.escape(k) + '"][data-ctl="' + CSS.escape(sv) + '"] input');
+          if (opt) opt.checked = true;
+        }
         continue;
       }
       const kind = el.dataset.kind;
@@ -2079,6 +2108,7 @@ def build_turbo_html(title, info, controls, event_meta):
 _PROP_NAMES = ('Caption', 'Tag', 'Enabled', 'Visible', 'Locked', 'BackColor', 'ForeColor',
                'Left', 'Top', 'Width', 'Height', 'Font.Bold', 'Font.Italic', 'Font.Size', 'Font.Name')
 _PROP_RX = r'(Caption|Tag|Enabled|Visible|Locked|BackColor|ForeColor|Left|Top|Width|Height|Font\s*\.\s*(?:Bold|Italic|Size|Name))'
+_DYN_PROP_RX = rf'(Value|Text|{_PROP_RX})'
 
 
 def _norm_prop(raw):
@@ -2169,19 +2199,19 @@ def _translate_stmt(stmt, ctx):
         ctx['aliases'].add(vname.lower())
         return lead + f'{vname} = CStr({ex})'
 
-    # 4. Me.Controls(expr).Prop = rhs または エイリアス変数.Prop = rhs
-    m_dyn = re.match(rf'(?i)^(?:{form_pre}\s*\.\s*)?Controls\s*\((.+?)\)\s*\.\s*{_PROP_RX}\s*=\s*(.+)$', s)
+    # 4. Me.Controls(expr).Prop = rhs または エイリアス変数.Prop = rhs（Value / Text も対応）
+    m_dyn = re.match(rf'(?i)^(?:{form_pre}\s*\.\s*)?Controls\s*\((.+?)\)\s*\.\s*{_DYN_PROP_RX}\s*=\s*(.+)$', s)
     if m_dyn:
         nm_ex = _translate_expr(m_dyn.group(1).strip(), ctx)
         pn = _norm_prop(m_dyn.group(2))
-        rhs = _translate_expr(m_dyn.group(3).strip(), ctx)
+        rhs = _translate_expr(m_dyn.group(4).strip(), ctx)
         return lead + _emit_dyn_prop_write(f'CStr({nm_ex})', pn, rhs)
 
-    m_al = re.match(rf'(?i)^(\w+)\s*\.\s*{_PROP_RX}\s*=\s*(.+)$', s)
+    m_al = re.match(rf'(?i)^(\w+)\s*\.\s*{_DYN_PROP_RX}\s*=\s*(.+)$', s)
     if m_al and m_al.group(1).lower() in ctx['aliases']:
         vname = m_al.group(1)
         pn = _norm_prop(m_al.group(2))
-        rhs = _translate_expr(m_al.group(3).strip(), ctx)
+        rhs = _translate_expr(m_al.group(4).strip(), ctx)
         return lead + _emit_dyn_prop_write(f'CStr({vname})', pn, rhs)
 
     # Dim x As MSForms.xxx → Dim x As Variant（エイリアス文字列もオブジェクトも受けられるよう Variant にする）
@@ -2304,7 +2334,7 @@ def _translate_stmt(stmt, ctx):
                     return lead + f'TB_値書く "{name}", IIf({rhs}, "1", "0")'
                 if kind == 'OptionButton':
                     grp = ctx['groups'][name]
-                    return lead + f'If CBool({rhs}) Then TB_値書く "{grp}", "{name}"'
+                    return lead + f'TB_択一書く "{grp}", "{name}", CBool({rhs})'
                 if kind in ('MultiPage', 'TabStrip', 'SpinButton'):
                     return lead + f'TB_値書く "{name}", CStr({rhs})'
                 if kind == 'Label':
@@ -2326,6 +2356,8 @@ def _emit_static_prop_write(name, pn, rhs):
 
 
 def _emit_dyn_prop_write(name_expr, pn, rhs):
+    if pn.lower() in ('value', 'text'):
+        return f'TB_動的値書く {name_expr}, ({rhs})'
     if pn in ('BackColor', 'ForeColor'):
         return f'TB_性質書く {name_expr} & ".{pn}", TB_色文字({rhs})'
     if pn in ('Enabled', 'Visible', 'Locked', 'Font.Bold', 'Font.Italic'):
@@ -2410,29 +2442,33 @@ def _translate_expr(expr, ctx):
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Width\b', 'CDbl(Val(TB_性質読む("_form.Width")))', expr)
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Height\b', 'CDbl(Val(TB_性質読む("_form.Height")))', expr)
 
-    # 4. Me.Controls(expr).Prop および エイリアス変数.Prop（読み取り）
+    # 4. Me.Controls(expr).Prop および エイリアス変数.Prop（読み取り・Value/Text 対応）
     def _rep_dyn_prop(m):
         nm_ex = _translate_expr(m.group(1).strip(), ctx)
         pn = _norm_prop(m.group(2))
+        if pn.lower() in ('value', 'text'):
+            return f'TB_文字(CStr({nm_ex}))'
         if pn in ('Enabled', 'Visible', 'Locked', 'Font.Bold', 'Font.Italic'):
             return f'(TB_性質読む(CStr({nm_ex}) & ".{pn}") = "1")'
         if pn in ('Left', 'Top', 'Width', 'Height', 'Font.Size'):
             return f'CDbl(Val(TB_性質読む(CStr({nm_ex}) & ".{pn}")))'
         return f'TB_性質読む(CStr({nm_ex}) & ".{pn}")'
 
-    expr = re.sub(rf'(?i)(?<![\w.])(?:{form_pre}\s*\.\s*)?Controls\s*\(([^()]+)\)\s*\.\s*{_PROP_RX}\b', _rep_dyn_prop, expr)
+    expr = re.sub(rf'(?i)(?<![\w.])(?:{form_pre}\s*\.\s*)?Controls\s*\(([^()]+)\)\s*\.\s*{_DYN_PROP_RX}\b', _rep_dyn_prop, expr)
 
     if ctx['aliases']:
         al_alt = '|'.join(re.escape(a) for a in sorted(ctx['aliases'], key=len, reverse=True))
         def _rep_al_prop(m):
             vname = m.group(1)
             pn = _norm_prop(m.group(2))
+            if pn.lower() in ('value', 'text'):
+                return f'TB_文字(CStr({vname}))'
             if pn in ('Enabled', 'Visible', 'Locked', 'Font.Bold', 'Font.Italic'):
                 return f'(TB_性質読む(CStr({vname}) & ".{pn}") = "1")'
             if pn in ('Left', 'Top', 'Width', 'Height', 'Font.Size'):
                 return f'CDbl(Val(TB_性質読む(CStr({vname}) & ".{pn}")))'
             return f'TB_性質読む(CStr({vname}) & ".{pn}")'
-        expr = re.sub(rf'(?i)(?<![\w.])({al_alt})\s*\.\s*{_PROP_RX}\b', _rep_al_prop, expr)
+        expr = re.sub(rf'(?i)(?<![\w.])({al_alt})\s*\.\s*{_DYN_PROP_RX}\b', _rep_al_prop, expr)
 
     if not names_alt:
         return expr
@@ -2484,9 +2520,13 @@ def _translate_expr(expr, ctx):
         rf'(?i)(?<![\w.])(?:{form_pre}\s*\.\s*)?({names_alt})\s*\.\s*(ListCount|ListIndex|List|Value|Text|TextLength|CurLine|LineCount|SelStart|SelLength|SelText|IMEMode|{_PROP_RX})\b',
         _rep_prop, expr
     )
-    # プロパティ省略の裸のコントロール参照（例: MsgBox txtName / If chkFlag Then）
+    # プロパティ省略の裸のコントロール参照（例: MsgBox txtName / If chkFlag Then / Me.txtName）
     def _rep_bare(m):
-        name = ctx['canon'][m.group(1).lower()]
+        has_qual = bool(m.group(1))
+        raw_nm = m.group(2)
+        if not has_qual and raw_nm.lower() in ctx.get('local_vars', ()):
+            return m.group(0)
+        name = ctx['canon'][raw_nm.lower()]
         kind = ctx['kinds'][name]
         if kind in ('TextBox', 'ComboBox'):
             return f'TB_文字("{name}")'
@@ -2503,10 +2543,37 @@ def _translate_expr(expr, ctx):
         return m.group(0)
 
     expr = re.sub(
-        rf'(?i)(?<![\w.]){form_pre}\s*\.\s*({names_alt})(?![\w.])',
+        rf'(?i)(?<![\w."])({form_pre}\s*\.\s*)?({names_alt})(?![\w."])',
         _rep_bare, expr
     )
     return expr
+
+
+def _translate_inline_if(indent, cond_raw, then_kw, rest_raw, ctx):
+    """単一行 If cond Then B1 (Else B2) を安全に変換（内側 If によるダングリング Else や Then 省略時はブロック If へ展開）"""
+    def _join_if_branch(seg):
+        tr = [_translate_stmt(x, ctx).strip() for x in _split_top_colons(seg) if x.strip()]
+        code_only = [t for t in tr if t and not t.startswith("'")]
+        return ': '.join(code_only) if code_only else ''
+
+    cond_t = _translate_expr(cond_raw, ctx)
+    m_else = re.split(r'(?i)(\s+Else\s+)', rest_raw, maxsplit=1)
+    if len(m_else) == 3:
+        b1 = _join_if_branch(m_else[0])
+        b2 = _join_if_branch(m_else[2])
+        if not b1 and not b2:
+            return indent + "' [Turbo省略]", False
+        if not b1:
+            blk = f"{indent}If {cond_t} Then\r\n{indent}Else\r\n{indent}    {b2}\r\n{indent}End If"
+            return blk, True
+        if b2 and re.search(r'(?i)\bIf\b.+\bThen\b', b1):
+            blk = f"{indent}If {cond_t} Then\r\n{indent}    {b1}\r\n{indent}Else\r\n{indent}    {b2}\r\n{indent}End If"
+            return blk, True
+        return indent + f'If {cond_t}{then_kw}{b1}' + (m_else[1] + b2 if b2 else ''), False
+    b1 = _join_if_branch(rest_raw)
+    if not b1:
+        return indent + "' [Turbo省略] If " + cond_raw.strip() + " Then " + rest_raw.strip(), False
+    return indent + f'If {cond_t}{then_kw}{b1}', False
 
 
 def _translate_line(raw_line, ctx):
@@ -2516,42 +2583,59 @@ def _translate_line(raw_line, ctx):
     if not code.strip():
         return raw_line
 
-    # 単一行 If cond Then stmt (Else stmt)
-    def _join_if_branch(seg):
-        tr = [_translate_stmt(x, ctx).strip() for x in _split_top_colons(seg) if x.strip()]
-        code_only = [t for t in tr if t and not t.startswith("'")]
-        return ': '.join(code_only) if code_only else ''
-
-    m_if1 = re.match(r'^(\s*If\s+)(.+?)(\s+Then\s+)(.+)$', code, re.I)
+    lead = code[:len(code) - len(code.lstrip())]
+    m_if1 = re.match(r'^\s*If\s+(.+?)(\s+Then\s+)(.+)$', code, re.I)
     if m_if1 and not re.search(r'(?i)\bThen\s*$', code):
-        head, cond, then_kw, rest = m_if1.groups()
-        cond_t = _translate_expr(cond, ctx)
-        m_else = re.split(r'(?i)(\s+Else\s+)', rest, maxsplit=1)
-        if len(m_else) == 3:
-            b1 = _join_if_branch(m_else[0])
-            b2 = _join_if_branch(m_else[2])
-            if not b1 and not b2:
-                return _unmask_strings(head.rstrip() + ' ' + "' [Turbo省略]" + cmt, strs)
-            res = head + cond_t + then_kw + b1 + (m_else[1] + b2 if b2 else '')
-        else:
-            b1 = _join_if_branch(rest)
-            if not b1:
-                return _unmask_strings(re.sub(r'\S.*$', '', head) + "' [Turbo省略] " + code.strip() + cmt, strs)
-            res = head + cond_t + then_kw + b1
+        res, is_blk = _translate_inline_if(lead, m_if1.group(1), m_if1.group(2), m_if1.group(3), ctx)
+        if is_blk:
+            lines_blk = [_wrap_long_vba_line(_unmask_strings(l, strs)) for l in res.split('\r\n')]
+            if cmt:
+                lines_blk[0] = lines_blk[0] + _unmask_strings(cmt, strs)
+            return '\r\n'.join(lines_blk)
         return _wrap_long_vba_line(_unmask_strings(res + cmt, strs))
 
     parts = _split_top_colons(code)
     if len(parts) == 1:
         res = _translate_stmt(parts[0], ctx)
-    else:
-        lead = parts[0][:len(parts[0]) - len(parts[0].lstrip())]
-        translated = [_translate_stmt(p, ctx).strip() for p in parts if p.strip()]
-        code_only = [t for t in translated if t and not t.startswith("'")]
-        omitted = [t for t in translated if t.startswith("'")]
-        if code_only:
-            res = lead + ': '.join(code_only)
+        return _wrap_long_vba_line(_unmask_strings(res + cmt, strs))
+
+    # コロン連結の途中に単一行 If が現れた場合、VBA 文法通りそれ以降のコロンはすべてその If の内部として束ねる
+    if_idx = None
+    for idx, p in enumerate(parts):
+        if re.match(r'^\s*If\s+.+?\s+Then\s+.+$', p, re.I) and not re.search(r'(?i)\bThen\s*$', p):
+            if_idx = idx
+            break
+
+    if if_idx is not None:
+        pre_tr = [_translate_stmt(p, ctx).strip() for p in parts[:if_idx] if p.strip()]
+        pre_code = [t for t in pre_tr if t and not t.startswith("'")]
+        tail_if = ':'.join(parts[if_idx:])
+        m_ti = re.match(r'^\s*If\s+(.+?)(\s+Then\s+)(.+)$', tail_if, re.I)
+        if_res, is_blk = _translate_inline_if(lead, m_ti.group(1), m_ti.group(2), m_ti.group(3), ctx)
+        if is_blk:
+            out_lns = []
+            if pre_code:
+                out_lns.append(_wrap_long_vba_line(_unmask_strings(lead + ': '.join(pre_code) + cmt, strs)))
+                cmt = ''
+            blk_lns = [_wrap_long_vba_line(_unmask_strings(l, strs)) for l in if_res.split('\r\n')]
+            if cmt:
+                blk_lns[0] = blk_lns[0] + _unmask_strings(cmt, strs)
+            out_lns.extend(blk_lns)
+            return '\r\n'.join(out_lns)
+        if_trim = if_res.strip()
+        if if_trim.startswith("'"):
+            res = (lead + ': '.join(pre_code)) if pre_code else (lead + if_trim)
         else:
-            res = lead + (omitted[0] if omitted else '')
+            res = lead + ': '.join(pre_code + [if_trim])
+        return _wrap_long_vba_line(_unmask_strings(res + cmt, strs))
+
+    translated = [_translate_stmt(p, ctx).strip() for p in parts if p.strip()]
+    code_only = [t for t in translated if t and not t.startswith("'")]
+    omitted = [t for t in translated if t.startswith("'")]
+    if code_only:
+        res = lead + ': '.join(code_only)
+    else:
+        res = lead + (omitted[0] if omitted else '')
     return _wrap_long_vba_line(_unmask_strings(res + cmt, strs))
 
 
@@ -2692,6 +2776,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     event_meta = {}
     dispatch_cases = {}
     click_procs = {}
+    change_procs = {}
     has_init = has_act = has_qclose = has_term = False
     kept_procs = {}
 
@@ -2724,6 +2809,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
                     dispatch_cases[pname.lower()] = (pname, 'simple')
                 elif ev == 'change':
                     em['change'] = pname
+                    change_procs[cname] = pname
                     dispatch_cases[pname.lower()] = (pname, 'simple')
                 elif ev == 'dblclick':
                     em['dbl'] = pname
@@ -2768,9 +2854,38 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
                     dispatch_cases[pname.lower()] = (pname, 'simple')
         kept_procs[pname] = pinfo
 
+    mod_vars = set()
+    decl_var_rx = re.compile(r'^\s*(?:Dim|Private|Public|Global|Static|Const|Private\s+Const|Public\s+Const)\s+(?!Sub\b|Function\b|Property\b|Type\b|Enum\b|Declare\b)(.+)$', re.I)
+    ident_head_rx = re.compile(r'^\s*([A-Za-z_ぁ-ゖァ-ヺー一-鿿々][0-9A-Za-z_ぁ-ゖァ-ヺー一-鿿々]*)')
+    for d in decls:
+        dc = _split_code_comment(_mask_strings(d)[0])[0]
+        md = decl_var_rx.match(dc)
+        if md:
+            for part in _split_top_sep(md.group(1), ','):
+                mi = ident_head_rx.match(part)
+                if mi:
+                    mod_vars.add(mi.group(1).lower())
+
     converted_procs = {}
     for pname, pinfo in kept_procs.items():
         ctx['aliases'] = set()
+        lvars = set(mod_vars) | {pname.lower()}
+        if pinfo['params']:
+            for prm in _split_top_sep(pinfo['params'], ','):
+                ps = re.sub(r'(?i)^\s*(?:Optional\s+)?(?:ByVal\s+|ByRef\s+|ParamArray\s+)?', '', prm)
+                mi = ident_head_rx.match(ps)
+                if mi:
+                    lvars.add(mi.group(1).lower())
+        for bln in pinfo['body']:
+            bc = _split_code_comment(_mask_strings(bln)[0])[0]
+            for seg in _split_top_colons(bc):
+                md = decl_var_rx.match(seg)
+                if md:
+                    for part in _split_top_sep(md.group(1), ','):
+                        mi = ident_head_rx.match(part)
+                        if mi:
+                            lvars.add(mi.group(1).lower())
+        ctx['local_vars'] = lvars
         expanded = _expand_with_control(pinfo['body'], ctx)
         new_body = [_translate_line(ln, ctx) for ln in expanded]
         ret_clean = re.sub(r'(?i)\bAs\s+MSForms\.\w+', 'As Variant', pinfo['ret'])
@@ -2971,19 +3086,33 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         lines.append(f'    If 状態.Exists({_vb_quote_flat(n + ".__idx")}) Then {n}_選び = CLng(Val(状態({_vb_quote_flat(n + ".__idx")})))')
     lines.append('End Sub')
 
-    # ListIndex 代入時の自動 _Click 発火
+    # ListIndex 代入時の値同期＆自動 _Click / _Change 発火
     lines += [
         '',
         'Private Sub TB_選択設定(ByVal 名 As String, ByRef 選び変数 As Long, ByVal 新位置 As Long)',
         '    選び変数 = 新位置',
+        '    If TB_差分.Exists(名) Then TB_差分.Remove 名',
         '    TB_差分(名 & ".__idx") = CStr(新位置)',
+    ]
+    if lists:
+        lines.append('    Select Case LCase$(名)')
+        for n in lists:
+            lines.append(f'        Case {_vb_quote_flat(n.lower())}')
+            lines.append(f'            If 新位置 >= 0 Then TB_値(名) = TB_列を読む({n}_並び, 新位置, 0) Else TB_値(名) = ""')
+        lines.append('    End Select')
+    lines += [
         '    If TB_初期化中 Or 新位置 < 0 Then Exit Sub',
         '    Select Case LCase$(名)',
     ]
-    for cname, pname in click_procs.items():
-        if kinds.get(cname) in ('ListBox', 'ComboBox'):
+    for cname in lists:
+        p_clk = click_procs.get(cname)
+        p_chg = change_procs.get(cname) if kinds.get(cname) == 'ComboBox' else None
+        if p_clk or p_chg:
             lines.append(f'        Case {_vb_quote_flat(cname.lower())}')
-            lines.append(f'            If TB_実行中 <> {_vb_quote_flat(pname.lower())} Then {pname}')
+            if p_clk:
+                lines.append(f'            If TB_実行中 <> {_vb_quote_flat(p_clk.lower())} Then {p_clk}')
+            if p_chg and p_chg != p_clk:
+                lines.append(f'            If TB_実行中 <> {_vb_quote_flat(p_chg.lower())} Then {p_chg}')
     lines += [
         '    End Select',
         'End Sub',
@@ -2998,7 +3127,26 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '',
         'Private Sub TB_値書く(ByVal 名 As String, ByVal 値 As String)',
         '    TB_値(名) = 値',
+        '    If TB_差分.Exists(名 & ".__idx") Then TB_差分.Remove 名 & ".__idx"',
         '    TB_差分(名) = 値',
+        'End Sub',
+        '',
+        'Private Sub TB_動的値書く(ByVal 名 As String, ByVal 値 As Variant)',
+        '    If VarType(値) = vbBoolean Then',
+        '        TB_値書く 名, IIf(CBool(値), "1", "0")',
+        '    ElseIf IsNull(値) Or IsEmpty(値) Then',
+        '        TB_値書く 名, ""',
+        '    Else',
+        '        TB_値書く 名, CStr(値)',
+        '    End If',
+        'End Sub',
+        '',
+        'Private Sub TB_択一書く(ByVal 群 As String, ByVal 名 As String, ByVal 状態 As Boolean)',
+        '    If 状態 Then',
+        '        TB_値書く 群, 名',
+        '    ElseIf TB_文字(群) = 名 Then',
+        '        TB_値書く 群, ""',
+        '    End If',
         'End Sub',
         '',
         'Private Function TB_性質読む(ByVal 鍵 As String) As String',
@@ -3203,18 +3351,35 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
 # ============================================================
 
 def _import_vba_module(wb, source_crlf, name):
-    """CP932 の .bas 経由で安全にモジュールを取り込む（コンパイルエラー行の自動修復は後続の _compile_turbo_until_clean が担当）"""
+    """CP932 の .bas 経由で対象 Workbook の VBComponents へ直接安全に取り込む"""
     import contextlib
     import io
-    from vbam_vba import cmd_import_module
     tmp_dir = os.path.join(tempfile.gettempdir(), 'vba_turbo_import')
     os.makedirs(tmp_dir, exist_ok=True)
     bas = os.path.join(tmp_dir, name + '.bas')
     Path(bas).write_bytes(source_crlf.encode('cp932', errors='replace'))
-    with contextlib.redirect_stdout(io.StringIO()):
-        cmd_import_module(SimpleNamespace(posargs=[bas], book_opt=wb.Name, replace=True, check_only=False, yes=True))
     want = len([x for x in source_crlf.replace('\r\n', '\n').rstrip('\n').split('\n') if not x.startswith('Attribute VB_')])
     try:
+        vbcomps = wb.VBProject.VBComponents
+        old = next((c for c in vbcomps if c.Name.lower() == name.lower()), None)
+        if old is not None:
+            try:
+                old.Name = f'_tb_del_{int(time.time() * 1000) % 100000}'[:31]
+            except Exception:
+                pass
+            vbcomps.Remove(old)
+        imported = vbcomps.Import(bas)
+        if imported is not None and imported.Name.lower() != name.lower():
+            imported.Name = name
+        comp = next((c for c in vbcomps if c.Name.lower() == name.lower()), None)
+        if comp is not None and abs(int(comp.CodeModule.CountOfLines) - want) <= 2:
+            return True
+    except Exception:
+        pass
+    try:
+        from vbam_vba import cmd_import_module
+        with contextlib.redirect_stdout(io.StringIO()):
+            cmd_import_module(SimpleNamespace(posargs=[bas], book_opt=wb.Name, replace=True, check_only=False, yes=True))
         comp = next((c for c in wb.VBProject.VBComponents if c.Name.lower() == name.lower()), None)
         return comp is not None and abs(int(comp.CodeModule.CountOfLines) - want) <= 2
     except Exception:
@@ -3314,27 +3479,37 @@ def _resolve_cross_book_deps(owner, wb, comp, vba_src, with_modules=False):
         cands[c.Name] = (int(c.Type), cm.Lines(1, cm.CountOfLines) if cm.CountOfLines else '')
     deps = module_deps(vba_src, cands)
     copied = []
-    if deps and with_modules:
-        stay = [c for c in gone if c.Name not in deps]
-        missing = {c.Name for c in stay}
-        macros = set()
-        for c in stay:
+    pub_sym_rx = re.compile(r'^\s*(?:Public|Global)\s+(?:Const\s+)?(?!Sub\b|Function\b|Property\b|Enum\b|Type\b|Declare\b)(.+)$', re.I)
+    ident_rx = re.compile(r'^\s*([A-Za-z_ぁ-ゖァ-ヺー一-鿿々][0-9A-Za-z_ぁ-ゖァ-ヺー一-鿿々]*)')
+
+    def _collect_public_syms(mod_list):
+        syms = set()
+        pvars = set()
+        for c in mod_list:
             if c.Type == 1:
                 for ln in cands[c.Name][1].splitlines():
                     m = _PROC_HEAD.match(ln)
                     if m and (m.group(1) or '').lower() != 'private':
-                        macros.add(m.group(3))
+                        syms.add(m.group(3))
+                        continue
+                    cd = _split_code_comment(_mask_strings(ln)[0])[0]
+                    mv = pub_sym_rx.match(cd)
+                    if mv:
+                        for part in _split_top_sep(mv.group(1), ','):
+                            mi = ident_rx.match(part)
+                            if mi:
+                                pvars.add(mi.group(1))
+        return syms, pvars
+
+    if deps and with_modules:
+        stay = [c for c in gone if c.Name not in deps]
+        missing = {c.Name for c in stay}
+        macros, missing_pvars = _collect_public_syms(stay)
         copied, _bad, _refs, _cdrop = _copy_modules_from(owner, wb, deps, missing, macros)
     else:
         stay = gone
         missing = {c.Name for c in stay}
-        macros = set()
-        for c in stay:
-            if c.Type == 1:
-                for ln in cands[c.Name][1].splitlines():
-                    m = _PROC_HEAD.match(ln)
-                    if m and (m.group(1) or '').lower() != 'private':
-                        macros.add(m.group(3))
+        macros, missing_pvars = _collect_public_syms(stay)
 
     # 生成した Private 手続き群に対して未複写の他ブック参照をコメントアウト
     norm_text = vba_src.replace('\r\n', '\n')
@@ -3342,6 +3517,34 @@ def _resolve_cross_book_deps(owner, wb, comp, vba_src, with_modules=False):
                  if (m := _PROC_HEAD.match(ln)) and (m.group(1) or '').lower() == 'private'
                  and not m.group(3).startswith('TB_')]
     cleaned, foreign = drop_foreign(norm_text, gen_procs, missing, owner.Name, macros)
+
+    # 未複写の他ブック標準モジュールで定義された Public 変数への裸の代入行も事前無害化（VBE リトライ往復を省略）
+    if missing_pvars and gen_procs:
+        pv_alt = '|'.join(re.escape(v) for v in sorted(missing_pvars, key=len, reverse=True))
+        pv_assign_rx = re.compile(rf'^\s*({pv_alt})\s*=\s*.+$', re.I)
+        out_lns = []
+        cur_p = None
+        for ln in cleaned.split('\n'):
+            mh = _PROC_HEAD.match(ln)
+            if mh:
+                cur_p = mh.group(3) if (mh.group(1) or '').lower() == 'private' and mh.group(3) in gen_procs else None
+                out_lns.append(ln)
+                continue
+            if _PROC_END.match(ln):
+                cur_p = None
+                out_lns.append(ln)
+                continue
+            if cur_p and ln.strip() and not ln.lstrip().startswith("'"):
+                cd = _split_code_comment(_mask_strings(ln)[0])[0]
+                mpv = pv_assign_rx.match(cd)
+                if mpv:
+                    pad = ln[:len(ln) - len(ln.lstrip())]
+                    out_lns.append(f"{pad}' [通らない: {owner.Name} の Public 変数 {mpv.group(1)}] {ln.strip()}")
+                    foreign.append((cur_p, ln.strip(), mpv.group(1)))
+                    continue
+            out_lns.append(ln)
+        cleaned = '\n'.join(out_lns)
+
     return cleaned.replace('\r\n', '\n').replace('\n', '\r\n'), deps, copied, foreign
 
 
