@@ -133,3 +133,211 @@ End Sub
     assert '補助選択_lstA "A"' in vba
     assert 'Private Sub 補助選択_lstA(' in vba
     assert 'class="tb-ctl tb-cmb-edit"' in html
+
+
+def test_colon_line_omitted_stmt_does_not_swallow_following_and_passwordchar():
+    """:区切りの途中が省略コメントになっても後続文を飲み込まず、PasswordChar代入も安全に省略される"""
+    info = {'caption': 'P', 'inside_width': 200, 'inside_height': 150}
+    ctls = [
+        {'name': 'lstItems', 'type': 'ListBox', 'left': 10, 'top': 10, 'width': 100, 'height': 80},
+        {'name': 'txtPass', 'type': 'TextBox', 'left': 10, 'top': 100, 'width': 100, 'height': 20, 'password_char': '*'},
+    ]
+    code = '''
+Private Sub UserForm_Initialize()
+    mIsUpdating = True: lstItems.IntegralHeight = False: lstItems.Height = 184: lstItems.IntegralHeight = True
+    txtPass.PasswordChar = "*"
+End Sub
+'''
+    vba, meta, ctls_out, _ = tb.build_turbo_module('TB_P', 'POpen', 'PDisp', 'p.html', 'P', info, ctls, code)
+    html, _, _ = tb.build_turbo_html('P', info, ctls_out, meta)
+    assert 'mIsUpdating = True: TB_性質書く "lstItems.Height", CStr(184)' in vba
+    assert "' [Turbo省略] lstItems.IntegralHeight" not in vba
+    assert "' [Turbo省略] txtPass.PasswordChar" in vba
+    assert 'type="password"' in html
+
+
+def test_right_click_mouseup_dropbutton_dblclick_and_immediate_unload():
+    """右クリック(MouseUp Button=2)・DropButtonClick・CommandButton DblClick・Unload Me即閉じが正しく変換される"""
+    info = {'caption': 'M', 'inside_width': 300, 'inside_height': 200}
+    ctls = [
+        {'name': 'lstItems', 'type': 'ListBox', 'left': 10, 'top': 10, 'width': 200, 'height': 120},
+        {'name': 'cmbAI', 'type': 'ComboBox', 'style': 0, 'left': 10, 'top': 140, 'width': 150, 'height': 22},
+        {'name': 'btnEdit', 'type': 'CommandButton', 'caption': '編集', 'left': 220, 'top': 10, 'width': 60, 'height': 24},
+    ]
+    code = '''
+Private Sub lstItems_MouseUp(ByVal Button As Integer, ByVal Shift As Integer, ByVal x As Single, ByVal y As Single)
+    If Button = 2 Then btnEdit_Click
+End Sub
+Private Sub cmbAI_DropButtonClick()
+    cmbAI.AddItem "案1"
+End Sub
+Private Sub btnEdit_Click()
+    Unload Me
+    Application.VBE.MainWindow.Visible = True
+End Sub
+Private Sub btnEdit_DblClick(ByVal Cancel As MSForms.ReturnBoolean)
+    Unload Me
+End Sub
+'''
+    vba, meta, ctls_out, _ = tb.build_turbo_module('TB_M', 'MOpen', 'MDisp', 'm.html', 'M', info, ctls, code)
+    html, _, _ = tb.build_turbo_html('M', info, ctls_out, meta)
+    assert 'data-rclick="lstItems_MouseUp"' in html
+    assert 'data-drop="cmbAI_DropButtonClick"' in html
+    assert 'data-dbl="btnEdit_DblClick"' in html
+    assert 'Case "lstitems_mouseup"' in vba
+    assert 'lstItems_MouseUp ボタン, シフト, X値, Y値' in vba
+    assert 'TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す' in vba
+    assert 'Public Sub 窓を即隠す()' in wv2.turbo_runtime_source()
+    assert 'GetForegroundWindow' in wv2.turbo_runtime_source()
+    assert 'Private Type TB_窓枠' in wv2.turbo_runtime_source()
+    assert 'EnableWindow' in wv2.turbo_runtime_source()
+
+
+def test_runtime_vba_static_lint_no_shortcircuit_and_focus_order():
+    """VBA 静的検査ゲート: 非短絡 And/Or での配列添字・SW_HIDE 前の親復帰順・1023B 行長を 0.4 秒で保証"""
+    import re
+    src = wv2.turbo_runtime_source()
+    lines = src.splitlines()
+
+    # 1) VBA の And/Or は短絡しないため、境界条件の右辺に配列アクセスを置く危険行を禁止
+    bad_sc = []
+    for idx, ln in enumerate(lines, 1):
+        code = ln.split("'", 1)[0]
+        if re.search(r'(?i)\b(親槽|槽)\s*(>=|<=|>|<|=|<>)\s*-?\d+\s+(And|Or)\b.*\bm枠\s*\(', code):
+            bad_sc.append((idx, ln.strip()))
+    assert not bad_sc, f'VBA 非短絡 And/Or で配列アクセスしている危険行を検出: {bad_sc}'
+
+    # 2) ShowWindow(..., TB_SW_HIDE) は共通処理「窓を隠して親へ戻す」内だけに限定し、
+    #    その中で必ず EnableWindow → SetForegroundWindow → ShowWindow(TB_SW_HIDE) の順であること
+    hide_lines = [ln.strip() for ln in lines if 'TB_SW_HIDE' in ln.split("'", 1)[0] and 'Const ' not in ln]
+    assert len(hide_lines) == 1, f'TB_SW_HIDE は窓を隠して親へ戻すの 1 箇所のみに統一すべき: {hide_lines}'
+    m_fn = re.search(r'Private Sub 窓を隠して親へ戻す\b.*?^End Sub', src, flags=re.S | re.M)
+    assert m_fn, '窓を隠して親へ戻す が見つかりません'
+    body = m_fn.group(0)
+    pos_en = body.find('EnableWindow')
+    pos_fg = body.find('SetForegroundWindow')
+    pos_hd = body.find('ShowWindow')
+    assert 0 <= pos_en < pos_fg < pos_hd, 'Win32 鉄則違反: EnableWindow → SetForegroundWindow → ShowWindow の順である必要があります'
+
+    # 3) 全行が VBE 物理行長上限 1023 バイト（cp932）以下であること
+    over = [(i, len(ln.encode('cp932', errors='replace'))) for i, ln in enumerate(lines, 1)
+            if len(ln.encode('cp932', errors='replace')) > 1023]
+    assert not over, f'VBE 1023B 超の行を検出: {over}'
+
+
+def test_turbo_test_script_parser_and_actions():
+    """form-test 互換の turbo-test 台本 JSON パーサーが set/click/rclick/key/child/expect_* を正しく展開する"""
+    target, actions, opts = tb._parse_turbo_test_script({
+        'form': '統合マクロフォーム',
+        'expect_vbe': False,
+        'measure_reuse': False,
+        'strict': True,
+        'steps': [
+            {'set': {'txtSearch': 'テスト'}},
+            {'child': 'btnListMgr'},
+            {'child': {'open': 'btnAIMenuMgr', 'close': 'btnClose'}},
+            {'rclick': 'lstItems:1'},
+            {'key': 'lstItems:40'},
+            {'expect_state': {'txtSearch': 'テスト'}},
+            {'expect_rows': 3},
+            {'expect_msg': '完了'},
+            {'click': 'btnClose'},
+            {'close': '統合マクロフォーム'},
+        ],
+    })
+    assert target == '統合マクロフォーム'
+    assert actions == [
+        ('set', 'txtSearch=テスト'),
+        ('child', 'btnListMgr'),
+        ('child', 'btnAIMenuMgr:btnClose'),
+        ('rclick', 'lstItems:1'),
+        ('key', 'lstItems:40'),
+        ('expect_state', {'txtSearch': 'テスト'}),
+        ('expect_rows', 3),
+        ('expect_msg', '完了'),
+        ('click', 'btnClose'),
+        ('close', '統合マクロフォーム'),
+    ]
+    assert opts == {'keep': False, 'expect_vbe': False, 'measure_reuse': False, 'out_png': None, 'strict': True}
+
+
+def test_listbox_with_keydown_still_moves_selection_on_arrows():
+    """data-keydown を持つ ListBox でも、↑↓キー分岐のみを見て nav_only / custom_with_move を正しく判定する"""
+    info = {'caption': 'L', 'inside_width': 200, 'inside_height': 150}
+    ctls = [
+        {'name': 'lstItems', 'type': 'ListBox', 'left': 10, 'top': 10, 'width': 180, 'height': 120},
+    ]
+    # 統合マクロフォーム型: ↑↓は KeyCode=0 だけ、Return/Left/Right は別分岐
+    code_nav = '''
+Private Sub lstItems_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)
+    If KeyCode = vbKeyUp And lstItems.ListIndex = 0 Then
+        KeyCode = 0
+    ElseIf KeyCode = vbKeyDown And lstItems.ListIndex = lstItems.ListCount - 1 Then
+        KeyCode = 0
+    ElseIf KeyCode = vbKeyRight Then
+        KeyCode = 0
+        tabMain.Value = 1
+    End If
+End Sub
+'''
+    _, meta_nav, ctls_nav, _ = tb.build_turbo_module('TB_L1', 'L1Open', 'L1Disp', 'l1.html', 'L1', info, ctls, code_nav)
+    html_nav, _, _ = tb.build_turbo_html('L1', info, ctls_nav, meta_nav)
+    assert 'data-keydown-arrow="nav_only"' in html_nav
+    assert "kind === 'ListBox' && (e.keyCode === 38 || e.keyCode === 40)" in html_nav
+    assert "(want && !want.includes(e.keyCode)) ? 'nav_only'" in html_nav
+    assert "selectListBox(el, nxt, arrowMode === 'nav_only')" in html_nav
+
+    # ワークシート一覧型: Select Case の vbKeyDown/vbKeyUp 内で ListMove 等の独自処理呼び出し → 二重移動防止のため VBA 委譲
+    code_helper = '''
+Private Sub lstItems_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)
+    Select Case KeyCode
+        Case vbKeyDown
+            ListMove 1
+            KeyCode = 0
+        Case vbKeyUp
+            ListMove -1
+            KeyCode = 0
+    End Select
+End Sub
+'''
+    _, meta_hl, ctls_hl, _ = tb.build_turbo_module('TB_L2', 'L2Open', 'L2Disp', 'l2.html', 'L2', info, ctls, code_helper)
+    html_hl, _, _ = tb.build_turbo_html('L2', info, ctls_hl, meta_hl)
+    assert 'data-keydown-arrow="custom_with_move"' in html_hl
+
+    # 直接 ListIndex 代入型も custom_with_move
+    code_cm = '''
+Private Sub lstItems_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)
+    If KeyCode = vbKeyDown Then lstItems.ListIndex = 0
+End Sub
+'''
+    _, meta_cm, ctls_cm, _ = tb.build_turbo_module('TB_L3', 'L3Open', 'L3Disp', 'l3.html', 'L3', info, ctls, code_cm)
+    html_cm, _, _ = tb.build_turbo_html('L3', info, ctls_cm, meta_cm)
+    assert 'data-keydown-arrow="custom_with_move"' in html_cm
+
+
+def test_turbo_audit_and_lint_helpers():
+    """__turboAudit() が form-lint 相当の項目を返し、Python 側ヘルパーがエラー/注意へ正しく分類する"""
+    js = tb._turbo_js() if hasattr(tb, '_turbo_js') else tb._TURBO_JS
+    for key in ('clipped', 'overlaps', 'text_clipped', 'low_contrast', 'has_cancel', 'dup_accel', 'btn_height_mismatch', 'focused'):
+        assert key in js, f'__turboAudit に {key} がありません'
+
+    errs, warns = tb._collect_turbo_lint_issues({
+        'clipped': [{'name': 'btnX', 'rect': [0, 0, 500, 30]}],
+        'scrollTop': 12,
+        'overlaps': [{'a': 'lblA', 'b': 'txtA', 'ox': 8, 'oy': 10}],
+        'text_clipped': [{'name': 'btnLong', 'text': 'とても長いボタン名', 'sw': 90, 'cw': 60, 'sh': 20, 'ch': 20}],
+        'low_contrast': [{'name': 'lblFade', 'ratio': 2.5}],
+        'has_cancel': False,
+        'dup_accel': [{'key': 'A', 'names': ['btn1', 'btn2']}],
+        'btn_height_mismatch': [{'heights': [24, 30], 'names': ['btn1', 'btn2']}],
+    })
+    assert len(errs) == 2
+    assert len(warns) == 6
+    assert tb._resolve_key_code('ArrowDown') == 40
+    assert tb._resolve_key_code('Esc') == 27
+    assert tb._resolve_key_code('40') == 40
+    ok_s, mm = tb._check_turbo_expect_state({'txtA': 'abc', 'lst1': '2'}, {'txtA': 'abc', 'lst1': '2'})
+    assert ok_s and not mm
+    ok_f, mm_f = tb._check_turbo_expect_state({'txtA': 'xyz'}, {'txtA': 'abc'})
+    assert not ok_f and len(mm_f) == 1
+

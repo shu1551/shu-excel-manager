@@ -797,6 +797,91 @@ def _is_skippable_mousemove(body):
     return all(re.search(r'(ホイール|scroll|imemode)', s, re.I) for s in cleaned)
 
 
+def _classify_listbox_arrow_keydown(body):
+    """ListBox の KeyDown 本文を解析し、↑↓(38/40) キーの扱いを返す。
+    - 'nav_only': ↑↓分岐内が上端/下端の KeyCode=0 抑制のみ（JS 側で選択移動 + Click 発火して return、不要な VBA 往復なし）
+    - 'custom_with_move': ↑↓分岐内に独自処理（ListIndex= 代入や ListMove 等の呼び出し）がある（JS は移動せず VBA へ委譲し二重移動を防ぐ）
+    """
+    arrow_stmts = []
+    mode = None  # 'arrow' / 'other' / None
+    for ln in body:
+        m, _ = _mask_strings(ln)
+        c, _ = _split_code_comment(m)
+        s = c.strip()
+        if not s or re.match(r'(?i)^(on\s+error|dim\s+|select\s+case\b)', s):
+            continue
+        if re.match(r'(?i)^(end\s+if|end\s+select)\b', s):
+            mode = None
+            continue
+        if re.match(r'(?i)^case\s+', s):
+            is_arrow = bool(re.search(r'(?i)\b(vbkeyup|vbkeydown|38|40)\b', s))
+            mode = 'arrow' if is_arrow else 'other'
+            continue
+        if re.match(r'(?i)^(else)?if\b', s):
+            is_arrow = bool(re.search(r'(?i)\b(vbkeyup|vbkeydown|38|40)\b', s))
+            mode = 'arrow' if is_arrow else 'other'
+            m_then = re.search(r'(?i)\bthen\b\s*(.*)$', s)
+            tail = (m_then.group(1) if m_then else '').strip()
+            if tail:
+                if mode == 'arrow':
+                    for sub in _split_top_colons(tail):
+                        if sub.strip():
+                            arrow_stmts.append(sub.strip())
+                mode = None
+            continue
+        if re.match(r'(?i)^else\s*$', s):
+            mode = 'other'
+            continue
+        if mode == 'arrow':
+            for sub in _split_top_colons(s):
+                if sub.strip():
+                    arrow_stmts.append(sub.strip())
+    non_guard = [
+        st for st in arrow_stmts
+        if not re.match(r'(?i)^keycode\s*=\s*0\s*$', st) and not re.match(r'(?i)^exit\s+sub\s*$', st)
+    ]
+    return 'custom_with_move' if non_guard else 'nav_only'
+
+
+_KEY_NAME_MAP = {
+    'left': 37, 'arrowleft': 37, 'vbkeyleft': 37,
+    'up': 38, 'arrowup': 38, 'vbkeyup': 38,
+    'right': 39, 'arrowright': 39, 'vbkeyright': 39,
+    'down': 40, 'arrowdown': 40, 'vbkeydown': 40,
+    'enter': 13, 'return': 13, 'vbkeyreturn': 13,
+    'esc': 27, 'escape': 27, 'vbkeyescape': 27,
+    'tab': 9, 'vbkeytab': 9,
+    'space': 32, 'vbkeyspace': 32,
+    'home': 36, 'end': 35, 'pgup': 33, 'pageup': 33, 'pgdn': 34, 'pagedown': 34,
+    'bs': 8, 'backspace': 8, 'del': 46, 'delete': 46,
+}
+
+
+def _resolve_key_code(spec):
+    """キー表記（'40' / 'ArrowDown' / 'Esc' / 'vbKeyUp' 等）を数値キーコードへ変換する"""
+    s = str(spec).strip()
+    if s.isdigit():
+        return int(s)
+    low = s.lower()
+    if low in _KEY_NAME_MAP:
+        return _KEY_NAME_MAP[low]
+    raise ValueError(f'未知のキー指定です: {spec}')
+
+
+def _check_turbo_expect_state(actual_state, expected_dict):
+    """__turboState() の結果が期待値辞書と一致するか検証し、(ok, mismatches) を返す"""
+    actual = actual_state or {}
+    mismatches = []
+    for k, exp in (expected_dict or {}).items():
+        if k not in actual:
+            mismatches.append(f'{k}: 未取得(期待={exp!r})')
+            continue
+        act_v = actual[k]
+        if str(act_v) != str(exp):
+            mismatches.append(f'{k}: 期待={exp!r}, 実際={act_v!r}')
+    return (len(mismatches) == 0), mismatches
+
+
 def _is_trivial_textarea_keydown(body):
     """MSForms 複数行 TextBox の上下端フォーカス抜け防止用（CurLine / LineCount + KeyCode = 0）だけの KeyDown か判定。
     HTML の <textarea> は最初から上下矢印・PageUp/Down でフォーカスが抜けず自然にスクロールするため不要。"""
@@ -1044,6 +1129,16 @@ _TURBO_JS = r'''<script>
         selectListBox(el, i, false);
         if (el.dataset.dbl) sendEvent(el.dataset.dbl);
       });
+      row.addEventListener('contextmenu', e => {
+        if (el.dataset.rclick || el.dataset.mouseup || el.dataset.mousedown) {
+          e.preventDefault();
+          selectListBox(el, i, false);
+          const sh = (e.shiftKey ? 1 : 0) + (e.ctrlKey ? 2 : 0) + (e.altKey ? 4 : 0);
+          const r = el.getBoundingClientRect();
+          const ev = el.dataset.rclick || el.dataset.mouseup || el.dataset.mousedown;
+          sendEvent(ev, { __button: 2, __shift: sh, __x: Math.round((e.clientX - r.left) * 0.75), __y: Math.round((e.clientY - r.top) * 0.75) });
+        }
+      });
       el.appendChild(row);
     });
     updateListBoxVal(el, idx);
@@ -1148,6 +1243,10 @@ _TURBO_JS = r'''<script>
       const cur = inp ? inp.value : '';
       const idx = arr.findIndex(x => String(x).split('\t')[0] === cur);
       el.dataset.idx = String(idx);
+      if (activeCmb === el || el._wantPop) {
+        el._wantPop = false;
+        openCmbPop(el);
+      }
     }
   }
 
@@ -1333,10 +1432,17 @@ _TURBO_JS = r'''<script>
   };
 
   // イベント配線
+  const formEl = document.querySelector('.tb-form');
+  if (formEl && formEl.dataset.dbl) {
+    formEl.addEventListener('dblclick', e => {
+      if (e.target === formEl) sendEvent(formEl.dataset.dbl);
+    });
+  }
   for (const el of document.querySelectorAll('[data-ctl]')) {
     const kind = el.dataset.kind;
     if (kind === 'CommandButton') {
       el.addEventListener('click', () => { if (el.dataset.click) sendEvent(el.dataset.click); });
+      if (el.dataset.dbl) el.addEventListener('dblclick', () => sendEvent(el.dataset.dbl));
     } else if (kind === 'ToggleButton') {
       el.addEventListener('click', () => {
         const cur = el.getAttribute('aria-pressed') === 'true';
@@ -1386,8 +1492,17 @@ _TURBO_JS = r'''<script>
         }
         if (btn) {
           btn.addEventListener('click', () => {
-            if (activeCmb === el) closeCmbPop();
-            else openCmbPop(el);
+            if (activeCmb === el) {
+              closeCmbPop();
+            } else {
+              if (el.dataset.drop) {
+                el._wantPop = true;
+                sendEvent(el.dataset.drop);
+                if ((el._items || []).length) openCmbPop(el);
+              } else {
+                openCmbPop(el);
+              }
+            }
           });
         }
       }
@@ -1436,6 +1551,26 @@ _TURBO_JS = r'''<script>
       const want = el.dataset.keydown === '*' ? null : el.dataset.keydown.split(',').map(Number);
       keyTarget.addEventListener('keydown', e => {
         if (e.isComposing || e.keyCode === 229) return;
+        if (kind === 'ListBox' && (e.keyCode === 38 || e.keyCode === 40)) {
+          e.preventDefault();
+          e.stopPropagation();
+          const arrowMode = (want && !want.includes(e.keyCode)) ? 'nav_only' : (el.dataset.keydownArrow || 'nav_only');
+          const sh = (e.shiftKey ? 1 : 0) + (e.ctrlKey ? 2 : 0) + (e.altKey ? 4 : 0);
+          const n = (el._items || []).length;
+          if (arrowMode === 'custom_with_move') {
+            sendEvent(el.dataset.keydownev, { __key: e.keyCode, __shift: sh });
+            return;
+          }
+          if (n > 0) {
+            const cur = parseInt(el.dataset.idx ?? '-1', 10);
+            const nxt = e.keyCode === 40 ? Math.min(n - 1, cur + 1) : Math.max(0, cur - 1);
+            if (nxt !== cur) selectListBox(el, nxt, arrowMode === 'nav_only');
+          }
+          if (arrowMode === 'custom_no_move') {
+            sendEvent(el.dataset.keydownev, { __key: e.keyCode, __shift: sh });
+          }
+          return;
+        }
         if (want && !want.includes(e.keyCode)) return;
         e.preventDefault();
         e.stopPropagation();
@@ -1461,6 +1596,42 @@ _TURBO_JS = r'''<script>
         sendEvent(el.dataset.keypressev, { __key: e.charCode || e.keyCode });
       });
     }
+    if (el.dataset.rclick && kind !== 'ListBox') {
+      el.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        const sh = (e.shiftKey ? 1 : 0) + (e.ctrlKey ? 2 : 0) + (e.altKey ? 4 : 0);
+        const r = el.getBoundingClientRect();
+        sendEvent(el.dataset.rclick, { __button: 2, __shift: sh, __x: Math.round((e.clientX - r.left) * 0.75), __y: Math.round((e.clientY - r.top) * 0.75) });
+      });
+    }
+    if (el.dataset.mouseup) {
+      el.addEventListener('mouseup', e => {
+        const btn = e.button === 2 ? 2 : (e.button === 1 ? 4 : 1);
+        const sh = (e.shiftKey ? 1 : 0) + (e.ctrlKey ? 2 : 0) + (e.altKey ? 4 : 0);
+        const r = el.getBoundingClientRect();
+        sendEvent(el.dataset.mouseup, { __button: btn, __shift: sh, __x: Math.round((e.clientX - r.left) * 0.75), __y: Math.round((e.clientY - r.top) * 0.75) });
+      });
+    }
+    if (el.dataset.mousedown) {
+      el.addEventListener('mousedown', e => {
+        const btn = e.button === 2 ? 2 : (e.button === 1 ? 4 : 1);
+        const sh = (e.shiftKey ? 1 : 0) + (e.ctrlKey ? 2 : 0) + (e.altKey ? 4 : 0);
+        const r = el.getBoundingClientRect();
+        sendEvent(el.dataset.mousedown, { __button: btn, __shift: sh, __x: Math.round((e.clientX - r.left) * 0.75), __y: Math.round((e.clientY - r.top) * 0.75) });
+      });
+    }
+    if (el.dataset.exit) {
+      keyTarget.addEventListener('blur', () => sendEvent(el.dataset.exit));
+    }
+    if (el.dataset.enter) {
+      keyTarget.addEventListener('focus', () => sendEvent(el.dataset.enter));
+    }
+    if (el.dataset.afterupdate) {
+      keyTarget.addEventListener('change', () => sendEvent(el.dataset.afterupdate));
+    }
+    if (el.dataset.beforeupdate) {
+      keyTarget.addEventListener('change', () => sendEvent(el.dataset.beforeupdate));
+    }
   }
 
   // Enter（Default ボタンがあれば押す・textarea 以外） / Esc（Cancel ボタンまたは CLOSE）
@@ -1485,9 +1656,47 @@ _TURBO_JS = r'''<script>
   window.__turboSend = sendEvent;
   window.__turboAudit = () => {
     const vw = window.innerWidth, vh = window.innerHeight;
+    const isVis = (el) => {
+      let cur = el;
+      while (cur && cur !== document.body) {
+        const cs = getComputedStyle(cur);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+        cur = cur.parentElement;
+      }
+      return true;
+    };
+    const parseRgb = (s) => {
+      const m = String(s || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?\)/);
+      if (!m) return null;
+      return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+    };
+    const lum = (rgb) => {
+      const ch = (v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); };
+      return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2]);
+    };
+    const effBg = (el) => {
+      let cur = el;
+      while (cur) {
+        const c = parseRgb(getComputedStyle(cur).backgroundColor);
+        if (c && c[3] > 0.1) return c;
+        cur = cur.parentElement;
+      }
+      return [240, 240, 240, 1];
+    };
+    const contrast = (c1, c2) => {
+      const l1 = lum(c1), l2 = lum(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
     const clipped = [];
+    const text_clipped = [];
+    const low_contrast = [];
+    const byParent = new Map();
+    const btns = [];
+    const accels = new Map();
+
     for (const el of document.querySelectorAll('.tb-form > [data-ctl]')) {
-      if (getComputedStyle(el).display === 'none') continue;
+      if (!isVis(el)) continue;
       if (el.dataset.kind === 'Label' && !el.textContent.trim()) continue;
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
@@ -1498,10 +1707,98 @@ _TURBO_JS = r'''<script>
         });
       }
     }
+
+    for (const el of document.querySelectorAll('[data-ctl]')) {
+      if (!isVis(el)) continue;
+      const kind = el.dataset.kind || '';
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      const par = el.parentElement;
+      if (!byParent.has(par)) byParent.set(par, []);
+      byParent.get(par).push({ name: el.dataset.ctl, kind, r });
+
+      if (kind === 'CommandButton') {
+        btns.push({ name: el.dataset.ctl, top: r.top, h: Math.round(r.height), cy: r.top + r.height / 2 });
+        const acc = (el.getAttribute('accesskey') || el.dataset.accel || '').toUpperCase();
+        if (acc) {
+          if (!accels.has(acc)) accels.set(acc, []);
+          accels.get(acc).push(el.dataset.ctl);
+        }
+      }
+      if (kind === 'Label' || kind === 'CommandButton' || kind === 'CheckBox' || kind === 'OptionButton') {
+        const txt = (el.textContent || '').trim();
+        if (txt) {
+          if (el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 3) {
+            text_clipped.push({
+              name: el.dataset.ctl,
+              text: txt.slice(0, 20),
+              sw: el.scrollWidth, cw: el.clientWidth,
+              sh: el.scrollHeight, ch: el.clientHeight,
+            });
+          }
+          if (!el.disabled) {
+            const fg = parseRgb(getComputedStyle(el).color);
+            const bg = effBg(el);
+            if (fg && bg) {
+              const cr = contrast(fg, bg);
+              if (cr < 4.5) {
+                low_contrast.push({ name: el.dataset.ctl, ratio: Math.round(cr * 100) / 100 });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const OVERLAP_EPS = 3;
+    const overlaps = [];
+    for (const items of byParent.values()) {
+      for (let i = 0; i < items.length; i++) {
+        for (let j = i + 1; j < items.length; j++) {
+          const a = items[i], b = items[j];
+          const ox = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+          const oy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+          if (ox > OVERLAP_EPS && oy > OVERLAP_EPS) {
+            overlaps.push({ a: a.name, b: b.name, ox: Math.round(ox), oy: Math.round(oy) });
+          }
+        }
+      }
+    }
+
+    const dup_accel = [];
+    for (const [k, names] of accels.entries()) {
+      if (names.length > 1) dup_accel.push({ key: k, names });
+    }
+
+    const btn_height_mismatch = [];
+    const bands = new Map();
+    for (const b of btns) {
+      const band = Math.round(b.cy / 18);
+      if (!bands.has(band)) bands.set(band, []);
+      bands.get(band).push(b);
+    }
+    for (const bs of bands.values()) {
+      if (bs.length < 2) continue;
+      const hs = Array.from(new Set(bs.map(x => x.h))).sort((x, y) => x - y);
+      if (hs.length > 1 && hs[hs.length - 1] - hs[0] >= 3) {
+        btn_height_mismatch.push({ heights: hs, names: bs.map(x => x.name) });
+      }
+    }
+
+    const ae = document.activeElement;
+    const focused = ae ? { tag: ae.tagName, ctl: ae.dataset ? (ae.dataset.ctl || '') : '', kind: ae.dataset ? (ae.dataset.kind || '') : '' } : null;
+
     return {
       innerW: vw, innerH: vh, dpr: window.devicePixelRatio,
       scrollTop: document.documentElement.scrollTop + document.body.scrollTop,
       clipped,
+      overlaps,
+      text_clipped,
+      low_contrast,
+      has_cancel: Boolean(document.querySelector('[data-cancel="1"]')),
+      dup_accel,
+      btn_height_mismatch,
+      focused,
     };
   };
   window.__turboReady = true;
@@ -1598,13 +1895,32 @@ def build_turbo_html(title, info, controls, event_meta):
         if meta.get('dbl'):
             a.append(f'data-dbl="{_esc(meta["dbl"])}"')
         if meta.get('keydown'):
-            a.append(f'data-keydown="{_esc(meta["keydown_keys"])}" data-keydownev="{_esc(meta["keydown"])}"')
+            kd = f'data-keydown="{_esc(meta["keydown_keys"])}" data-keydownev="{_esc(meta["keydown"])}"'
+            if meta.get('keydown_arrow'):
+                kd += f' data-keydown-arrow="{_esc(meta["keydown_arrow"])}"'
+            a.append(kd)
         if meta.get('keypress'):
             a.append(f'data-keypress="1" data-keypressev="{_esc(meta["keypress"])}"')
         if meta.get('spinup'):
             a.append(f'data-spinup="{_esc(meta["spinup"])}"')
         if meta.get('spindown'):
             a.append(f'data-spindown="{_esc(meta["spindown"])}"')
+        if meta.get('rclick'):
+            a.append(f'data-rclick="{_esc(meta["rclick"])}"')
+        if meta.get('mouseup'):
+            a.append(f'data-mouseup="{_esc(meta["mouseup"])}"')
+        if meta.get('mousedown'):
+            a.append(f'data-mousedown="{_esc(meta["mousedown"])}"')
+        if meta.get('drop'):
+            a.append(f'data-drop="{_esc(meta["drop"])}"')
+        if meta.get('exit'):
+            a.append(f'data-exit="{_esc(meta["exit"])}"')
+        if meta.get('enter'):
+            a.append(f'data-enter="{_esc(meta["enter"])}"')
+        if meta.get('beforeupdate'):
+            a.append(f'data-beforeupdate="{_esc(meta["beforeupdate"])}"')
+        if meta.get('afterupdate'):
+            a.append(f'data-afterupdate="{_esc(meta["afterupdate"])}"')
         return (' ' + ' '.join(a)) if a else ''
 
     def _render_ctl(c):
@@ -1719,11 +2035,13 @@ def build_turbo_html(title, info, controls, event_meta):
 
     body_html = '\n'.join(filter(None, (_render_ctl(c) for c in top_level)))
     css = _TURBO_CSS.replace('@BG@', bg).replace('@W@', str(w)).replace('@H@', str(h))
+    form_dbl = event_meta.get('__form__', {}).get('dbl')
+    form_attr = f' data-dbl="{_esc(form_dbl)}"' if form_dbl else ''
     return (
         '<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n'
         f'<title>{_esc(title, False)}</title>\n{css}\n</head>\n'
         f'<body data-width="{w}" data-height="{h}">\n'
-        f'<div class="tb-form">\n{body_html}\n</div>\n{_TURBO_JS}\n</body>\n</html>\n'
+        f'<div class="tb-form"{form_attr}>\n{body_html}\n</div>\n{_TURBO_JS}\n</body>\n</html>\n'
     ), w, h
 
 
@@ -1759,9 +2077,9 @@ def _translate_stmt(stmt, ctx):
 
     # 1. Unload Me / Me.Hide / Me.Repaint / Me.Show / 他フォーム.Show
     if re.fullmatch(rf'(?i)Unload\s+{form_pre}', s):
-        return lead + 'TB_閉じる = True'
+        return lead + 'TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す'
     if re.fullmatch(rf'(?i){form_pre}\s*\.\s*Hide', s):
-        return lead + 'TB_閉じる = True'
+        return lead + 'TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す'
     if re.fullmatch(rf'(?i){form_pre}\s*\.\s*Repaint', s):
         return lead + 'DoEvents'
     if re.match(rf'(?i)^{form_pre}\s*\.\s*Show\b', s):
@@ -1939,7 +2257,7 @@ def _translate_stmt(stmt, ctx):
                     return lead + f'TB_性質書く "{name}.Caption", CStr({rhs})'
 
             # HTML では不要な表示補助プロパティ代入は無害化
-            if re.match(r'(?i)^\.\s*(IntegralHeight|ScrollBars|ListWidth|ListRows|MultiLine|WordWrap|ColumnCount|ColumnWidths|TabStyle|Style|TextAlign|BackStyle|BorderStyle|BorderColor|SpecialEffect|EnterFieldBehavior|DropButtonStyle)\s*=', rest):
+            if re.match(r'(?i)^\.\s*(IntegralHeight|ScrollBars|ListWidth|ListRows|MultiLine|WordWrap|ColumnCount|ColumnWidths|TabStyle|Style|TextAlign|BackStyle|BorderStyle|BorderColor|SpecialEffect|EnterFieldBehavior|DropButtonStyle|PasswordChar|MultiSelect|ListStyle|MatchEntry|AutoSize|TabIndex|TabStop|ControlTipText|MousePointer)\s*=', rest):
                 return lead + "' [Turbo省略] " + s
 
     return lead + _translate_expr(s, ctx)
@@ -2145,17 +2463,26 @@ def _translate_line(raw_line, ctx):
         return raw_line
 
     # 単一行 If cond Then stmt (Else stmt)
+    def _join_if_branch(seg):
+        tr = [_translate_stmt(x, ctx).strip() for x in _split_top_colons(seg) if x.strip()]
+        code_only = [t for t in tr if t and not t.startswith("'")]
+        return ': '.join(code_only) if code_only else ''
+
     m_if1 = re.match(r'^(\s*If\s+)(.+?)(\s+Then\s+)(.+)$', code, re.I)
     if m_if1 and not re.search(r'(?i)\bThen\s*$', code):
         head, cond, then_kw, rest = m_if1.groups()
         cond_t = _translate_expr(cond, ctx)
         m_else = re.split(r'(?i)(\s+Else\s+)', rest, maxsplit=1)
         if len(m_else) == 3:
-            b1 = ': '.join(_translate_stmt(x, ctx).strip() for x in _split_top_colons(m_else[0]) if x.strip())
-            b2 = ': '.join(_translate_stmt(x, ctx).strip() for x in _split_top_colons(m_else[2]) if x.strip())
-            res = head + cond_t + then_kw + b1 + m_else[1] + b2
+            b1 = _join_if_branch(m_else[0])
+            b2 = _join_if_branch(m_else[2])
+            if not b1 and not b2:
+                return _unmask_strings(head.rstrip() + ' ' + "' [Turbo省略]" + cmt, strs)
+            res = head + cond_t + then_kw + b1 + (m_else[1] + b2 if b2 else '')
         else:
-            b1 = ': '.join(_translate_stmt(x, ctx).strip() for x in _split_top_colons(rest) if x.strip())
+            b1 = _join_if_branch(rest)
+            if not b1:
+                return _unmask_strings(re.sub(r'\S.*$', '', head) + "' [Turbo省略] " + code.strip() + cmt, strs)
             res = head + cond_t + then_kw + b1
         return _wrap_long_vba_line(_unmask_strings(res + cmt, strs))
 
@@ -2164,7 +2491,13 @@ def _translate_line(raw_line, ctx):
         res = _translate_stmt(parts[0], ctx)
     else:
         lead = parts[0][:len(parts[0]) - len(parts[0].lstrip())]
-        res = lead + ': '.join(_translate_stmt(p, ctx).strip() for p in parts if p.strip())
+        translated = [_translate_stmt(p, ctx).strip() for p in parts if p.strip()]
+        code_only = [t for t in translated if t and not t.startswith("'")]
+        omitted = [t for t in translated if t.startswith("'")]
+        if code_only:
+            res = lead + ': '.join(code_only)
+        else:
+            res = lead + (omitted[0] if omitted else '')
     return _wrap_long_vba_line(_unmask_strings(res + cmt, strs))
 
 
@@ -2308,9 +2641,10 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         elif low == 'userform_terminate':
             has_term = True
         elif low == 'userform_dblclick':
+            event_meta.setdefault('__form__', {})['dbl'] = pname
             dispatch_cases[low] = (pname, 'dbl')
         else:
-            m_ev = re.match(r'^(.+)_(Click|Change|DblClick|KeyDown|KeyPress|SpinUp|SpinDown|MouseMove)$', pname, re.I)
+            m_ev = re.match(r'^(.+)_(Click|Change|DblClick|KeyDown|KeyPress|SpinUp|SpinDown|MouseMove|MouseUp|MouseDown|DropButtonClick|Exit|Enter|BeforeUpdate|AfterUpdate)$', pname, re.I)
             if m_ev and m_ev.group(1).lower() in canon:
                 cname = canon[m_ev.group(1).lower()]
                 ev = m_ev.group(2).lower()
@@ -2332,6 +2666,8 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
                 elif ev == 'keydown':
                     em['keydown'] = pname
                     em['keydown_keys'] = _detect_keys_in_body(pinfo['body'])
+                    if kinds.get(cname) == 'ListBox':
+                        em['keydown_arrow'] = _classify_listbox_arrow_keydown(pinfo['body'])
                     dispatch_cases[pname.lower()] = (pname, 'keydown')
                 elif ev == 'keypress':
                     em['keypress'] = pname
@@ -2341,6 +2677,29 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
                     dispatch_cases[pname.lower()] = (pname, 'simple')
                 elif ev == 'spindown':
                     em['spindown'] = pname
+                    dispatch_cases[pname.lower()] = (pname, 'simple')
+                elif ev in ('mouseup', 'mousedown'):
+                    body_txt = '\n'.join(_split_code_comment(_mask_strings(l)[0])[0] for l in pinfo['body'])
+                    # If Button = 2 専用なら右クリック(contextmenu)のみに配線（左クリック時の無駄往復を防ぐ）
+                    if re.search(r'(?i)\bButton\s*=\s*2\b', body_txt) and not re.search(r'(?i)\bButton\s*=\s*1\b', body_txt):
+                        em['rclick'] = pname
+                    else:
+                        em[ev] = pname
+                    dispatch_cases[pname.lower()] = (pname, 'mouse')
+                elif ev == 'dropbuttonclick':
+                    em['drop'] = pname
+                    dispatch_cases[pname.lower()] = (pname, 'simple')
+                elif ev == 'exit':
+                    em['exit'] = pname
+                    dispatch_cases[pname.lower()] = (pname, 'dbl')
+                elif ev == 'enter':
+                    em['enter'] = pname
+                    dispatch_cases[pname.lower()] = (pname, 'simple')
+                elif ev == 'beforeupdate':
+                    em['beforeupdate'] = pname
+                    dispatch_cases[pname.lower()] = (pname, 'dbl')
+                elif ev == 'afterupdate':
+                    em['afterupdate'] = pname
                     dispatch_cases[pname.lower()] = (pname, 'simple')
         kept_procs[pname] = pinfo
 
@@ -2413,7 +2772,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     lines += [
         '',
         f'Public Function {dispatch_macro}(ByVal イベント名 As String, ByVal 状態 As Object, ByVal 補足 As Object) As Object',
-        '    Dim キー As Integer, シフト As Integer, 止め As Boolean, 閉じ止め As Integer',
+        '    Dim キー As Integer, シフト As Integer, 止め As Boolean, 閉じ止め As Integer, ボタン As Integer, X値 As Single, Y値 As Single',
         '    TB_状態を同期 状態',
         '    Set TB_差分 = CreateObject("Scripting.Dictionary"): TB_差分.CompareMode = vbTextCompare',
         '    TB_閉じる = False',
@@ -2438,6 +2797,12 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         elif ev_kind == 'keypress':
             lines.append('            キー = CInt(Val(TB_補足(補足, "__key")))')
             lines.append(f'            {pname} キー')
+        elif ev_kind == 'mouse':
+            lines.append('            ボタン = CInt(Val(TB_補足(補足, "__button")))')
+            lines.append('            シフト = CInt(Val(TB_補足(補足, "__shift")))')
+            lines.append('            X値 = CSng(Val(TB_補足(補足, "__x")))')
+            lines.append('            Y値 = CSng(Val(TB_補足(補足, "__y")))')
+            lines.append(f'            {pname} ボタン, シフト, X値, Y値')
     lines += [
         '    End Select',
         '    TB_実行中 = ""',
@@ -3200,9 +3565,79 @@ def _resolve_turbo_macro(wb, target):
     return f"'{wb.Name}'!{target}"
 
 
-def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), measure_reuse=False):
-    """本物の Excel + TurboWV2 窓を起動し、CDP 監査・PrintWindow 撮影・対話操作・2回目起動速度計測を行う"""
+def _fg_window_info():
+    """現在の最前面ウィンドウ情報を返す（フォーカス飛び自動検出用）"""
     user32 = ctypes.windll.user32
+    h = user32.GetForegroundWindow()
+    tb = ctypes.create_unicode_buffer(256)
+    cb = ctypes.create_unicode_buffer(128)
+    if h:
+        user32.GetWindowTextW(h, tb, 256)
+        user32.GetClassNameW(h, cb, 128)
+    return {'hwnd': int(h or 0), 'class': cb.value, 'title': tb.value}
+
+
+def _parse_turbo_test_script(script_path_or_dict):
+    """form-test 互換スタイルの turbo-test 台本（JSON/dict）を (target, actions, opts) へ展開する"""
+    if isinstance(script_path_or_dict, dict):
+        data = script_path_or_dict
+    else:
+        with open(script_path_or_dict, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError('台本の最上位はオブジェクトである必要があります')
+    target = data.get('form') or data.get('macro') or data.get('target') or ''
+    if not target:
+        raise ValueError('台本に form または macro を指定してください')
+    actions = []
+    for st in (data.get('steps') or []):
+        if not isinstance(st, dict):
+            continue
+        if 'set' in st:
+            v = st['set']
+            if isinstance(v, dict):
+                for k, val in v.items():
+                    actions.append(('set', f'{k}={val}'))
+            else:
+                actions.append(('set', str(v)))
+        elif 'click' in st:
+            actions.append(('click', str(st['click'])))
+        elif 'rclick' in st:
+            actions.append(('rclick', str(st['rclick'])))
+        elif 'key' in st:
+            actions.append(('key', str(st['key'])))
+        elif 'child' in st:
+            c = st['child']
+            if isinstance(c, dict):
+                btn = str(c.get('open') or c.get('click') or '')
+                cbtn = str(c.get('close') or '')
+                actions.append(('child', f'{btn}:{cbtn}' if cbtn else btn))
+            else:
+                actions.append(('child', str(c)))
+        elif 'expect_state' in st:
+            actions.append(('expect_state', st['expect_state']))
+        elif 'expect_cell' in st:
+            actions.append(('expect_cell', st['expect_cell']))
+        elif 'expect_rows' in st:
+            actions.append(('expect_rows', int(st['expect_rows'])))
+        elif 'expect_msg' in st:
+            actions.append(('expect_msg', str(st['expect_msg'])))
+        elif 'close' in st:
+            actions.append(('close', str(st['close'])))
+    opts = {
+        'keep': bool(data.get('keep', False)),
+        'expect_vbe': bool(data.get('expect_vbe', False)),
+        'measure_reuse': bool(data.get('measure_reuse', True)),
+        'out_png': data.get('out_png'),
+        'strict': bool(data.get('strict', False)),
+    }
+    return target, actions, opts
+
+
+def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), measure_reuse=False, expect_vbe=False):
+    """本物の Excel + TurboWV2 窓を起動し、CDP 監査・撮影・対話操作・子モーダル＆フォーカス復帰検証・2回目速度計測を行う"""
+    user32 = ctypes.windll.user32
+    excel_hwnd = int(getattr(xl, 'Hwnd', 0) or 0)
     tt_dir = os.path.join(os.environ['TEMP'], 'turbo_test')
     os.makedirs(tt_dir, exist_ok=True)
 
@@ -3211,21 +3646,39 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
         xl.Run(f"'{wb.Name}'!{TURBO_RUNTIME_NAME}.完全に片付ける")
     except Exception:
         pass
+    if expect_vbe:
+        try:
+            xl.VBE.MainWindow.Visible = False
+        except Exception:
+            pass
+    if excel_hwnd:
+        try:
+            user32.SetForegroundWindow(excel_hwnd)
+        except Exception:
+            pass
 
     port = _free_port()
     prof_dir = tempfile.mkdtemp(prefix='tb_wv2_test_')
     hwnd_file = os.path.join(tt_dir, 'Hwnd.txt')
+    hwnd1_file = os.path.join(tt_dir, 'Hwnd_1.txt')
     res_file = os.path.join(tt_dir, 'Result.txt')
     res_mode_file = os.path.join(tt_dir, 'Resident.txt')
 
     def _clean_tt():
-        for fn in ('Port.txt', 'Profile.txt', 'Hwnd.txt', 'Result.txt', 'Resident.txt'):
+        for fn in ('Port.txt', 'Profile.txt', 'Hwnd.txt', 'Hwnd_0.txt', 'Hwnd_1.txt',
+                   'Hwnd_2.txt', 'Hwnd_3.txt', 'Result.txt', 'Resident.txt'):
             p = os.path.join(tt_dir, fn)
             if os.path.exists(p):
                 try:
                     os.remove(p)
                 except Exception:
                     pass
+
+    def _list_cdp_targets():
+        try:
+            return json.loads(urllib.request.urlopen(f'http://127.0.0.1:{port}/json/list', timeout=1.5).read().decode())
+        except Exception:
+            return []
 
     _clean_tt()
     Path(os.path.join(tt_dir, 'Port.txt')).write_text(str(port), encoding='ascii')
@@ -3235,7 +3688,7 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
     sentinel = f'TURBO_CLIP_SAFE_{int(time.time() * 1000)}'
     _set_clipboard_text(sentinel)
 
-    report = {'ok': False}
+    report = {'ok': False, 'excel_hwnd': excel_hwnd, 'child_checks': []}
 
     def _worker():
         prev_dpi = _with_per_monitor_dpi()
@@ -3261,6 +3714,9 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
             report['error'] = 'WebView2 窓が表示されませんでした'
             return
         report['hwnd'] = hwnd
+        fg_open = _fg_window_info()
+        report['fg_on_open'] = fg_open
+        report['was_foreground'] = (fg_open['hwnd'] == hwnd)
         wr = wt.RECT()
         cr = wt.RECT()
         user32.GetWindowRect(hwnd, ctypes.byref(wr))
@@ -3275,16 +3731,12 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
             t_cdp = time.time()
             ws_url = None
             while time.time() - t_cdp < 6.0:
-                try:
-                    targets = json.loads(urllib.request.urlopen(f'http://127.0.0.1:{port}/json/list', timeout=1.5).read().decode())
-                    for t in targets:
-                        if t.get('type') == 'page' and 'about:blank' not in t.get('url', ''):
-                            ws_url = t.get('webSocketDebuggerUrl')
-                            break
-                    if ws_url:
+                for t in _list_cdp_targets():
+                    if t.get('type') == 'page' and 'about:blank' not in t.get('url', ''):
+                        ws_url = t.get('webSocketDebuggerUrl')
                         break
-                except Exception:
-                    pass
+                if ws_url:
+                    break
                 time.sleep(0.05)
 
             if ws_url:
@@ -3293,7 +3745,6 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
                     if ws.eval_js('Boolean(window.__turboReady)') is True:
                         break
                     time.sleep(0.05)
-                # DirectComposition フレームが確実に描画完了するのを 2 フレーム待機
                 ws.call('Runtime.evaluate', {
                     'expression': 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))',
                     'awaitPromise': True,
@@ -3306,7 +3757,7 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
                 if state_json:
                     report['initial_state'] = json.loads(state_json)
 
-                # 指定アクションの実行（set / click / key）
+                # 指定アクションの実行（set / click / rclick / key / child）
                 step_results = []
                 for act_kind, act_arg in actions:
                     if not user32.IsWindowVisible(hwnd):
@@ -3323,20 +3774,156 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
                             return 'clicked';
                         }})()"""
                         r = ws.eval_js(js_click)
-                        time.sleep(0.18)
+                        time.sleep(0.20)
                         step_results.append((f'click:{act_arg}', r, bool(user32.IsWindowVisible(hwnd))))
+                    elif act_kind == 'rclick':
+                        cname, row_s = (act_arg.split(':', 1) + ['0'])[:2]
+                        ridx = int(row_s) if row_s.isdigit() else 0
+                        js_rc = f"""(() => {{
+                            const el = document.querySelector('[data-ctl=' + JSON.stringify({json.dumps(cname)}) + ']');
+                            if (!el) return 'not_found';
+                            const rows = el.querySelectorAll('.tb-lb-row');
+                            const target = rows.length ? rows[Math.min({ridx}, rows.length - 1)] : el;
+                            const rc = target.getBoundingClientRect();
+                            target.dispatchEvent(new MouseEvent('contextmenu', {{
+                                bubbles: true, cancelable: true, button: 2,
+                                clientX: rc.left + 8, clientY: rc.top + 5
+                            }}));
+                            return 'rclicked';
+                        }})()"""
+                        r = ws.eval_js(js_rc)
+                        time.sleep(0.25)
+                        step_results.append((f'rclick:{act_arg}', r, bool(user32.IsWindowVisible(hwnd))))
                     elif act_kind == 'key':
-                        cname, kcode = act_arg.split(':', 1)
-                        kc = int(kcode)
+                        cname, kspec = act_arg.split(':', 1)
+                        try:
+                            kc = _resolve_key_code(kspec)
+                        except ValueError as ve:
+                            step_results.append((f'key:{act_arg}', f'FAIL({ve})', bool(user32.IsWindowVisible(hwnd))))
+                            continue
                         js_key = f"""(() => {{
                             const el = document.querySelector('[data-ctl=' + JSON.stringify({json.dumps(cname)}) + ']');
                             if (!el) return 'not_found';
+                            el.focus();
                             el.dispatchEvent(new KeyboardEvent('keydown', {{keyCode: {kc}, which: {kc}, bubbles: true, cancelable: true}}));
                             return 'dispatched';
                         }})()"""
                         r = ws.eval_js(js_key)
                         time.sleep(0.18)
-                        step_results.append((f'key:{act_arg}', r, bool(user32.IsWindowVisible(hwnd))))
+                        step_results.append((f'key:{act_arg}', r if r == 'dispatched' else f'FAIL({r})', bool(user32.IsWindowVisible(hwnd))))
+                    elif act_kind == 'expect_state':
+                        st_now_s = ws.eval_js('JSON.stringify(window.__turboState ? window.__turboState() : {})')
+                        st_now = json.loads(st_now_s) if st_now_s else {}
+                        ok_st, mm = _check_turbo_expect_state(st_now, act_arg)
+                        step_results.append((f'expect_state', 'PASS' if ok_st else 'FAIL(' + '; '.join(mm) + ')', bool(user32.IsWindowVisible(hwnd))))
+                    elif act_kind == 'expect_cell':
+                        from vbam_formtest import execute_step as _ft_exec
+                        ok_c, msg_c = _ft_exec({'expect_cell': act_arg}, len(step_results) + 1, wb)
+                        step_results.append(('expect_cell', 'PASS' if ok_c else f'FAIL({msg_c})', bool(user32.IsWindowVisible(hwnd))))
+                    elif act_kind == 'expect_rows':
+                        from vbam_formtest import execute_step as _ft_exec
+                        ok_r, msg_r = _ft_exec({'expect_rows': act_arg}, len(step_results) + 1, wb)
+                        step_results.append((f'expect_rows:{act_arg}', 'PASS' if ok_r else f'FAIL({msg_r})', bool(user32.IsWindowVisible(hwnd))))
+                    elif act_kind == 'expect_msg':
+                        from vbam_formtest import execute_step as _ft_exec
+                        ok_m, msg_m = _ft_exec({'expect_msg': act_arg}, len(step_results) + 1, wb)
+                        step_results.append((f'expect_msg', 'PASS' if ok_m else f'FAIL({msg_m})', bool(user32.IsWindowVisible(hwnd))))
+                    elif act_kind == 'close':
+                        if user32.IsWindowVisible(hwnd):
+                            user32.PostMessageW(hwnd, 0x0010, 0, 0)
+                            time.sleep(0.15)
+                        step_results.append((f'close:{act_arg}', 'PASS' if not user32.IsWindowVisible(hwnd) else 'FAIL(still_open)', bool(user32.IsWindowVisible(hwnd))))
+                    elif act_kind == 'child':
+                        btn_name, close_btn = (act_arg.split(':', 1) + [''])[:2]
+                        chk = {'open_btn': btn_name, 'ok': False}
+                        t_ch0 = time.perf_counter()
+                        r_open = ws.eval_js(f"""(() => {{
+                            const el = document.querySelector('[data-ctl=' + JSON.stringify({json.dumps(btn_name)}) + ']');
+                            if (!el) return 'not_found';
+                            el.click();
+                            return 'clicked';
+                        }})()""")
+                        chk['click'] = r_open
+                        ch_hwnd = 0
+                        if r_open == 'clicked':
+                            t_w = time.time()
+                            while time.time() - t_w < 8.0:
+                                if os.path.exists(hwnd1_file):
+                                    try:
+                                        v1 = int(Path(hwnd1_file).read_text(encoding='ascii').strip())
+                                        if v1 and user32.IsWindowVisible(v1):
+                                            ch_hwnd = v1
+                                            break
+                                    except Exception:
+                                        pass
+                                time.sleep(0.02)
+                        chk['open_sec'] = round(time.perf_counter() - t_ch0, 3)
+                        chk['child_hwnd'] = ch_hwnd
+                        if ch_hwnd:
+                            time.sleep(0.18)
+                            chk['parent_visible'] = bool(user32.IsWindowVisible(hwnd))
+                            chk['parent_locked'] = not bool(user32.IsWindowEnabled(hwnd))
+                            chk['child_visible'] = bool(user32.IsWindowVisible(ch_hwnd))
+                            # 子ウィンドウの CDP へ接続し、はみ出し監査と終了ボタンクリックを実行
+                            ch_ws_url = None
+                            t_c2 = time.time()
+                            while time.time() - t_c2 < 4.0:
+                                for t in _list_cdp_targets():
+                                    if t.get('type') == 'page' and t.get('webSocketDebuggerUrl') != ws_url and 'about:blank' not in t.get('url', ''):
+                                        ch_ws_url = t.get('webSocketDebuggerUrl')
+                                        break
+                                if ch_ws_url:
+                                    break
+                                time.sleep(0.03)
+                            closed_by = 'wm_close'
+                            if ch_ws_url:
+                                ch_ws = _MiniWs(ch_ws_url, timeout=5.0)
+                                try:
+                                    for _ in range(30):
+                                        if ch_ws.eval_js('Boolean(window.__turboReady)') is True:
+                                            break
+                                        time.sleep(0.03)
+                                    caud = ch_ws.eval_js('JSON.stringify(window.__turboAudit ? window.__turboAudit() : {})')
+                                    if caud:
+                                        chk['child_audit'] = json.loads(caud)
+                                    if close_btn:
+                                        rc_btn = ch_ws.eval_js(f"""(() => {{
+                                            const b = document.querySelector('[data-ctl=' + JSON.stringify({json.dumps(close_btn)}) + ']');
+                                            if (!b) return 'not_found';
+                                            b.click();
+                                            return 'clicked:' + b.dataset.ctl;
+                                        }})()""")
+                                    else:
+                                        rc_btn = ch_ws.eval_js("""(() => {
+                                            const btns = Array.from(document.querySelectorAll('button, input[type="button"]'));
+                                            const b = btns.find(el => /[終閉]/.test((el.textContent || el.value || '').replace(/\\s+/g, '')));
+                                            if (!b) return 'not_found';
+                                            b.click();
+                                            return 'clicked:' + (b.dataset.ctl || b.textContent.trim());
+                                        })()""")
+                                    closed_by = rc_btn
+                                finally:
+                                    ch_ws.close()
+                            if not str(closed_by).startswith('clicked:'):
+                                user32.PostMessageW(ch_hwnd, 0x0010, 0, 0)
+                            t_wc = time.time()
+                            while time.time() - t_wc < 3.0 and user32.IsWindowVisible(ch_hwnd):
+                                time.sleep(0.02)
+                            time.sleep(0.18)
+                            fg_after = _fg_window_info()
+                            chk['closed_by'] = closed_by
+                            chk['child_closed'] = not bool(user32.IsWindowVisible(ch_hwnd))
+                            chk['parent_restored'] = bool(user32.IsWindowVisible(hwnd) and user32.IsWindowEnabled(hwnd))
+                            chk['fg_after'] = fg_after
+                            chk['fg_is_parent'] = (fg_after['hwnd'] == hwnd)
+                            fg_child_ok = chk['fg_is_parent'] if report.get('was_foreground') else True
+                            ch_clipped = (chk.get('child_audit') or {}).get('clipped') or []
+                            chk['ok'] = bool(
+                                chk['parent_visible'] and chk['parent_locked'] and chk['child_closed']
+                                and chk['parent_restored'] and fg_child_ok and not ch_clipped
+                            )
+                        report['child_checks'].append(chk)
+                        step_results.append((f'child:{act_arg}', 'PASS' if chk['ok'] else 'FAIL', bool(user32.IsWindowVisible(hwnd))))
                 if step_results:
                     report['steps'] = step_results
                 if user32.IsWindowVisible(hwnd):
@@ -3370,6 +3957,25 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
                 time.sleep(0.05)
         th.join(timeout=10.0)
         report['open1_sec'] = round(time.perf_counter() - t_open1, 3)
+        time.sleep(0.12)
+        fg_end = _fg_window_info()
+        report['fg_after_close'] = fg_end
+        if expect_vbe:
+            vbe_vis = False
+            try:
+                vbe_vis = bool(xl.VBE.MainWindow.Visible)
+            except Exception:
+                pass
+            report['vbe_visible'] = vbe_vis
+            report['fg_ok'] = bool(vbe_vis and (fg_end['class'] == 'wndclass_desked_gsk' or not report.get('was_foreground')))
+        elif report.get('was_foreground'):
+            report['fg_ok'] = bool(
+                (excel_hwnd and fg_end['hwnd'] == excel_hwnd)
+                or fg_end['class'] in ('XLMAIN', 'wndclass_desked_gsk')
+            )
+        else:
+            report['fg_ok'] = True
+            report['fg_note'] = 'bg_launch'
 
         # 2回目の高速再利用（SW_HIDE → SW_SHOW）実測
         if measure_reuse and report.get('ok'):
@@ -3454,7 +4060,7 @@ def cmd_turbo_from_userform(args):
         print(f"エラー: UserForm '{form_name}' が見つかりません")
         return False
     if comp.Designer is None:
-        print(f"エラー: UserForm '{comp.Name}' が表示中またはメモリロード中のためデザイナーを読めません（閉じてから実行してください）")
+        print(f"エラー: UserForm '{comp.Name}' が表示中またはメモリロード中のためデザイナーを読めません（閉じてから実行してください。ランタイムだけ更新するなら turbo-module で即反映できます）")
         return False
     owner_name = owner.Name if owner is not None else wb.Name
 
@@ -3510,7 +4116,7 @@ def cmd_turbo_from_userform(args):
             posargs=[cfn], name=None, resident=False,
             with_modules=bool(getattr(args, 'with_modules', False)),
             overwrite=True, png=False, test_flag=False,
-            _active=active_set, _as_child=True,
+            _active=active_set, _as_child=True, _skip_compile=True,
         )
         if cmd_turbo_from_userform(sub_ns):
             converted_children.append(f"{cfn} → {cinfo['module']}.{cinfo['macro']}")
@@ -3528,7 +4134,10 @@ def cmd_turbo_from_userform(args):
         print(f'エラー: 生成モジュール {module_name} の取り込みに失敗しました')
         return False
 
-    dropped, compile_err = _compile_turbo_until_clean(xl, wb, module_name, vba_src, copied=copied)
+    if getattr(args, '_skip_compile', False):
+        dropped, compile_err = [], None
+    else:
+        dropped, compile_err = _compile_turbo_until_clean(xl, wb, module_name, vba_src, copied=copied)
 
     dt = time.time() - t0
     print(f'===== turbo-from-userform: {comp.Name}（{owner_name}）→ VBA ターボ（{dt:.2f} 秒）=====')
@@ -3585,47 +4194,119 @@ def cmd_turbo_shot(args):
     return True
 
 
-def cmd_turbo_test(args):
-    """本物の WebView2 窓で実機操作・2回目再利用速度・クリップボード保護・セル復元を検証する"""
-    from vbam_htmlform import diff, restore, snapshot
-    pos = list(args.posargs or [])
-    if not pos:
-        print('使い方: turbo-test <フォーム名またはマクロ名> [--set 欄=値 ...] [--click 欄 ...] [--key 欄:キー番号 ...] [--keep]')
-        return False
-    xl, wb = get_workbook(None)
-    macro_spec = _resolve_turbo_macro(wb, pos[0])
+def _collect_turbo_actions(args):
     actions = []
     for sv in (getattr(args, 'set_vals', None) or []):
         if '=' in sv:
             actions.append(('set', sv))
-    for ck in (getattr(args, 'click', None) or []):
-        actions.append(('click', ck))
+    for ch in (getattr(args, 'child', None) or []):
+        actions.append(('child', ch))
     for ky in (getattr(args, 'key', None) or []):
         if ':' in ky:
             actions.append(('key', ky))
+    for rc in (getattr(args, 'rclick', None) or []):
+        actions.append(('rclick', rc))
+    for ck in (getattr(args, 'click', None) or []):
+        actions.append(('click', ck))
+    return actions
+
+
+def _collect_turbo_lint_issues(aud):
+    """__turboAudit() 結果から form-lint 互換の所見リストを (errors, warnings) で返す"""
+    aud = aud or {}
+    errors = []
+    warnings = []
+    clipped = aud.get('clipped') or []
+    if clipped:
+        errors.append('はみ出し: ' + '・'.join(f"{c['name']}{c['rect']}" for c in clipped[:8]))
+    scroll_top = aud.get('scrollTop', 0) or 0
+    if abs(scroll_top) > 1:
+        errors.append(f'スクロールずれ: {scroll_top}px')
+    for ov in (aud.get('overlaps') or [])[:8]:
+        warnings.append(f"重なり: {ov['a']}×{ov['b']} ({ov['ox']}×{ov['oy']}px)")
+    for tc in (aud.get('text_clipped') or [])[:8]:
+        warnings.append(f"字切れ: {tc['name']} ('{tc['text']}' {tc['sw']}x{tc['sh']} > {tc['cw']}x{tc['ch']})")
+    for lc in (aud.get('low_contrast') or [])[:8]:
+        warnings.append(f"コントラスト比不足: {lc['name']} ({lc['ratio']} < 4.5)")
+    if aud and aud.get('has_cancel') is False:
+        warnings.append('Cancel(Esc) のボタンが未設定')
+    for da in (aud.get('dup_accel') or []):
+        warnings.append(f"Accelerator '{da['key']}' 重複: {', '.join(da['names'])}")
+    for bm in (aud.get('btn_height_mismatch') or []):
+        warnings.append(f"同じ行のボタン高さ不揃い: {bm['heights']} ({', '.join(bm['names'])})")
+    return errors, warnings
+
+
+def cmd_turbo_test(args):
+    """本物の WebView2 窓で実機操作・form-lint 相当監査・子モーダル＆フォーカス復帰・2回目速度・クリップボード保護・セル復元を検証する"""
+    from vbam_htmlform import diff, restore, snapshot
+    pos = list(args.posargs or [])
+    if not pos:
+        print('使い方: turbo-test <フォーム名|マクロ名|台本.json> [--set 欄=値] [--click 欄] [--rclick 欄[:行]] [--key 欄:キー] [--child 開くボタン[:閉じるボタン]] [--expect-vbe] [--strict] [--no-reuse] [--keep]')
+        return False
+    xl, wb = get_workbook(None)
+    keep = bool(getattr(args, 'keep', False))
+    expect_vbe = bool(getattr(args, 'expect_vbe', False))
+    strict = bool(getattr(args, 'strict', False))
+    measure_reuse = not bool(getattr(args, 'no_reuse', False))
+    out_png = getattr(args, 'out_opt', None)
+    if pos[0].lower().endswith('.json') and os.path.exists(pos[0]):
+        target, actions, opts = _parse_turbo_test_script(pos[0])
+        keep = keep or opts['keep']
+        expect_vbe = expect_vbe or opts['expect_vbe']
+        strict = strict or opts.get('strict', False)
+        if not opts['measure_reuse']:
+            measure_reuse = False
+        out_png = out_png or opts['out_png']
+        actions.extend(_collect_turbo_actions(args))
+    else:
+        target = pos[0]
+        actions = _collect_turbo_actions(args)
+    macro_spec = _resolve_turbo_macro(wb, target)
 
     before = snapshot(wb)
-    rep = _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=actions, measure_reuse=True)
+    rep = _drive_live_turbo_session(
+        xl, wb, macro_spec, out_png=out_png, actions=actions,
+        measure_reuse=measure_reuse, expect_vbe=expect_vbe,
+    )
     after = snapshot(wb)
     changes = diff(before, after)
-    if changes and not getattr(args, 'keep', False):
+    if changes and not keep:
         restore(wb, before, changes)
 
     if not rep.get('ok'):
         print(f"✗ turbo-test 失敗: {rep.get('error') or rep}")
         return False
     aud = rep.get('audit') or {}
+    lint_errs, lint_warns = _collect_turbo_lint_issues(aud)
     clipped = aud.get('clipped') or []
-    reuse_sec = rep.get('reuse_sec', 9.99)
+    reuse_sec = rep.get('reuse_sec')
     clip_ok = rep.get('clip_ok', False)
+    fg_ok = rep.get('fg_ok', True)
+    fg_end = rep.get('fg_after_close') or {}
+    child_checks = rep.get('child_checks') or []
+    child_ok = all(c.get('ok') for c in child_checks)
+    step_list = rep.get('steps') or []
+    steps_ok = all(not str(st_res).startswith('FAIL') and st_res != 'not_found' for _, st_res, _ in step_list)
     print(f"===== turbo-test: {macro_spec} =====")
-    print(f"初回起動〜終了: {rep.get('open1_sec')} 秒 ／ 2回目再利用表示: {reuse_sec} 秒")
-    print(f"クリップボード保護: {'PASS' if clip_ok else 'FAIL'} ／ はみ出し: {len(clipped)} 件")
-    for st_name, st_res, still_open in (rep.get('steps') or []):
+    reuse_txt = f" ／ 2回目再利用表示: {reuse_sec} 秒" if reuse_sec is not None else ""
+    print(f"初回起動〜終了: {rep.get('open1_sec')} 秒{reuse_txt}")
+    fg_label = 'SKIP(背面起動)' if rep.get('fg_note') == 'bg_launch' else ('PASS' if fg_ok else 'FAIL')
+    print(f"クリップボード保護: {'PASS' if clip_ok else 'FAIL'} ／ はみ出し: {len(clipped)} 件 ／ 終了後フォーカス復帰: {fg_label}（{fg_end.get('class') or '-'}: {fg_end.get('title') or '-'}）")
+    if lint_errs or lint_warns:
+        print(f"見た目監査 (form-lint 相当): エラー {len(lint_errs)} 件 ／ 注意 {len(lint_warns)} 件")
+        for msg in lint_errs:
+            print(f"  [!] {msg}")
+        for msg in lint_warns:
+            print(f"  [△] {msg}")
+    for st_name, st_res, still_open in step_list:
         print(f"  - 操作 {st_name}: {st_res}（操作後の窓状態: {'開いたまま' if still_open else '閉じた'}）")
+    for ch in child_checks:
+        print(f"  - 子モーダル[{ch['open_btn']}]: {'PASS' if ch['ok'] else 'FAIL'}（起動 {ch.get('open_sec')}s / 親ロック={ch.get('parent_locked')} / 終了={ch.get('closed_by')} / 親へフォーカス復帰={ch.get('fg_is_parent')}）")
     if changes:
-        print(f"変更されたセル: {len(changes)} 箇所（{'保持' if getattr(args, 'keep', False) else 'テスト後に自動復元済み'}）")
-    ok = bool(clip_ok and not clipped)
+        print(f"変更されたセル: {len(changes)} 箇所（{'保持' if keep else 'テスト後に自動復元済み'}）")
+    lint_ok = (not lint_errs) and (not strict or not lint_warns)
+    ok = bool(clip_ok and lint_ok and fg_ok and child_ok and steps_ok)
     print('✓ turbo-test PASS' if ok else '✗ turbo-test FAIL')
     return ok
 
@@ -3634,7 +4315,7 @@ def cmd_turbo_check(args):
     """UserForm の変換 → 全体コンパイル → 実窓撮影＆はみ出し監査 → 実機テスト＆2回目再利用計測を一括実行"""
     pos = list(args.posargs or [])
     if not pos:
-        print('使い方: turbo-check <フォーム名> [--name 名前] [--resident] [--with-modules] [--out 画像.png]')
+        print('使い方: turbo-check <フォーム名> [--name 名前] [--resident] [--with-modules] [--out 画像.png] [--child ボタン]')
         return False
     xl, wb = get_workbook(None)
     ns_conv = SimpleNamespace(
@@ -3652,32 +4333,30 @@ def cmd_turbo_check(args):
     ident = turbo_ident(base, 'フォーム')
     macro_spec = f"'{wb.Name}'!{('TB_' + ident)[:31]}.{ident}をターボで開く"
     out_png = getattr(args, 'out_opt', None) or TURBO_SHOT_FILE
+    actions = _collect_turbo_actions(args)
+    expect_vbe = bool(getattr(args, 'expect_vbe', False))
+    measure_reuse = not bool(getattr(args, 'no_reuse', False))
 
-    actions = []
-    for sv in (getattr(args, 'set_vals', None) or []):
-        if '=' in sv:
-            actions.append(('set', sv))
-    for ck in (getattr(args, 'click', None) or []):
-        actions.append(('click', ck))
-    for ky in (getattr(args, 'key', None) or []):
-        if ':' in ky:
-            actions.append(('key', ky))
-
-    rep = _drive_live_turbo_session(xl, wb, macro_spec, out_png=out_png, actions=actions, measure_reuse=True)
+    rep = _drive_live_turbo_session(
+        xl, wb, macro_spec, out_png=out_png, actions=actions,
+        measure_reuse=measure_reuse, expect_vbe=expect_vbe,
+    )
     if not rep.get('ok'):
         print(f"✗ turbo-check 実機検証失敗: {rep.get('error') or rep}")
         return False
     aud = rep.get('audit') or {}
     clipped = aud.get('clipped') or []
     clip_ok = rep.get('clip_ok', False)
+    fg_ok = rep.get('fg_ok', True)
+    child_ok = all(c.get('ok') for c in (rep.get('child_checks') or []))
     scroll_top = aud.get('scrollTop', 0)
     print(f"===== turbo-check 実機検証: {base} =====")
     print(f"実窓画像: {rep.get('png')}（外寸 {rep['win_px'][0]}×{rep['win_px'][1]}px / 内寸 {rep['cli_px'][0]}×{rep['cli_px'][1]}px / DPI {rep['dpi']}）")
     if aud:
         print(f"WebView2 ビューポート: {aud.get('innerW')}×{aud.get('innerH')} CSS px / DPR {aud.get('dpr'):.3f} / スクロールずれ {scroll_top}px")
-    print(f"2回目再利用表示: {rep.get('reuse_sec')} 秒 ／ クリップボード保護: {'PASS' if clip_ok else 'FAIL'} ／ はみ出し: {len(clipped)} 件")
+    print(f"2回目再利用表示: {rep.get('reuse_sec')} 秒 ／ クリップボード保護: {'PASS' if clip_ok else 'FAIL'} ／ 終了後フォーカス復帰: {'PASS' if fg_ok else 'FAIL'} ／ はみ出し: {len(clipped)} 件")
     if clipped:
         print('⚠ はみ出しコントロール: ' + '・'.join(f"{c['name']}{c['rect']}" for c in clipped[:8]))
-    ok = bool(clip_ok and not clipped and abs(scroll_top) <= 1)
+    ok = bool(clip_ok and not clipped and abs(scroll_top) <= 1 and fg_ok and child_ok)
     print('✓ turbo-check 全項目 PASS' if ok else '✗ turbo-check 要確認項目あり')
     return ok
