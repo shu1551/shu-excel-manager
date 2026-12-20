@@ -398,3 +398,52 @@ End Sub
     assert 'LBound(配列, 2)' in src
 
 
+def test_colon_inline_if_object_param_and_with_child_form():
+    """コロン連結の途中の単一行If・ByVal lb As Object特殊化・With Me / With 子フォーム展開を検証"""
+    info = {'caption': '親', 'inside_width': 260, 'inside_height': 180}
+    ctls = [
+        {'name': 'txtNew', 'type': 'TextBox', 'left': 10, 'top': 10, 'width': 150, 'height': 22},
+        {'name': 'lstMain', 'type': 'ListBox', 'left': 10, 'top': 40, 'width': 150, 'height': 100},
+    ]
+    child_forms = {
+        '名前入力フォーム': {
+            'name': '名前入力フォーム',
+            'module': 'TB_名前入力フォーム',
+            'macro': '名前入力フォームをターボで開く',
+            'pubs': {'決定', '入力値'},
+        }
+    }
+    code = '''
+Private Sub btnChg_Click()
+    Dim 名前 As String
+    名前 = Trim$(txtNew.Text): If Len(名前) = 0 Then txtNew.SetFocus: Exit Sub
+    With Me
+        .txtNew.Text = 名前
+    End With
+    選択を戻す lstMain, 名前
+    With 名前入力フォーム
+        .Show
+        If .決定 Then 名前 = .入力値
+    End With
+    Unload 名前入力フォーム
+End Sub
+Private Sub 選択を戻す(ByVal lb As Object, ByVal 名前 As String)
+    If lb.ListCount = 0 Then Exit Sub
+    lb.ListIndex = 0
+End Sub
+'''
+    vba, _, _, used = tb.build_turbo_module(
+        'TB_親', '親をターボで開く', '親のターボ窓口', 'p.html', '親', info, ctls, code, child_forms=child_forms
+    )
+    assert 'txtNew.SetFocus' not in vba
+    assert 'If Len(名前) = 0 Then TB_差分("__focus") = "txtNew": Exit Sub' in vba
+    assert 'TB_値書く "txtNew", CStr(名前)' in vba
+    assert '選択を戻す_lstMain 名前' in vba
+    assert 'Private Sub 選択を戻す_lstMain(ByVal 名前 As String)' in vba
+    assert 'lb.ListCount' not in vba and 'lb.ListIndex' not in vba
+    assert 'TB_名前入力フォーム.名前入力フォームをターボで開く' in vba
+    assert 'TB_名前入力フォーム.決定' in vba and 'TB_名前入力フォーム.入力値' in vba
+    assert '名前入力フォーム' in used
+
+
+

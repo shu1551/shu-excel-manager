@@ -668,26 +668,32 @@ def _absorb_dynamic_controls(procs, controls):
 
 
 def _specialize_control_param_procs(procs, canon):
-    """MSForms コントロールを引数に取る補助手続き（例: Private Sub 選択を戻す(ByVal lb As MSForms.ListBox, ...)）を
-    呼び出し元の実コントロールごとに特殊化展開する"""
+    """MSForms コントロールを引数に取る補助手続き（例: Private Sub 選択を戻す(ByVal lb As MSForms.ListBox, ...)
+    および ByVal lb As Object で実コントロールのみ渡される補助手続き）を呼び出し元の実コントロールごとに特殊化展開する"""
     ctl_type_rx = re.compile(r'\bAs\s+(?:MSForms\s*\.\s*)?(?:ListBox|ComboBox|TextBox|Label|CommandButton|CheckBox|OptionButton|ToggleButton|MultiPage|TabStrip|Frame|SpinButton|Control)\b', re.I)
+    obj_type_rx = re.compile(r'\bAs\s+(?:Object|Variant)\b', re.I)
+    ctl_use_tpl = r'(?<![\w.]){nm}\s*\.\s*(?:ListCount|ListIndex|List\s*\(|AddItem|RemoveItem|Clear|Selected\s*\(|SetFocus|SelStart|SelLength|Caption|Text|Value|Enabled|Visible|BackColor|ForeColor)\b'
     for pn, p in list(procs.items()):
-        if not ctl_type_rx.search(p['params']):
-            continue
         raw_params = _split_top_sep(p['params'], ',')
-        ctl_indices = [i for i, prm in enumerate(raw_params) if ctl_type_rx.search(prm)]
+        if not raw_params or not any(x.strip() for x in raw_params):
+            continue
+        body_code = '\n'.join(_split_code_comment(_mask_strings(ln)[0])[0] for ln in p['body'])
+        ctl_indices = []
+        param_names = []
+        for i, prm in enumerate(raw_params):
+            if ctl_type_rx.search(prm):
+                m_nm = re.search(r'(\w+)\s+As\b', prm, re.I)
+                if m_nm:
+                    ctl_indices.append(i)
+                    param_names.append(m_nm.group(1))
+            elif obj_type_rx.search(prm):
+                m_nm = re.search(r'(\w+)\s+As\b', prm, re.I)
+                if m_nm and re.search(ctl_use_tpl.format(nm=re.escape(m_nm.group(1))), body_code, re.I):
+                    ctl_indices.append(i)
+                    param_names.append(m_nm.group(1))
         if not ctl_indices:
             continue
-        param_names = []
         ok = True
-        for i in ctl_indices:
-            m_nm = re.search(r'(\w+)\s+As\b', raw_params[i], re.I)
-            if not m_nm:
-                ok = False
-                break
-            param_names.append(m_nm.group(1))
-        if not ok:
-            continue
 
         call_rx = re.compile(r'(?<![\w.])' + re.escape(pn) + r'(?!\w)', re.I)
         sites = []
@@ -2096,6 +2102,27 @@ def _translate_stmt(stmt, ctx):
 
     form_pre = rf'(?:Me|{re.escape(ctx["form"])})'
 
+    # 0. 単一行 If cond Then stmt (Else stmt)（コロン連結の途中に現れた単一行 If も確実に変換する）
+    m_if_sub = re.match(r'^If\s+(.+?)\s+Then\s+(.+)$', s, re.I)
+    if m_if_sub and not re.search(r'(?i)\bThen\s*$', s):
+        cond_t = _translate_expr(m_if_sub.group(1), ctx)
+        rest_if = m_if_sub.group(2)
+        m_else_sub = re.split(r'(?i)(\s+Else\s+)', rest_if, maxsplit=1)
+        if len(m_else_sub) == 3:
+            b1 = _translate_stmt(m_else_sub[0].strip(), ctx).strip()
+            b2 = _translate_stmt(m_else_sub[2].strip(), ctx).strip()
+            if b1.startswith("'"):
+                b1 = ''
+            if b2.startswith("'"):
+                b2 = ''
+            if not b1 and not b2:
+                return lead + "' [Turbo省略] " + s
+            return lead + f'If {cond_t} Then {b1}' + (f'{m_else_sub[1]}{b2}' if b2 else '')
+        b1 = _translate_stmt(rest_if.strip(), ctx).strip()
+        if not b1 or b1.startswith("'"):
+            return lead + "' [Turbo省略] " + s
+        return lead + f'If {cond_t} Then {b1}'
+
     # 1. Unload Me / Me.Hide / Me.Repaint / Me.Show / 他フォーム.Show
     if re.fullmatch(rf'(?i)Unload\s+{form_pre}', s):
         return lead + 'TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す'
@@ -2557,15 +2584,26 @@ def _wrap_long_vba_line(line, max_bytes=820):
 
 
 def _expand_with_control(body, ctx):
-    """With Me.ctl / With ctl / With Me.Controls(...) ブロックを安全に展開する"""
+    """With Me / With 自フォーム / With 子フォーム / With Me.ctl / With ctl / With Me.Controls(...) ブロックを安全に展開する"""
     out = []
     stack = []
     names_alt = ctx['names_alt']
     form_pre = rf'(?:Me|{re.escape(ctx["form"])})'
+    child_forms = ctx.get('child_forms') or {}
+    child_alt = '|'.join(re.escape(c['name']) for c in sorted(child_forms.values(), key=lambda x: len(x['name']), reverse=True))
     for ln in body:
         masked, strs = _mask_strings(ln)
         code, cmt = _split_code_comment(masked)
         s = code.strip()
+        if re.fullmatch(rf'(?i)With\s+{form_pre}', s):
+            stack.append('Me')
+            continue
+        if child_alt:
+            m_wc = re.fullmatch(rf'(?i)With\s+({child_alt})', s)
+            if m_wc:
+                cinfo = child_forms[m_wc.group(1).lower()]
+                stack.append(cinfo['name'])
+                continue
         m_w = re.match(rf'(?i)^With\s+(?:{form_pre}\s*\.\s*)?({names_alt})\s*$', s) if names_alt else None
         if m_w:
             stack.append(ctx['canon'][m_w.group(1).lower()])
@@ -2585,7 +2623,7 @@ def _expand_with_control(body, ctx):
             continue
         if stack and stack[-1] is not None:
             target = stack[-1]
-            code = re.sub(r'(?<![0-9A-Za-z_ぁ-ゖァ-ヺー一-鿿々\)])\.([A-Za-z_])', rf'{target}.\1', code)
+            code = re.sub(r'(?<![0-9A-Za-z_ぁ-ゖァ-ヺー一-鿿々\)])\.([A-Za-z_ぁ-ゖァ-ヺー一-鿿々])', rf'{target}.\1', code)
             out.append(_unmask_strings(code + cmt, strs))
         else:
             out.append(ln)
@@ -3223,15 +3261,18 @@ def _find_userform(xl, wb, form_name):
 
 
 def _collect_child_forms(wb, owner, comp, code, active_set):
-    """別ブックの UserForm を .Show などで参照している場合に、子フォーム情報を収集する"""
-    if owner is None or owner.Name == wb.Name:
+    """同一ブックまたは別ブックの UserForm を .Show などで参照している場合に、子フォーム情報を収集する"""
+    if owner is None:
         return {}, {}
     child_info = {}
     child_comps = {}
+    same_book = (owner.Name == wb.Name)
     here = {c.Name.lower() for c in wb.VBProject.VBComponents}
     pub_rx = re.compile(r'^\s*(?:Public|Global)\s+(?!Const\b|Enum\b|Type\b|Declare\b)(.+)$', re.I)
     for f in owner.VBProject.VBComponents:
-        if f.Type != 3 or f.Name == comp.Name or f.Name in active_set or f.Name.lower() in here:
+        if f.Type != 3 or f.Name == comp.Name or f.Name in active_set:
+            continue
+        if (not same_book) and f.Name.lower() in here:
             continue
         if not re.search(r'(?<![\w.])' + re.escape(f.Name) + r'(?!\w)', code, re.I):
             continue
