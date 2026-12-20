@@ -16,13 +16,13 @@
 import re
 
 TURBO_RUNTIME_NAME = 'TurboWV2'
-TURBO_RUNTIME_VERSION = '2026-12-20f'
+TURBO_RUNTIME_VERSION = '2026-12-20g'
 
 _TURBO_RUNTIME_VBA = r'''Attribute VB_Name = "TurboWV2"
 Option Explicit
 
 ' ============================================================
-'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-20f
+'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-20g
 '  64bit 純 VBA / UserForm なし / 外部 DLL なし / 複数階層モーダル対応
 '  メモリ直結（postMessage + ExecuteScript）・クリップボード・一時ファイル不使用
 ' ============================================================
@@ -44,6 +44,13 @@ Private Type TB_RECT
     Top As Long
     Right As Long
     Bottom As Long
+End Type
+
+Private Type TB_MONITORINFO
+    cbSize As Long
+    rcMonitor As TB_RECT
+    rcWork As TB_RECT
+    dwFlags As Long
 End Type
 
 Private Type TB_WNDCLASSEXW
@@ -126,6 +133,8 @@ Private Declare PtrSafe Function GetWindowRect Lib "user32" (ByVal hWnd As LongP
 Private Declare PtrSafe Function GetDpiForWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
 Private Declare PtrSafe Function AdjustWindowRectExForDpi Lib "user32" (ByRef lpRect As TB_RECT, ByVal dwStyle As Long, ByVal bMenu As Long, ByVal dwExStyle As Long, ByVal dpi As Long) As Long
 Private Declare PtrSafe Function GetSystemMetrics Lib "user32" (ByVal nIndex As Long) As Long
+Private Declare PtrSafe Function MonitorFromWindow Lib "user32" (ByVal hWnd As LongPtr, ByVal dwFlags As Long) As LongPtr
+Private Declare PtrSafe Function GetMonitorInfoW Lib "user32" (ByVal hMonitor As LongPtr, ByRef lpmi As TB_MONITORINFO) As Long
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32" () As LongPtr
 Private Declare PtrSafe Function SetForegroundWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
 Private Declare PtrSafe Function LoadCursorW Lib "user32" (ByVal hInstance As LongPtr, ByVal lpCursorName As LongPtr) As LongPtr
@@ -195,7 +204,9 @@ Private Const TB_VT_CTRL_GET_WV2 As Long = 25
 Private Const TB_VT_WV2_NAVIGATE As Long = 5
 Private Const TB_VT_WV2_EXEC_SCRIPT As Long = 29
 Private Const TB_VT_WV2_ADD_MSG As Long = 34
+Private Const TB_VT_WV2_REM_MSG As Long = 35
 Private Const TB_VT_WV2_ADD_CLOSE As Long = 59
+Private Const TB_VT_WV2_REM_CLOSE As Long = 60
 Private Const TB_VT_MSG_TRY_STR As Long = 5
 
 Private Const TB_KIND_ENV As Long = 1
@@ -434,7 +445,8 @@ End Sub
 
 Private Sub 常駐の見張りを掛ける()
     If Not m常駐中 Or m常駐時刻 <> 0 Then Exit Sub
-    m常駐時刻 = Date + (Timer + 0.05) / 86400
+    ' Application.OnTime は 1 秒精度のため Now + 1秒で時刻一致と日付またぎを保証
+    m常駐時刻 = Now + TimeSerial(0, 0, 1)
     Application.OnTime m常駐時刻, "'" & ThisWorkbook.Name & "'!TurboWV2.常駐を見張る"
 End Sub
 
@@ -583,7 +595,8 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
     Dim 新幅 As Long, 新高 As Long
 
     頭 = "TURBO:" & m枠(槽).目印 & ":"
-    Do While 便りを取る(槽, 文)
+    Do While Not m枠(槽).閉じた
+        If Not 便りを取る(槽, 文) Then Exit Do
         If Left$(文, Len(頭)) <> 頭 Then GoTo 次の便り
         残り = Mid$(文, Len(頭) + 1)
         If Left$(残り, 5) = "READY" Then
@@ -592,14 +605,20 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
             End If
             窓を見せる 槽
         ElseIf 残り = "CLOSE" Then
-            最後の結末 = "閉じました"
+            Set 返事 = Nothing
             If Len(m枠(槽).窓口) > 0 Then
                 Set 状態 = CreateObject("Scripting.Dictionary"): 状態.CompareMode = vbTextCompare
                 Set 補足 = CreateObject("Scripting.Dictionary"): 補足.CompareMode = vbTextCompare
                 On Error Resume Next
-                Application.Run m枠(槽).窓口, "__close", 状態, 補足
+                Set 返事 = Application.Run(m枠(槽).窓口, "__close", 状態, 補足)
                 On Error GoTo 0
             End If
+            If Not 返事 Is Nothing Then
+                If 返事.Exists("__cancel_close") Then
+                    If CStr(返事("__cancel_close")) = "1" Then GoTo 次の便り
+                End If
+            End If
+            最後の結末 = "閉じました"
             m枠(槽).閉じた = True
             Exit Sub
         ElseIf Left$(残り, 3) = "EV" & vbLf Then
@@ -612,7 +631,7 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
                 切 = InStr(行(番号), vbTab)
                 If 切 > 0 Then
                     鍵 = Left$(行(番号), 切 - 1)
-                    値 = Replace(Mid$(行(番号), 切 + 1), Chr$(31), vbLf)
+                    値 = Replace(Replace(Mid$(行(番号), 切 + 1), Chr$(31), vbLf), Chr$(30), vbTab)
                     If Left$(鍵, 2) = "__" Then
                         補足(鍵) = 値
                     Else
@@ -680,14 +699,25 @@ End Sub
 '  WebView2 窓の作成・再利用・DPI/TextScaleFactor 厳密補正
 ' ============================================================
 
-Private Sub 外寸を計算(ByVal 幅 As Long, ByVal 高さ As Long, ByVal dpi As Long, ByRef 外幅 As Long, ByRef 外高 As Long)
+Private Function モニタ作業枠(ByVal 窓 As LongPtr, ByRef 作業枠 As TB_RECT) As Boolean
+    Dim 監視 As LongPtr, 情報 As TB_MONITORINFO
+    監視 = MonitorFromWindow(窓, 2)
+    If 監視 = 0 Then Exit Function
+    情報.cbSize = LenB(情報)
+    If GetMonitorInfoW(監視, 情報) <> 0 Then
+        作業枠 = 情報.rcWork
+        モニタ作業枠 = True
+    End If
+End Function
+
+Private Sub 外寸を計算(ByVal 幅 As Long, ByVal 高さ As Long, ByVal dpi As Long, ByRef 外幅 As Long, ByRef 外高 As Long, Optional ByVal 基準高 As Long = 0)
     Dim 枠 As TB_RECT, 画面高 As Long
     枠.Right = CLng(CDbl(幅) * CDbl(dpi) / 96#)
     枠.Bottom = CLng(CDbl(高さ) * CDbl(dpi) / 96#)
     AdjustWindowRectExForDpi 枠, TB_WS_DIALOG, 0, TB_WS_EX_DIALOG, dpi
     外幅 = 枠.Right - 枠.Left
     外高 = 枠.Bottom - 枠.Top
-    画面高 = GetSystemMetrics(1)
+    画面高 = IIf(基準高 > 200, 基準高, GetSystemMetrics(1))
     If 画面高 > 200 And 外高 > CLng(画面高 * 0.96) Then 外高 = CLng(画面高 * 0.96)
 End Sub
 
@@ -728,8 +758,8 @@ End Function
 
 Private Function 窓を用意する(ByVal 槽 As Long, ByVal アドレス As String, ByVal 題 As String, ByVal 幅 As Long, ByVal 高さ As Long, _
                             ByVal 口 As String, ByVal 置き場 As String, ByVal オーナー As LongPtr) As Boolean
-    Dim 場所 As String, 結果 As Long, 親枠 As TB_RECT
-    Dim dpi As Long, 窓dpi As Long, 外幅 As Long, 外高 As Long, 左 As Long, 上 As Long
+    Dim 場所 As String, 結果 As Long, 親枠 As TB_RECT, 作業枠 As TB_RECT, 作業あり As Boolean
+    Dim dpi As Long, 窓dpi As Long, 外幅 As Long, 外高 As Long, 左 As Long, 上 As Long, 基準高 As Long
 
     m枠(槽).閉じた = False
     m枠(槽).見せた = False
@@ -740,12 +770,21 @@ Private Function 窓を用意する(ByVal 槽 As Long, ByVal アドレス As Str
 
     dpi = GetDpiForWindow(オーナー)
     If dpi <= 0 Then dpi = 96
-    外寸を計算 幅, 高さ, dpi, 外幅, 外高
+    作業あり = モニタ作業枠(オーナー, 作業枠)
+    If 作業あり Then 基準高 = 作業枠.Bottom - 作業枠.Top
+    外寸を計算 幅, 高さ, dpi, 外幅, 外高, 基準高
     GetWindowRect オーナー, 親枠
     左 = 親枠.Left + ((親枠.Right - 親枠.Left) - 外幅) \ 2
     上 = 親枠.Top + ((親枠.Bottom - 親枠.Top) - 外高) \ 2
-    If 左 < 0 Then 左 = 0
-    If 上 < 0 Then 上 = 0
+    If 作業あり Then
+        If 左 + 外幅 > 作業枠.Right Then 左 = 作業枠.Right - 外幅
+        If 上 + 外高 > 作業枠.Bottom Then 上 = 作業枠.Bottom - 外高
+        If 左 < 作業枠.Left Then 左 = 作業枠.Left
+        If 上 < 作業枠.Top Then 上 = 作業枠.Top
+    Else
+        If 左 < 0 Then 左 = 0
+        If 上 < 0 Then 上 = 0
+    End If
 
     ' 環境条件が変わった場合は全スロットをリセットして新環境で作り直す
     If m環境 <> 0 And (m置き場 <> 置き場 Or m前の口 <> 口) Then
@@ -763,11 +802,12 @@ Private Function 窓を用意する(ByVal 槽 As Long, ByVal アドレス As Str
         窓dpi = GetDpiForWindow(m枠(槽).窓)
         If 窓dpi > 0 And 窓dpi <> dpi Then
             dpi = 窓dpi
-            外寸を計算 幅, 高さ, dpi, 外幅, 外高
+            外寸を計算 幅, 高さ, dpi, 外幅, 外高, 基準高
             SetWindowPos m枠(槽).窓, 0, 左, 上, 外幅, 外高, TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE
         End If
         内寸を厳密補正 槽, 幅, 高さ, dpi
         大きさを合わせる槽 槽
+        呼ぶ0 m枠(槽).操作, TB_VT_CTRL_NOTIFY_POS
         ズームを合わせる 槽
         呼ぶ1長 m枠(槽).操作, TB_VT_CTRL_PUT_VISIBLE, 1
         結果 = 呼ぶ1(m枠(槽).中身, TB_VT_WV2_NAVIGATE, StrPtr(アドレス))
@@ -888,13 +928,14 @@ Public Function Turbo_WndProc(ByVal 窓 As LongPtr, ByVal 知らせ As Long, ByV
     End If
     Select Case 知らせ
         Case TB_WM_SIZE
-            If m枠(槽).操作 <> 0 Then 大きさを合わせる槽 槽
+            If 引1 <> 1 And m枠(槽).操作 <> 0 Then 大きさを合わせる槽 槽
         Case TB_WM_MOVE
             If m枠(槽).操作 <> 0 Then 呼ぶ0 m枠(槽).操作, TB_VT_CTRL_NOTIFY_POS
         Case TB_WM_DPICHANGED
             If 引2 <> 0 Then
                 CopyMemory VarPtr(新枠), 引2, 16
                 SetWindowPos 窓, 0, 新枠.Left, 新枠.Top, 新枠.Right - 新枠.Left, 新枠.Bottom - 新枠.Top, TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE
+                内寸を厳密補正 槽, m枠(槽).目標幅, m枠(槽).目標高, CLng(引1 And &HFFFF&)
                 大きさを合わせる槽 槽
                 ズームを合わせる 槽
             End If
@@ -902,12 +943,13 @@ Public Function Turbo_WndProc(ByVal 窓 As LongPtr, ByVal 知らせ As Long, ByV
             If m枠(槽).操作 <> 0 Then 呼ぶ1長 m枠(槽).操作, TB_VT_CTRL_MOVE_FOCUS, 0
         Case TB_WM_CLOSE
             If m枠(槽).再利用 Then
-                m枠(槽).閉じた = True
-                m枠(槽).見せた = False
-                窓を隠して親へ戻す 槽, True
                 If Len(m枠(槽).窓口) > 0 Then
                     If m枠(槽).届いた Is Nothing Then Set m枠(槽).届いた = New Collection
                     m枠(槽).届いた.Add "TURBO:" & m枠(槽).目印 & ":CLOSE"
+                Else
+                    m枠(槽).閉じた = True
+                    m枠(槽).見せた = False
+                    窓を隠して親へ戻す 槽, True
                 End If
             Else
                 If m枠(槽).親窓 <> 0 And IsWindow(m枠(槽).親窓) <> 0 Then EnableWindow m枠(槽).親窓, 1
@@ -922,7 +964,21 @@ Public Function Turbo_WndProc(ByVal 窓 As LongPtr, ByVal 知らせ As Long, ByV
 End Function
 
 Private Sub 窓の後始末(ByVal 槽 As Long)
-    If m枠(槽).中身 <> 0 Then 解放 m枠(槽).中身: m枠(槽).中身 = 0
+    Dim 印値 As LongPtr
+    If m枠(槽).中身 <> 0 Then
+        If m枠(槽).便り印 <> 0 Then
+            CopyMemory VarPtr(印値), VarPtr(m枠(槽).便り印), 8
+            呼ぶ1 m枠(槽).中身, TB_VT_WV2_REM_MSG, 印値
+            m枠(槽).便り印 = 0
+        End If
+        If m枠(槽).閉じる印 <> 0 Then
+            CopyMemory VarPtr(印値), VarPtr(m枠(槽).閉じる印), 8
+            呼ぶ1 m枠(槽).中身, TB_VT_WV2_REM_CLOSE, 印値
+            m枠(槽).閉じる印 = 0
+        End If
+        解放 m枠(槽).中身
+        m枠(槽).中身 = 0
+    End If
     If m枠(槽).操作 <> 0 Then
         呼ぶ0 m枠(槽).操作, TB_VT_CTRL_CLOSE
         解放 m枠(槽).操作
@@ -1253,6 +1309,30 @@ End Function
 
 Private Function 配列をJSONに(ByVal 配列 As Variant) As String
     Dim 下 As Long, 上 As Long, 添 As Long, 部品() As String
+    Dim 下2 As Long, 上2 As Long, 列 As Long, 行部() As String
+    On Error GoTo 一次元
+    下2 = LBound(配列, 2): 上2 = UBound(配列, 2)
+    下 = LBound(配列, 1): 上 = UBound(配列, 1)
+    If 上 < 下 Then 配列をJSONに = "[]": Exit Function
+    ReDim 部品(0 To 上 - 下)
+    For 添 = 下 To 上
+        If 上2 < 下2 Then
+            部品(添 - 下) = "[]"
+        Else
+            ReDim 行部(0 To 上2 - 下2)
+            For 列 = 下2 To 上2
+                If IsArray(配列(添, 列)) Then
+                    行部(列 - 下2) = 配列をJSONに(配列(添, 列))
+                Else
+                    行部(列 - 下2) = JS文字(値の文字(配列(添, 列)))
+                End If
+            Next 列
+            部品(添 - 下) = "[" & Join(行部, ",") & "]"
+        End If
+    Next 添
+    配列をJSONに = "[" & Join(部品, ",") & "]"
+    Exit Function
+一次元:
     On Error GoTo 空配列
     下 = LBound(配列)
     上 = UBound(配列)

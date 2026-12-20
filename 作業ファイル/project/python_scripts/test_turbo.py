@@ -342,3 +342,59 @@ def test_turbo_audit_and_lint_helpers():
     ok_f, mm_f = tb._check_turbo_expect_state({'txtA': 'xyz'}, {'txtA': 'abc'})
     assert not ok_f and len(mm_f) == 1
 
+
+def test_bugfix_regressions_list_parens_cp932_bytes_hide_cancel_and_runtime():
+    """修正済みバグの回帰テスト: 括弧付きList代入・cp932バイト長・Initialize即終了・Hide/Cancel区別・ランタイム解放とマルチモニタ"""
+    # 1) sys 未import 解消
+    assert hasattr(tb, 'sys')
+
+    # 2) _vb_assign_lines が日本語長文でも全行 cp932 1023B 以下に収まること
+    long_jp = 'あいうえおかきくけこ' * 60
+    stmts = tb._vb_assign_lines('TB_性質("長いコントロール名テスト.Caption")', long_jp)
+    assert all(len(s.encode('cp932', errors='replace')) <= 1023 for s in stmts)
+
+    # 3) List(CLng(i), GetCol(a)) = x / Initialize 内 Unload / Me.Hide / QueryClose Cancel
+    info = {'caption': '回帰', 'inside_width': 240, 'inside_height': 180}
+    ctls = [
+        {'name': 'lst', 'type': 'ListBox', 'left': 10, 'top': 10, 'width': 180, 'height': 100, 'enabled': False},
+        {'name': 'btnHide', 'type': 'CommandButton', 'caption': '隠す', 'left': 10, 'top': 120, 'width': 60, 'height': 24},
+    ]
+    code = '''
+Private Sub UserForm_Initialize()
+    lst.List(CLng(0), GetCol(1)) = "A"
+    lst.List(CLng(0)) = "B"
+    Unload Me
+End Sub
+Private Sub UserForm_Activate()
+    btnHide.Caption = "起動"
+End Sub
+Private Sub btnHide_Click()
+    Me.Hide
+End Sub
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    Cancel = 1
+End Sub
+Private Sub UserForm_Terminate()
+End Sub
+'''
+    vba, meta, ctls_out, _ = tb.build_turbo_module('TB_R', 'ROpen', 'RDisp', 'r.html', 'R', info, ctls, code)
+    html, _, _ = tb.build_turbo_html('R', info, ctls_out, meta)
+    assert 'TB_列を置く lst_並び, CLng(0), GetCol(1), "A"' in vba
+    assert 'TB_列を置く lst_並び, CLng(0), 0, "B"' in vba
+    assert 'If TB_閉じる Then TB_初期化中 = False: Exit Sub' in vba
+    assert 'TB_隠すのみ = True: TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す' in vba
+    assert 'If 閉じ止め <> 0 Then TB_差分("__cancel_close") = "1"' in vba
+    assert 'If Not TB_隠すのみ Then' in vba
+    assert 'tabindex="-1"' in html and 'aria-disabled="true"' in html
+    assert 'pendingChanges' in html and r"\x1e" in html
+
+    # 4) ランタイム: イベント解除・マルチモニタ・NOTIFY_POS・2D配列・__cancel_close・タブ復元
+    src = wv2.turbo_runtime_source()
+    assert 'TB_VT_WV2_REM_MSG' in src and 'TB_VT_WV2_REM_CLOSE' in src
+    assert 'MonitorFromWindow' in src and 'GetMonitorInfoW' in src
+    assert 'If 引1 <> 1 And m枠(槽).操作 <> 0 Then' in src
+    assert '__cancel_close' in src
+    assert 'Chr$(30)' in src
+    assert 'LBound(配列, 2)' in src
+
+

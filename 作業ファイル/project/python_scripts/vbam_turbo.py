@@ -29,6 +29,7 @@ import re
 import shutil
 import socket
 import struct
+import sys
 import tempfile
 import threading
 import time
@@ -169,19 +170,21 @@ def _vb_assign_lines(lhs, text, indent='    '):
         return [f'{indent}{lhs} = ""']
     stmts = []
     cur = []
-    cur_len = 0
+    base_bytes = len(f'{indent}{lhs} = {lhs} & '.encode('cp932', errors='replace'))
+    cur_bytes = base_bytes
     for a in atoms:
-        if cur and (cur_len + len(a) > 480 or len(cur) >= 10):
+        a_bytes = len(a.encode('cp932', errors='replace'))
+        if cur and (cur_bytes + a_bytes + 3 > 820 or len(cur) >= 10):
             expr = ' & '.join(cur)
             if not stmts:
                 stmts.append(f'{indent}{lhs} = {expr}')
             else:
                 stmts.append(f'{indent}{lhs} = {lhs} & {expr}')
             cur = [a]
-            cur_len = len(a)
+            cur_bytes = base_bytes + a_bytes
         else:
             cur.append(a)
-            cur_len += len(a) + 3
+            cur_bytes += a_bytes + 3
     if cur:
         expr = ' & '.join(cur)
         if not stmts:
@@ -1086,17 +1089,39 @@ _TURBO_JS = r'''<script>
     return pairs;
   }
 
-  function sendEvent(evName, extra) {
+  const pendingChanges = new Map();
+
+  function _postEventNow(evName, extra) {
     const lines = ['TURBO:' + nonce + ':EV', evName];
     if (extra) {
       for (const [k, v] of Object.entries(extra)) {
-        lines.push(k + '\t' + String(v).replace(/\t/g, ' ').replace(/\r?\n/g, SEP));
+        lines.push(k + '\t' + String(v).replace(/\t/g, '\x1e').replace(/\r?\n/g, SEP));
       }
     }
     for (const [k, v] of collectState()) {
-      lines.push(k + '\t' + String(v).replace(/\t/g, ' ').replace(/\r?\n/g, SEP));
+      lines.push(k + '\t' + String(v).replace(/\t/g, '\x1e').replace(/\r?\n/g, SEP));
     }
     post(lines.join('\n'));
+  }
+
+  function scheduleChange(el, evName, ms) {
+    const prev = pendingChanges.get(el);
+    if (prev) clearTimeout(prev.tm);
+    const tm = setTimeout(() => {
+      pendingChanges.delete(el);
+      _postEventNow(evName);
+    }, ms);
+    pendingChanges.set(el, { tm, evName });
+  }
+
+  function sendEvent(evName, extra) {
+    // 80ms デバウンス中の Change があればボタン押下等より先に確定送信し、遅延逆転を防ぐ
+    for (const [el, item] of Array.from(pendingChanges.entries())) {
+      clearTimeout(item.tm);
+      pendingChanges.delete(el);
+      if (item.evName !== evName) _postEventNow(item.evName);
+    }
+    _postEventNow(evName, extra);
   }
 
   function renderListBox(el, items) {
@@ -1306,7 +1331,7 @@ _TURBO_JS = r'''<script>
           el.prepend(lg);
         }
         if (lg) { lg.textContent = s; lg.style.display = s ? '' : 'none'; }
-      } else {
+      } else if (el.dataset.kind === 'Label' || el.dataset.kind === 'CommandButton' || el.dataset.kind === 'ToggleButton') {
         el.textContent = s;
       }
     } else if (p === 'visible') {
@@ -1314,6 +1339,8 @@ _TURBO_JS = r'''<script>
     } else if (p === 'enabled') {
       const dis = (s === '0' || s.toLowerCase() === 'false');
       el.disabled = dis;
+      el.setAttribute('aria-disabled', dis ? 'true' : 'false');
+      if (el.dataset.kind === 'ListBox') el.tabIndex = dis ? -1 : 0;
       el.querySelectorAll('input,button,select,textarea').forEach(x => { x.disabled = dis; });
       el.style.pointerEvents = dis ? 'none' : '';
       el.style.opacity = dis ? '0.55' : '';
@@ -1451,16 +1478,13 @@ _TURBO_JS = r'''<script>
         else if (el.dataset.change) sendEvent(el.dataset.change);
       });
     } else if (kind === 'TextBox') {
-      let tm = 0;
       if (el.dataset.change) {
         el.addEventListener('input', e => {
           if (e.isComposing) return;
-          clearTimeout(tm);
-          tm = setTimeout(() => sendEvent(el.dataset.change), 80);
+          scheduleChange(el, el.dataset.change, 80);
         });
         el.addEventListener('compositionend', () => {
-          clearTimeout(tm);
-          tm = setTimeout(() => sendEvent(el.dataset.change), 40);
+          scheduleChange(el, el.dataset.change, 40);
         });
       }
     } else if (kind === 'ComboBox') {
@@ -1470,24 +1494,17 @@ _TURBO_JS = r'''<script>
       } else {
         const inp = el.querySelector('.tb-cmb-inp');
         const btn = el.querySelector('.tb-cmb-arrow');
-        let tm = 0;
         if (inp) {
           inp.addEventListener('input', e => {
             if (e.isComposing) return;
             const idx = (el._items || []).findIndex(x => String(x).split('\t')[0] === inp.value);
             el.dataset.idx = String(idx);
-            if (el.dataset.change) {
-              clearTimeout(tm);
-              tm = setTimeout(() => sendEvent(el.dataset.change), 80);
-            }
+            if (el.dataset.change) scheduleChange(el, el.dataset.change, 80);
           });
           inp.addEventListener('compositionend', () => {
             const idx = (el._items || []).findIndex(x => String(x).split('\t')[0] === inp.value);
             el.dataset.idx = String(idx);
-            if (el.dataset.change) {
-              clearTimeout(tm);
-              tm = setTimeout(() => sendEvent(el.dataset.change), 40);
-            }
+            if (el.dataset.change) scheduleChange(el, el.dataset.change, 40);
           });
         }
         if (btn) {
@@ -1551,6 +1568,7 @@ _TURBO_JS = r'''<script>
       const want = el.dataset.keydown === '*' ? null : el.dataset.keydown.split(',').map(Number);
       keyTarget.addEventListener('keydown', e => {
         if (e.isComposing || e.keyCode === 229) return;
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') return;
         if (kind === 'ListBox' && (e.keyCode === 38 || e.keyCode === 40)) {
           e.preventDefault();
           e.stopPropagation();
@@ -1579,6 +1597,7 @@ _TURBO_JS = r'''<script>
       });
     } else if (kind === 'ListBox') {
       el.addEventListener('keydown', e => {
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') return;
         if (e.keyCode === 38 || e.keyCode === 40) {
           e.preventDefault();
           const n = (el._items || []).length;
@@ -1957,7 +1976,9 @@ def build_turbo_html(title, info, controls, event_meta):
         if kind == 'ListBox':
             cw = _parse_col_widths_px(c.get('column_widths'))
             cwa = f' data-colwidths="{_esc(cw)}"' if cw else ''
-            return f'<div class="tb-ctl tb-lb" tabindex="0" role="listbox" data-ctl="{_esc(name)}" data-kind="ListBox" data-idx="-1" data-val=""{cwa}{ev} style="{style}"></div>'
+            lb_dis = ' aria-disabled="true"' if c.get('enabled') is False else ''
+            lb_ti = '-1' if c.get('enabled') is False else '0'
+            return f'<div class="tb-ctl tb-lb" tabindex="{lb_ti}" role="listbox" data-ctl="{_esc(name)}" data-kind="ListBox" data-idx="-1" data-val=""{cwa}{lb_dis}{ev} style="{style}"></div>'
         if kind == 'ComboBox':
             if c.get('style') == 2:
                 return f'<select class="tb-ctl tb-cmb" data-ctl="{_esc(name)}" data-kind="ComboBox"{ev}{dis} style="{style}"></select>'
@@ -2079,7 +2100,7 @@ def _translate_stmt(stmt, ctx):
     if re.fullmatch(rf'(?i)Unload\s+{form_pre}', s):
         return lead + 'TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す'
     if re.fullmatch(rf'(?i){form_pre}\s*\.\s*Hide', s):
-        return lead + 'TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す'
+        return lead + 'TB_隠すのみ = True: TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す'
     if re.fullmatch(rf'(?i){form_pre}\s*\.\s*Repaint', s):
         return lead + 'DoEvents'
     if re.match(rf'(?i)^{form_pre}\s*\.\s*Show\b', s):
@@ -2204,17 +2225,23 @@ def _translate_stmt(stmt, ctx):
                 if m_rem:
                     arg = _translate_expr(m_rem.group(1), ctx)
                     return lead + f'{name}_並び = TB_外す({name}_並び, {arg}): TB_差分("{name}.__list") = {name}_並び'
-                m_list_set = re.match(r'(?i)^\.\s*List\s*\(([^,]+),([^)]+)\)\s*=\s*(.+)$', rest)
-                if m_list_set:
-                    r_ex = _translate_expr(m_list_set.group(1).strip(), ctx)
-                    c_ex = _translate_expr(m_list_set.group(2).strip(), ctx)
-                    v_ex = _translate_expr(m_list_set.group(3).strip(), ctx)
-                    return lead + f'TB_列を置く {name}_並び, {r_ex}, {c_ex}, {v_ex}: TB_差分("{name}.__list") = {name}_並び'
-                m_list_set1 = re.match(r'(?i)^\.\s*List\s*\(([^,)]+)\)\s*=\s*(.+)$', rest)
-                if m_list_set1:
-                    r_ex = _translate_expr(m_list_set1.group(1).strip(), ctx)
-                    v_ex = _translate_expr(m_list_set1.group(2).strip(), ctx)
-                    return lead + f'TB_列を置く {name}_並び, {r_ex}, 0, {v_ex}: TB_差分("{name}.__list") = {name}_並び'
+                m_list_head = re.match(r'(?i)^\.\s*List\s*\(', rest)
+                if m_list_head:
+                    open_p = m_list_head.end() - 1
+                    close_p = _paren_end(rest, open_p)
+                    if close_p > open_p:
+                        after_p = rest[close_p + 1:].strip()
+                        m_eq = re.match(r'^=\s*(.+)$', after_p)
+                        if m_eq:
+                            l_args = _split_top_sep(rest[open_p + 1:close_p], ',')
+                            v_ex = _translate_expr(m_eq.group(1).strip(), ctx)
+                            if len(l_args) == 2:
+                                r_ex = _translate_expr(l_args[0].strip(), ctx)
+                                c_ex = _translate_expr(l_args[1].strip(), ctx)
+                                return lead + f'TB_列を置く {name}_並び, {r_ex}, {c_ex}, {v_ex}: TB_差分("{name}.__list") = {name}_並び'
+                            if len(l_args) == 1:
+                                r_ex = _translate_expr(l_args[0].strip(), ctx)
+                                return lead + f'TB_列を置く {name}_並び, {r_ex}, 0, {v_ex}: TB_差分("{name}.__list") = {name}_並び'
                 m_list_all = re.match(r'(?i)^\.\s*List\s*=\s*(.+)$', rest)
                 if m_list_all:
                     rhs = _translate_expr(m_list_all.group(1).strip(), ctx)
@@ -2734,6 +2761,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         'Private TB_差分 As Object',
         'Private TB_性質 As Object',
         'Private TB_閉じる As Boolean',
+        'Private TB_隠すのみ As Boolean',
         'Private TB_初期化中 As Boolean',
         'Private TB_実行中 As String',
     ]
@@ -2756,6 +2784,8 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     ]
     if has_init:
         lines.append('    UserForm_Initialize')
+        if has_act:
+            lines.append('    If TB_閉じる Then TB_初期化中 = False: Exit Sub')
     if has_act:
         lines.append('    UserForm_Activate')
     lines += [
@@ -2776,14 +2806,19 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '    TB_状態を同期 状態',
         '    Set TB_差分 = CreateObject("Scripting.Dictionary"): TB_差分.CompareMode = vbTextCompare',
         '    TB_閉じる = False',
+        '    TB_隠すのみ = False',
         '    TB_実行中 = LCase$(イベント名)',
         '    Select Case TB_実行中',
         '        Case "__close"',
     ]
     if has_qclose:
         lines.append('            UserForm_QueryClose 閉じ止め, 0')
+        lines.append('            If 閉じ止め <> 0 Then TB_差分("__cancel_close") = "1"')
     if has_term:
-        lines.append('            UserForm_Terminate')
+        if has_qclose:
+            lines.append('            If 閉じ止め = 0 Then UserForm_Terminate')
+        else:
+            lines.append('            UserForm_Terminate')
     for low_ev, (pname, ev_kind) in dispatch_cases.items():
         lines.append(f'        Case {_vb_quote_flat(low_ev)}')
         if ev_kind == 'simple':
@@ -2808,10 +2843,13 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '    TB_実行中 = ""',
         '    If TB_閉じる Then',
     ]
-    if has_qclose:
-        lines.append('        UserForm_QueryClose 閉じ止め, 1')
-    if has_term:
-        lines.append('        UserForm_Terminate')
+    if has_qclose or has_term:
+        lines.append('        If Not TB_隠すのみ Then')
+        if has_qclose:
+            lines.append('            UserForm_QueryClose 閉じ止め, 1')
+        if has_term:
+            lines.append('            UserForm_Terminate')
+        lines.append('        End If')
     lines += [
         '        TB_差分("__close") = "1"',
         '    End If',
@@ -2834,6 +2872,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         f'    TB_性質("_form.InsideWidth") = "{iw_pt:g}"',
         f'    TB_性質("_form.InsideHeight") = "{ih_pt:g}"',
         '    TB_閉じる = False',
+        '    TB_隠すのみ = False',
         '    TB_実行中 = ""',
     ]
     for n in lists:
@@ -3953,7 +3992,8 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
         if os.path.exists(res_mode_file):
             t_wait = time.time()
             while time.time() - t_wait < 15.0 and not os.path.exists(res_file):
-                pythoncom.PumpWaitingMessages() if 'pythoncom' in sys.modules else None
+                if 'pythoncom' in sys.modules:
+                    sys.modules['pythoncom'].PumpWaitingMessages()
                 time.sleep(0.05)
         th.join(timeout=10.0)
         report['open1_sec'] = round(time.perf_counter() - t_open1, 3)
