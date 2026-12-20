@@ -1319,3 +1319,4 @@ def test_userform_any_key_press_that_closes_the_window_is_asked_once_for_every_k
     assert _moved(vba, '出力') == ['Range("A1").Value = HF_項目(lst_並び, lst_選び)', '答え("__close") = "1"']
     doc, _ = hf.userform_html('t', {'inside_width': 200, 'inside_height': 120}, ctrls, [], report['events'], report['keys'])
     assert 'data-keys="keypress:lst_KeyPress:*"' in doc and "codes === '*' ? null" in doc and '(want && !want.includes(code))' in doc
+

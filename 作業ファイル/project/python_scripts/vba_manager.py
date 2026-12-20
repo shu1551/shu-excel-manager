@@ -148,6 +148,8 @@ from vbam_formbuild import *
 from vbam_formtest import cmd_form_test  # noqa: F401,F403
 from vbam_htmlform import (cmd_html_form_module, cmd_html_form_from_table,  # noqa: F401  (2026-12-18 HTML のフォーム)
                            cmd_html_form_from_userform, cmd_html_form_shot, cmd_html_form_test, cmd_html_form_check)
+from vbam_turbo import (cmd_turbo_module, cmd_turbo_from_userform,  # noqa: F401  (2026-12-20 VBA ターボ WebView2 専用)
+                        cmd_turbo_shot, cmd_turbo_test, cmd_turbo_check)
 from vbam_devtools import *  # noqa: F401,F403  (2026-09-16 職場向け VBA ツール作りの手)
 from vbam_lineage import *  # noqa: F401,F403  (2026-09-17 系譜と閉じたブック: versions・history・list-file・grep-files・export-file)
 from vbam_audit import *  # noqa: F401,F403  (2026-09-17 数式・データ総合診断エンジン)
@@ -1105,6 +1107,35 @@ def build_parser():
                    help="窓の先で出る MsgBox に答える ok|cancel|yes|no（既定はキャンセル側で自動解除）")
     p.add_argument("--input-text", dest="input_text", action="append", default=None,
                    help="窓の先で出る入力欄つきの窓（InputBox・ファイル選択のファイル名）にこの値を入れて確定（複数回指定で出た順）")
+    # VBA ターボ・エンジン（2026-12-20）: WebView2 専用・一から設計（クリップボード・一時ファイル・待ち表示ゼロ）
+    p = sub.add_parser("turbo-module", help="VBA ターボ基盤（TurboWV2）をブックに入れる・更新する（64bit Excel 専用）")
+    p.add_argument("posargs", nargs="*")
+    p = sub.add_parser("turbo-from-userform", help="UserForm を VBA ターボ（WebView2 専用・開いたまま統一イベント）へ変換する")
+    p.add_argument("posargs", nargs="*", help="<フォーム名>")
+    p.add_argument("--name", default=None, help="出力名（既定はフォーム名）")
+    p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く")
+    p.add_argument("--with-modules", dest="with_modules", action="store_true", help="元ブック専用の依存モジュールも一緒に写す")
+    p.add_argument("--overwrite", action="store_true", help="既存の HTML を上書き（控えを取る）")
+    p.add_argument("--png", action="store_true", help="変換直後に実窓を描画して写真を撮り、はみ出しを検査する")
+    p.add_argument("--test", dest="test_flag", action="store_true", help="変換直後に本物の WebView2 窓で実機テストする")
+    p = sub.add_parser("turbo-shot", help="本物の WebView2 窓を描画・撮影し、はみ出し・DPI 整合を実測検査する")
+    p.add_argument("posargs", nargs="*", help="<フォーム名またはマクロ名>")
+    p.add_argument("--out", dest="out_opt", default=None, help="画像の保存先（省略時 _last_turbo.png）")
+    p = sub.add_parser("turbo-test", help="本物の WebView2 窓で実機操作・2回目再利用速度・クリップボード保護を検証する")
+    p.add_argument("posargs", nargs="*", help="<フォーム名またはマクロ名>")
+    p.add_argument("--set", dest="set_vals", action="append", default=[], help="欄=値 を反映")
+    p.add_argument("--click", action="append", default=[], help="クリックするコントロール名（複数可）")
+    p.add_argument("--key", action="append", default=[], help="欄:キー番号 で KeyDown 発火（例 ListBox1:40）")
+    p.add_argument("--keep", action="store_true", help="変更されたセルを復元せず残す")
+    p = sub.add_parser("turbo-check", help="UserForm 変換 → 全体コンパイル → 実窓撮影＆はみ出し検査 → 再利用速度＆クリップボード検証を一括実行")
+    p.add_argument("posargs", nargs="*", help="<フォーム名>")
+    p.add_argument("--name", default=None, help="出力名（既定はフォーム名）")
+    p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く")
+    p.add_argument("--with-modules", dest="with_modules", action="store_true", help="元ブック専用の依存モジュールも一緒に写す")
+    p.add_argument("--out", dest="out_opt", default=None, help="画像の保存先（省略時 _last_turbo.png）")
+    p.add_argument("--set", dest="set_vals", action="append", default=[], help="欄=値 を反映")
+    p.add_argument("--click", action="append", default=[], help="クリックするコントロール名（複数可）")
+    p.add_argument("--key", action="append", default=[], help="欄:キー番号 で KeyDown 発火")
 
     p = sub.add_parser("form-test",
                        help="台本（JSON）に従ってフォームの開く・入れる・押す・表を確かめるを自動実行する")
@@ -2623,6 +2654,11 @@ def _raw_command_table():
         "html-form-shot":    cmd_html_form_shot,
         "html-form-check":   cmd_html_form_check,
         "html-form-test":    cmd_html_form_test,
+        "turbo-module":      cmd_turbo_module,
+        "turbo-from-userform": cmd_turbo_from_userform,
+        "turbo-shot":        cmd_turbo_shot,
+        "turbo-test":        cmd_turbo_test,
+        "turbo-check":       cmd_turbo_check,
         "create-sample-table": cmd_create_sample_table,
         "form-set":          cmd_form_set,
         "form-lint":         cmd_form_lint,
