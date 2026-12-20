@@ -189,6 +189,7 @@ End Sub
     assert 'TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す' in vba
     assert 'Public Sub 窓を即隠す()' in wv2.turbo_runtime_source()
     assert 'GetForegroundWindow' in wv2.turbo_runtime_source()
+    assert 'SetCursor LoadCursorW(0, TB_IDC_ARROW)' in wv2.turbo_runtime_source()
     assert 'Private Type TB_窓枠' in wv2.turbo_runtime_source()
     assert 'EnableWindow' in wv2.turbo_runtime_source()
 

@@ -16,13 +16,13 @@
 import re
 
 TURBO_RUNTIME_NAME = 'TurboWV2'
-TURBO_RUNTIME_VERSION = '2026-12-20e'
+TURBO_RUNTIME_VERSION = '2026-12-20f'
 
 _TURBO_RUNTIME_VBA = r'''Attribute VB_Name = "TurboWV2"
 Option Explicit
 
 ' ============================================================
-'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-20e
+'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-20f
 '  64bit 純 VBA / UserForm なし / 外部 DLL なし / 複数階層モーダル対応
 '  メモリ直結（postMessage + ExecuteScript）・クリップボード・一時ファイル不使用
 ' ============================================================
@@ -129,6 +129,7 @@ Private Declare PtrSafe Function GetSystemMetrics Lib "user32" (ByVal nIndex As 
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32" () As LongPtr
 Private Declare PtrSafe Function SetForegroundWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
 Private Declare PtrSafe Function LoadCursorW Lib "user32" (ByVal hInstance As LongPtr, ByVal lpCursorName As LongPtr) As LongPtr
+Private Declare PtrSafe Function SetCursor Lib "user32" (ByVal hCursor As LongPtr) As LongPtr
 Private Declare PtrSafe Function SendMessageTimeoutW Lib "user32" (ByVal hWnd As LongPtr, ByVal wMsg As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr, ByVal fuFlags As Long, ByVal uTimeout As Long, ByRef lpdwResult As LongPtr) As LongPtr
 
 Private Declare PtrSafe Function ImmGetDefaultIMEWnd Lib "imm32" (ByVal hWnd As LongPtr) As LongPtr
@@ -623,6 +624,7 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
             If Len(m枠(槽).窓口) > 0 Then
                 Set 返事 = Application.Run(m枠(槽).窓口, イベント名, 状態, 補足)
             End If
+            SetCursor LoadCursorW(0, TB_IDC_ARROW)
             If Not 返事 Is Nothing Then
                 If 返事.Exists("__ime") Then
                     IMEを合わせる m枠(槽).窓, CStr(返事("__ime"))
