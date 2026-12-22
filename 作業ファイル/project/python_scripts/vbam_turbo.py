@@ -20,6 +20,7 @@ WebView2（TurboWV2 ランタイム: postMessage + ExecuteScript メモリ直結
   turbo-check <フォーム名>              変換 → 全体コンパイル → 実窓撮影・はみ出し検査 → 実機動作・再利用速度検証を一括実行
 """
 import base64
+import colorsys
 import ctypes
 import ctypes.wintypes as wt
 import html as _html
@@ -1001,7 +1002,9 @@ textarea.tb-txt { resize: none; line-height: 1.3; padding: 3px 5px; }
   overflow-y: auto; overflow-x: hidden; outline: none;
   box-shadow: inset 1px 1px 1px rgba(0,0,0,0.08);
 }
-.tb-lb:focus { border-color: #0078d7; }
+.tb-lb:focus-visible { border-color: #0078d7; outline: 2px solid #0078d7; outline-offset: 1px; }
+.tb-btn:focus-visible, .tb-mp-tab:focus-visible, .tb-ts-tab:focus-visible { outline: 2px solid #0078d7; outline-offset: 1px; }
+.tb-btn:focus:not(:focus-visible), .tb-mp-tab:focus:not(:focus-visible), .tb-ts-tab:focus:not(:focus-visible), .tb-lb:focus:not(:focus-visible) { outline: none; }
 .tb-lb-row {
   display: flex; align-items: center; padding: 0 4px; cursor: default;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -1102,7 +1105,9 @@ _TURBO_TINT_CSS = '''
     transition: border-color 0.12s ease, box-shadow 0.12s ease;
   }
   .tb-txt { padding: 2px 6px; }
-  .tb-txt:focus, .tb-lb:focus, .tb-cmb:focus, .tb-cmb-edit:focus-within { border-color: @ACC@; box-shadow: inset 0 0 0 1px @ACC@; }
+  .tb-txt:focus, .tb-cmb:focus, .tb-cmb-edit:focus-within { border-color: @ACC@; box-shadow: inset 0 0 0 1px @ACC@; }
+  .tb-lb:focus-visible { border-color: @ACC@; outline: 2px solid @ACC@; outline-offset: 1px; }
+  .tb-btn:focus-visible, .tb-mp-tab:focus-visible, .tb-ts-tab:focus-visible { outline: 2px solid @ACC@; outline-offset: 1px; }
   .tb-btn {
     border: 1px solid @LINE@; border-radius: 6px; font-weight: 600; color: #0f172a;
     background: #ffffff;
@@ -1143,6 +1148,10 @@ _TURBO_TINT_CSS = '''
   .tb-lbl, .tb-chk, .tb-opt { color: #0f172a; }
   .tb-spin button { border-color: @LINE@; border-radius: 4px; background: #ffffff; color: #0f172a; transition: background-color 0.12s ease; }
   .tb-spin button:hover:not(:disabled) { background: @HOVER@; border-color: @ACC@; }
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: @SHADE@; border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: @LINE@; }
 '''
 
 
@@ -1151,7 +1160,13 @@ def _make_tint_theme(bg, line, shade, tab, acc, dark, hover):
     for k, v in (('@BG@', bg), ('@LINE@', line), ('@SHADE@', shade), ('@TAB@', tab),
                  ('@ACC@', acc), ('@DARK@', dark), ('@HOVER@', hover)):
         css = css.replace(k, v)
-    return {'css': css, 'meta': {'bg': bg, 'acc': acc, 'dark': dark, 'fg': '#fff', 'tab': tab, 'tab_fg': '#0f172a'}}
+    return {
+        'css': css,
+        'meta': {
+            'bg': bg, 'acc': acc, 'dark': dark, 'fg': '#fff', 'tab': tab, 'tab_fg': '#0f172a',
+            'title_bg': bg, 'title_fg': '#0f172a', 'border': line,
+        },
+    }
 
 
 _TURBO_THEMES = {
@@ -1164,6 +1179,7 @@ _TURBO_THEMES = {
   }
   .tb-ctl { font-size: 11px; }
   .tb-txt, .tb-lb, .tb-cmb, .tb-cmb-edit { border-color: #9ca3af; border-radius: 4px; transition: border-color 0.12s ease; }
+  .tb-lb:focus-visible, .tb-btn:focus-visible, .tb-mp-tab:focus-visible, .tb-ts-tab:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 1px; }
   .tb-btn {
     border-radius: 4px; border-color: #9ca3af; background: #f8fafc; font-weight: 600; color: #0f172a;
     box-shadow: 0 1px 1px rgba(15,23,42,0.05); gap: 3px;
@@ -1186,8 +1202,12 @@ _TURBO_THEMES = {
   .tb-mp-tab:hover:not(.active), .tb-ts-tab:hover:not(.active) { background: #eff6ff; }
   .tb-mp-tab.active, .tb-ts-tab.active { background: #1d4ed8; border-color: #1e3a8a; color: #fff; }
   .tb-spin button { border-color: #9ca3af; background: #f8fafc; color: #0f172a; border-radius: 3px; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
 ''',
-        'meta': {'bg': '#ffffff', 'acc': '#1d4ed8', 'dark': '#1e3a8a', 'fg': '#fff', 'tab': '#f3f4f6', 'tab_fg': '#0f172a'},
+        'meta': {'bg': '#ffffff', 'acc': '#1d4ed8', 'dark': '#1e3a8a', 'fg': '#fff', 'tab': '#f3f4f6', 'tab_fg': '#0f172a', 'title_bg': '#f8fafc', 'title_fg': '#0f172a', 'border': '#9ca3af'},
     },
     'calm': _make_tint_theme('#f6f4ef', '#a8a29e', '#d6d3d1', '#e7e5e4', '#0f766e', '#115e59', '#ccfbf1'),
     'modern': _make_tint_theme('#d9e1ee', '#64748b', '#94a3b8', '#b8c4d9', '#4f46e5', '#312e81', '#dbe4ff'),
@@ -1208,7 +1228,9 @@ _TURBO_THEMES = {
     transition: border-color 0.12s ease, box-shadow 0.12s ease;
   }
   .tb-txt { padding: 2px 6px; }
-  .tb-txt:focus, .tb-lb:focus, .tb-cmb:focus, .tb-cmb-edit:focus-within { border-color: #38bdf8; box-shadow: inset 0 0 0 1px #38bdf8; }
+  .tb-txt:focus, .tb-cmb:focus, .tb-cmb-edit:focus-within { border-color: #38bdf8; box-shadow: inset 0 0 0 1px #38bdf8; }
+  .tb-lb:focus-visible { border-color: #38bdf8; outline: 2px solid #38bdf8; outline-offset: 1px; }
+  .tb-btn:focus-visible, .tb-mp-tab:focus-visible, .tb-ts-tab:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
   .tb-cmb-inp { color: #f8fafc; }
   .tb-cmb-arrow { border-left-color: #475569; background: #2b3648; color: #f8fafc; transition: background-color 0.12s ease; }
   .tb-cmb-arrow:hover { background: #364459; }
@@ -1249,8 +1271,12 @@ _TURBO_THEMES = {
   .tb-lbl, .tb-chk, .tb-opt { color: #f1f5f9; }
   .tb-spin button { border-color: #475569; border-radius: 4px; background: #2b3648; color: #f8fafc; transition: background-color 0.12s ease; }
   .tb-spin button:hover:not(:disabled) { background: #364459; border-color: #38bdf8; }
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #475569; border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: #64748b; }
 ''',
-        'meta': {'bg': '#1b2433', 'acc': '#38bdf8', 'dark': '#0ea5e9', 'fg': '#06202e', 'tab': '#2f3b4e', 'tab_fg': '#f1f5f9'},
+        'meta': {'bg': '#1b2433', 'acc': '#38bdf8', 'dark': '#0ea5e9', 'fg': '#06202e', 'tab': '#2f3b4e', 'tab_fg': '#f1f5f9', 'title_bg': '#1b2433', 'title_fg': '#f1f5f9', 'border': '#475569'},
     },
 }
 _TURBO_THEME_WORDS = ' / '.join(_TURBO_THEMES.keys())
@@ -1285,6 +1311,135 @@ _BTN_ICON_RULES = (
     (('タブ色', '色'), 'color'),
     (('更新', '再読込'), 'refresh'),
 )
+
+
+def _hex_to_rgb(h):
+    s = str(h or '').strip().lstrip('#')
+    if len(s) == 3:
+        s = ''.join(ch * 2 for ch in s)
+    if len(s) != 6:
+        return None
+    try:
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    except ValueError:
+        return None
+
+
+def _rgb_to_hex(rgb):
+    r, g, b = (max(0, min(255, int(round(x)))) for x in rgb)
+    return f'#{r:02x}{g:02x}{b:02x}'
+
+
+def _rel_lum(rgb):
+    def _ch(v):
+        x = v / 255.0
+        return x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4
+    return 0.2126 * _ch(rgb[0]) + 0.7152 * _ch(rgb[1]) + 0.0722 * _ch(rgb[2])
+
+
+def _contrast_ratio(rgb1, rgb2):
+    l1, l2 = _rel_lum(rgb1), _rel_lum(rgb2)
+    return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+
+def _adjust_fg_for_bg(fg_hex, bg_hex, min_ratio=4.5, target_ratio=4.8):
+    """背景に対する文字色のコントラスト比が min_ratio 未満なら、色相と彩度を保ったまま明度だけを自動補正する"""
+    fg_rgb = _hex_to_rgb(fg_hex)
+    bg_rgb = _hex_to_rgb(bg_hex)
+    if not fg_rgb or not bg_rgb:
+        return fg_hex
+    if _contrast_ratio(fg_rgb, bg_rgb) >= min_ratio:
+        return fg_hex
+    bg_lum = _rel_lum(bg_rgb)
+    h, l_orig, s = colorsys.rgb_to_hls(*(v / 255.0 for v in fg_rgb))
+    lighten = (bg_lum < 0.35)
+    lo, hi = (l_orig, 0.96) if lighten else (0.08, l_orig)
+    best = None
+    for _ in range(16):
+        mid = (lo + hi) / 2.0
+        cand = tuple(int(round(x * 255)) for x in colorsys.hls_to_rgb(h, mid, s))
+        cr = _contrast_ratio(cand, bg_rgb)
+        if cr >= target_ratio:
+            best = cand
+            if lighten:
+                hi = mid
+            else:
+                lo = mid
+        else:
+            if lighten:
+                lo = mid
+            else:
+                hi = mid
+    if best is not None:
+        return _rgb_to_hex(best)
+    return '#f8fafc' if lighten else '#0f172a'
+
+
+def _clean_decorative_spaces(text):
+    """昭和風の和文文字間スペース（例: '確　定' / 'タ ブ 色'）を詰め、数値や英語表記はそのまま残す"""
+    s = str(text or '')
+    if not s or '\n' in s or '\r' in s:
+        return s
+    st = s.strip()
+    if len(st) > 12 or re.search(r'[0-9/:：]', st):
+        return s
+    return re.sub(r'(?<=[^\x00-\x7f])[ 　]+(?=[^\x00-\x7f])', '', st)
+
+
+def _align_controls_geometry(controls, eps_pt=2.5):
+    """同一親内の 1〜3pt ガタつき（top / left / 同一行ボタン高さ / 同列ボタン幅）を自動スナップ整列する"""
+    out = [dict(c) for c in (controls or [])]
+    by_parent = {}
+    for c in out:
+        by_parent.setdefault(c.get('parent') or '__root__', []).append(c)
+
+    def _snap_clusters(items, key):
+        ordered = sorted(items, key=lambda x: float(x.get(key) or 0))
+        cluster = []
+        for it in ordered:
+            v = float(it.get(key) or 0)
+            if not cluster or abs(v - float(cluster[-1].get(key) or 0)) <= eps_pt:
+                cluster.append(it)
+            else:
+                if len(cluster) >= 2:
+                    vals = sorted(float(x.get(key) or 0) for x in cluster)
+                    med = round(vals[len(vals) // 2], 1)
+                    for x in cluster:
+                        x[key] = med
+                cluster = [it]
+        if len(cluster) >= 2:
+            vals = sorted(float(x.get(key) or 0) for x in cluster)
+            med = round(vals[len(vals) // 2], 1)
+            for x in cluster:
+                x[key] = med
+
+    for items in by_parent.values():
+        _snap_clusters(items, 'top')
+        _snap_clusters(items, 'left')
+        btns = [x for x in items if x.get('type') == 'CommandButton']
+        # 同じ行帯のボタン高さを統一（差 3pt 以内）
+        row_groups = {}
+        for b in btns:
+            row_groups.setdefault(round(float(b.get('top') or 0) / 4.0), []).append(b)
+        for grp in row_groups.values():
+            if len(grp) >= 2:
+                hs = sorted(float(x.get('height') or 0) for x in grp)
+                if hs[-1] - hs[0] <= 3.0:
+                    med_h = round(hs[len(hs) // 2], 1)
+                    for x in grp:
+                        x['height'] = med_h
+        # 同じ left 列のボタン幅を統一（差 3pt 以内）
+        col_groups = {}
+        for b in btns:
+            col_groups.setdefault(round(float(b.get('left') or 0) / 4.0), []).append(b)
+        for grp in col_groups.values():
+            if len(grp) >= 2:
+                ws = sorted(float(x.get('width') or 0) for x in grp)
+                if ws[-1] - ws[0] <= 3.0:
+                    max_w = round(ws[-1], 1)
+                    for x in grp:
+                        x['width'] = max_w
+    return out
 
 
 def _button_svg_icon(caption, btn_w_px, font_px=12.0):
@@ -1322,6 +1477,15 @@ _TURBO_JS = r'''<script>
     return document.querySelector('[data-ctl="' + CSS.escape(name) + '"]');
   }
 
+  function cleanDecoSpaces(text) {
+    const s = String(text ?? '');
+    if (document.body.dataset.cleanText !== '1') return s;
+    if (!s || s.includes('\n') || s.includes('\r')) return s;
+    const st = s.trim();
+    if (st.length > 12 || /[0-9/:：]/.test(st)) return s;
+    return st.replace(/([^\x00-\x7f])[ \u3000]+(?=[^\x00-\x7f])/g, '$1');
+  }
+
   function parseAnyRgb(str) {
     const s = String(str || '').trim();
     const hm = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
@@ -1347,6 +1511,32 @@ _TURBO_JS = r'''<script>
     const rgb = parseAnyRgb(bgStr);
     if (!rgb || rgb[3] <= 0.1) return;
     el.style.color = relLum(rgb) > 0.42 ? '#0f172a' : '#ffffff';
+  }
+
+  function autoFgContrast(el, fgStr) {
+    const theme = document.body.dataset.theme || 'standard';
+    if (theme === 'standard' || !el) return;
+    const fg = parseAnyRgb(fgStr);
+    if (!fg) return;
+    let cur = el, bg = null;
+    while (cur) {
+      const c = parseAnyRgb(getComputedStyle(cur).backgroundColor);
+      if (c && c[3] > 0.1) { bg = c; break; }
+      cur = cur.parentElement;
+    }
+    if (!bg) bg = [240, 240, 240, 1];
+    const ratio = (a, b) => {
+      const l1 = relLum(a), l2 = relLum(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    if (ratio(fg, bg) >= 4.5) return;
+    const lighten = relLum(bg) < 0.35;
+    let cand = fg.slice(0, 3);
+    for (let step = 0; step < 12; step++) {
+      cand = cand.map(v => lighten ? Math.min(255, Math.round(v + (255 - v) * 0.28)) : Math.max(0, Math.round(v * 0.72)));
+      if (ratio(cand, bg) >= 4.6) break;
+    }
+    el.style.color = 'rgb(' + cand[0] + ',' + cand[1] + ',' + cand[2] + ')';
   }
 
   function collectState() {
@@ -1602,7 +1792,7 @@ _TURBO_JS = r'''<script>
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'tb-ts-tab' + (i === cur ? ' active' : '');
-        b.textContent = String(cap);
+        b.textContent = cleanDecoSpaces(cap);
         b.addEventListener('click', () => {
           setTabStrip(el, i);
           if (el.dataset.change) sendEvent(el.dataset.change);
@@ -1615,14 +1805,14 @@ _TURBO_JS = r'''<script>
       if (bar) {
         const btns = bar.querySelectorAll('.tb-mp-tab');
         if (btns.length === caps.length) {
-          caps.forEach((cap, i) => { btns[i].textContent = String(cap); });
+          caps.forEach((cap, i) => { btns[i].textContent = cleanDecoSpaces(cap); });
         } else {
           bar.innerHTML = '';
           caps.forEach((cap, i) => {
             const b = document.createElement('button');
             b.type = 'button';
             b.className = 'tb-mp-tab' + (i === cur ? ' active' : '');
-            b.textContent = String(cap);
+            b.textContent = cleanDecoSpaces(cap);
             b.addEventListener('click', () => {
               setMultiPage(el, i);
               if (el.dataset.change) sendEvent(el.dataset.change);
@@ -1648,20 +1838,21 @@ _TURBO_JS = r'''<script>
     const p = prop.toLowerCase();
     const s = String(val ?? '');
     if (p === 'caption') {
+      const sc = cleanDecoSpaces(s);
       if (el.dataset.kind === 'CheckBox' || el.dataset.kind === 'OptionButton') {
-        const sp = el.querySelector('span'); if (sp) sp.textContent = s;
+        const sp = el.querySelector('span'); if (sp) sp.textContent = sc;
       } else if (el.dataset.kind === 'Frame') {
         let lg = el.querySelector(':scope > .tb-frm-cap');
-        if (!lg && s) {
+        if (!lg && sc) {
           lg = document.createElement('span');
           lg.className = 'tb-frm-cap';
           el.prepend(lg);
         }
-        if (lg) { lg.textContent = s; lg.style.display = s ? '' : 'none'; }
+        if (lg) { lg.textContent = sc; lg.style.display = sc ? '' : 'none'; }
       } else if (el.dataset.kind === 'Label' || el.dataset.kind === 'CommandButton' || el.dataset.kind === 'ToggleButton') {
         const bt = el.querySelector(':scope > .tb-btn-txt');
-        if (bt) bt.textContent = s;
-        else el.textContent = s;
+        if (bt) bt.textContent = sc;
+        else el.textContent = sc;
       }
     } else if (p === 'visible') {
       el.style.display = (s === '0' || s.toLowerCase() === 'false') ? 'none' : '';
@@ -1686,6 +1877,9 @@ _TURBO_JS = r'''<script>
     } else if (p === 'forecolor') {
       el.style.color = s || '';
       el.dataset.dynFg = s ? '1' : '';
+      if (s && (el.dataset.kind === 'Label' || el.dataset.kind === 'CommandButton' || el.dataset.kind === 'ToggleButton' || el.dataset.kind === 'CheckBox' || el.dataset.kind === 'OptionButton')) {
+        autoFgContrast(el, s);
+      }
     } else if (p === 'font.bold') {
       el.style.fontWeight = (s === '1' || s.toLowerCase() === 'true') ? '700' : '400';
     } else if (p === 'font.italic') {
@@ -1695,7 +1889,12 @@ _TURBO_JS = r'''<script>
     } else if (p === 'font.name') {
       if (s) el.style.fontFamily = s;
     } else if (p === 'left' || p === 'top' || p === 'width' || p === 'height') {
-      const n = parseFloat(s); if (!Number.isNaN(n)) el.style[p] = Math.round(n * 4 / 3) + 'px';
+      const n = parseFloat(s);
+      if (!Number.isNaN(n)) {
+        const padPx = (p === 'left' || p === 'top') && el.parentElement && el.parentElement.classList.contains('tb-form')
+          ? (parseInt(document.body.dataset.pad || '0', 10) || 0) : 0;
+        el.style[p] = (Math.round(n * 4 / 3) + padPx) + 'px';
+      }
     }
   }
 
@@ -1775,7 +1974,7 @@ _TURBO_JS = r'''<script>
       } else if (kind === 'SpinButton') {
         el.dataset.val = String(v ?? '0');
       } else if (kind === 'Label') {
-        el.textContent = String(v ?? '');
+        el.textContent = cleanDecoSpaces(v ?? '');
       }
     }
     if (patch.__caption) document.title = String(patch.__caption);
@@ -1796,6 +1995,96 @@ _TURBO_JS = r'''<script>
       }
     }
   };
+
+  // ライブテーマ切替（CSS 変数＋Win32 タイトルバー/枠線色をリアルタイム連動）
+  const themeMapEl = document.getElementById('tbm-themes');
+  const THEME_TOKENS = themeMapEl ? JSON.parse(themeMapEl.textContent || '{}') : {};
+  const THEME_VAR_MAP = [
+    ['bg', '--bg'], ['surface', '--surface'], ['surface2', '--surface-2'], ['border', '--border'],
+    ['text', '--text'], ['muted', '--text-muted'], ['accent', '--accent'], ['accent_dark', '--accent-dark'],
+    ['accent_fg', '--accent-fg'], ['hover', '--hover'], ['danger', '--danger'], ['danger_bg', '--danger-bg'],
+    ['pill_ok_bg', '--pill-ok-bg'], ['pill_ok_fg', '--pill-ok-fg'],
+    ['pill_warn_bg', '--pill-warn-bg'], ['pill_warn_fg', '--pill-warn-fg'],
+    ['pill_info_bg', '--pill-info-bg'], ['pill_info_fg', '--pill-info-fg'],
+    ['radius', '--radius'],
+  ];
+  let lastLightTheme = (document.body.dataset.theme && document.body.dataset.theme !== 'dark') ? document.body.dataset.theme : 'blue';
+  function applyLiveTheme(tKey) {
+    const k = String(tKey || '').trim().toLowerCase();
+    const tok = THEME_TOKENS[k];
+    if (!tok) return false;
+    const rootStyle = document.documentElement.style;
+    for (const [tk, cssVar] of THEME_VAR_MAP) {
+      if (tok[tk] !== undefined) rootStyle.setProperty(cssVar, tok[tk]);
+    }
+    if (k !== 'dark') lastLightTheme = k;
+    const ds = document.body.dataset;
+    ds.theme = k;
+    ds.titleBg = tok.surface2 || '';
+    ds.titleFg = tok.text || '';
+    ds.borderColor = tok.border || '';
+    const sel = document.querySelector('.tbm-theme-sel');
+    if (sel && sel.value !== k) sel.value = k;
+    const btn = document.querySelector('.tbm-theme-btn');
+    if (btn) btn.textContent = (k === 'dark') ? '明色' : 'ダーク';
+    post('TURBO:' + nonce + ':THEME\t' + k + '\t' + ds.titleBg + '\t' + ds.titleFg + '\t' + ds.borderColor);
+    return true;
+  }
+  window.__turboSetTheme = applyLiveTheme;
+  const themeSel = document.querySelector('.tbm-theme-sel');
+  if (themeSel) themeSel.addEventListener('change', () => applyLiveTheme(themeSel.value));
+  const themeBtn = document.querySelector('.tbm-theme-btn');
+  if (themeBtn) themeBtn.addEventListener('click', () => applyLiveTheme(document.body.dataset.theme === 'dark' ? lastLightTheme : 'dark'));
+
+  // サイドバー切替
+  document.querySelectorAll('.tbm-nav-item').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = btn.dataset.sec;
+      document.querySelectorAll('.tbm-nav-item').forEach(b => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.tbm-section').forEach(p => p.classList.toggle('active', p.dataset.sec === idx));
+    });
+  });
+
+  // ウィザード進捗＆ステップ遷移
+  const stepPanels = Array.from(document.querySelectorAll('.tbm-step-panel'));
+  const stepChips = Array.from(document.querySelectorAll('.tbm-step-chip'));
+  const progBar = document.querySelector('.tbm-progress-bar');
+  const prevBtn = document.querySelector('[data-action="prev"]');
+  const nextBtn = document.querySelector('[data-action="next"]');
+  const finishBtn = document.querySelector('[data-action="finish"]');
+  let curStep = 0;
+  function renderWizardStep(idx) {
+    if (!stepPanels.length) return;
+    curStep = Math.max(0, Math.min(stepPanels.length - 1, idx));
+    stepPanels.forEach((p, i) => p.classList.toggle('active', i === curStep));
+    stepChips.forEach((c, i) => {
+      c.classList.toggle('active', i === curStep);
+      c.classList.toggle('done', i < curStep);
+    });
+    if (progBar) progBar.style.width = Math.round(((curStep + 1) / stepPanels.length) * 100) + '%';
+    if (prevBtn) prevBtn.disabled = (curStep === 0);
+    if (nextBtn) nextBtn.hidden = (curStep >= stepPanels.length - 1);
+    if (finishBtn) finishBtn.hidden = (curStep < stepPanels.length - 1);
+  }
+  if (stepPanels.length) renderWizardStep(0);
+
+  // 列見出しクリックソート
+  document.querySelectorAll('.tbm-lb-box').forEach(box => {
+    const lb = box.querySelector('[data-kind="ListBox"]');
+    if (!lb) return;
+    box.querySelectorAll('.tbm-lb-head .tbm-lb-cell.sortable').forEach(hc => {
+      hc.addEventListener('click', () => {
+        const ci = parseInt(hc.dataset.col || '0', 10);
+        if (lb._sortCol === ci) {
+          lb._sortDir = lb._sortDir === 1 ? -1 : (lb._sortDir === -1 ? 0 : 1);
+        } else {
+          lb._sortCol = ci;
+          lb._sortDir = 1;
+        }
+        applyListFilter(lb);
+      });
+    });
+  });
 
   // イベント配線
   const formEl = document.querySelector('.tb-form');
@@ -2236,19 +2525,22 @@ _TURBO_JS = r'''<script>
   }
   window.__turboReady = true;
 
-  // 同期 READY 通知（ビューポート実寸＋テーマ名を添えて送り、表示前に DPI/TextScaleFactor/タイトルバー色を一致させる）
+  // 同期 READY 通知（ビューポート実寸＋テーマ・タイトルバー色・リサイズ可否・外枠色を添えて送り、表示前に完全一致させる）
   if (nonce && hasWv2) {
-    post('TURBO:' + nonce + ':READY\t' + window.innerWidth + '\t' + window.innerHeight + '\t' + window.devicePixelRatio + '\t' + (document.body.dataset.theme || 'standard'));
+    const ds = document.body.dataset;
+    post('TURBO:' + nonce + ':READY\t' + window.innerWidth + '\t' + window.innerHeight + '\t' + window.devicePixelRatio
+      + '\t' + (ds.theme || 'standard') + '\t' + (ds.titleBg || '') + '\t' + (ds.titleFg || '') + '\t' + (ds.resizable || '0')
+      + '\t' + (ds.borderColor || ''));
   }
 })();
 </script>'''
 
 
-def _ctl_style(c):
+def _ctl_style(c, theme_bg=None, offset_px=0):
     kind = c.get('type') or 'Label'
     st = [
-        f"left:{_px(c.get('left'))}px",
-        f"top:{_px(c.get('top'))}px",
+        f"left:{_px(c.get('left')) + offset_px}px",
+        f"top:{_px(c.get('top')) + offset_px}px",
         f"width:{max(6, _px(c.get('width')))}px",
         f"height:{max(6, _px(c.get('height')))}px",
     ]
@@ -2259,10 +2551,14 @@ def _ctl_style(c):
         st.append('font-weight:700')
     if c.get('italic'):
         st.append('font-style:italic')
-    if c.get('fore_color') and kind not in ('MultiPage', 'TabStrip', 'Frame'):
-        st.append(f"color:{c['fore_color']}")
     bc = c.get('back_color')
     bsys = c.get('back_sys', True)
+    if c.get('fore_color') and kind not in ('MultiPage', 'TabStrip', 'Frame'):
+        fc = c['fore_color']
+        if theme_bg:
+            eff_bg = bc if (bc and not bsys and (kind != 'Label' or c.get('back_style') == 1)) else theme_bg
+            fc = _adjust_fg_for_bg(fc, eff_bg)
+        st.append(f"color:{fc}")
     if kind == 'Label':
         ta = c.get('text_align')
         if ta == 2:
@@ -2297,15 +2593,22 @@ def _ctl_style(c):
     return ';'.join(st)
 
 
-def build_turbo_html(title, info, controls, event_meta, theme=None):
+def build_turbo_html(title, info, controls, event_meta, theme=None, clean_text=None, align=False, pad=0):
     """WebView2 専用・100% 等倍のクリーン HTML を生成する"""
-    w = max(120, _px(info.get('inside_width') or info.get('width') or 300))
-    h = max(60, _px(info.get('inside_height') or info.get('height') or 200))
+    pad_px = max(0, int(pad or 0))
+    w = max(120, _px(info.get('inside_width') or info.get('width') or 300)) + pad_px * 2
+    h = max(60, _px(info.get('inside_height') or info.get('height') or 200)) + pad_px * 2
     bg = info.get('back_color') or '#f0f0f0'
     t_key = (theme or 'standard').strip().lower()
     if t_key not in _TURBO_THEMES:
         t_key = 'standard'
-    t_css = _TURBO_THEMES[t_key]['css']
+    t_def = _TURBO_THEMES[t_key]
+    t_css = t_def['css']
+    t_meta = t_def.get('meta') or {}
+    eff_theme_bg = t_meta.get('bg') if t_key != 'standard' else None
+    do_clean = (t_key != 'standard') if clean_text is None else bool(clean_text)
+    if align:
+        controls = _align_controls_geometry(controls)
 
     children_of = {}
     top_level = []
@@ -2362,10 +2665,13 @@ def build_turbo_html(title, info, controls, event_meta, theme=None):
             a.append(f'data-afterupdate="{_esc(meta["afterupdate"])}"')
         return (' ' + ' '.join(a)) if a else ''
 
-    def _render_ctl(c):
+    def _fmt_cap(raw):
+        return _clean_decorative_spaces(raw) if do_clean else str(raw or '')
+
+    def _render_ctl(c, offset_px=0):
         name = c['name']
         kind = c.get('type') or 'Label'
-        style = _ctl_style(c)
+        style = _ctl_style(c, theme_bg=eff_theme_bg, offset_px=offset_px)
         ev = _ev_attrs(name)
         dis = ' disabled' if c.get('enabled') is False else ''
         ro = ' readonly' if c.get('locked') is True else ''
@@ -2376,7 +2682,7 @@ def build_turbo_html(title, info, controls, event_meta, theme=None):
             cn = ' data-cancel="1"' if c.get('cancel') else ''
             df = ' data-default="1"' if c.get('default') and not c.get('cancel') else ''
             cls = 'tb-ctl tb-btn default-btn' if df else 'tb-ctl tb-btn'
-            cap_raw = c.get('caption') or ''
+            cap_raw = _fmt_cap(c.get('caption') or '')
             cap = _esc(cap_raw, quote=False)
             ico = ''
             if t_key != 'standard':
@@ -2387,10 +2693,10 @@ def build_turbo_html(title, info, controls, event_meta, theme=None):
             return f'<button type="button" class="{cls}" data-ctl="{_esc(name)}" data-kind="CommandButton"{ev}{cn}{df}{ak}{dis} style="{style}">{inner_html}</button>'
         if kind == 'ToggleButton':
             on = 'true' if c.get('value') in (True, 1, -1, '1', 'True') else 'false'
-            cap = _esc(c.get('caption') or '', quote=False)
+            cap = _esc(_fmt_cap(c.get('caption') or ''), quote=False)
             return f'<button type="button" class="tb-ctl tb-btn tb-tgl" aria-pressed="{on}" data-ctl="{_esc(name)}" data-kind="ToggleButton"{ev}{ak}{dis} style="{style}">{cap}</button>'
         if kind == 'Label':
-            cap_raw = str(c.get('caption') or '')
+            cap_raw = _fmt_cap(c.get('caption') or '')
             ml_cls = ' multiline' if ('\n' in cap_raw or float(c.get('height') or 0) >= 26) else ''
             cap = _esc(cap_raw, quote=False)
             return f'<div class="tb-ctl tb-lbl{ml_cls}" data-ctl="{_esc(name)}" data-kind="Label"{ev} style="{style}">{cap}</div>'
@@ -2417,12 +2723,12 @@ def build_turbo_html(title, info, controls, event_meta, theme=None):
             )
         if kind == 'CheckBox':
             chk = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
-            cap = _esc(c.get('caption') or '', quote=False)
+            cap = _esc(_fmt_cap(c.get('caption') or ''), quote=False)
             return f'<label class="tb-ctl tb-chk" data-ctl="{_esc(name)}" data-kind="CheckBox"{ev}{ak} style="{style}"><input type="checkbox"{chk}{dis}><span>{cap}</span></label>'
         if kind == 'OptionButton':
             grp = c.get('group_name') or c.get('parent') or 'opt'
             chk = ' checked' if c.get('value') in (True, 1, -1, '1', 'True') else ''
-            cap = _esc(c.get('caption') or '', quote=False)
+            cap = _esc(_fmt_cap(c.get('caption') or ''), quote=False)
             return f'<label class="tb-ctl tb-opt" data-ctl="{_esc(name)}" data-kind="OptionButton" data-group="{_esc(grp)}"{ev}{ak} style="{style}"><input type="radio" name="{_esc(grp)}"{chk}{dis}><span>{cap}</span></label>'
         if kind == 'SpinButton':
             horiz = float(c.get('width') or 0) > float(c.get('height') or 0)
@@ -2459,7 +2765,7 @@ def build_turbo_html(title, info, controls, event_meta, theme=None):
             tabs_html = ''
             if not notabs:
                 tbs = ''.join(
-                    f'<button type="button" class="tb-mp-tab{" active" if i == init_p else ""}">{_esc(pg.get("caption") or pg["name"], False)}</button>'
+                    f'<button type="button" class="tb-mp-tab{" active" if i == init_p else ""}">{_esc(_fmt_cap(pg.get("caption") or pg["name"]), False)}</button>'
                     for i, pg in enumerate(pages)
                 )
                 tabs_html = f'<div class="tb-mp-tabs">{tbs}</div>'
@@ -2475,23 +2781,33 @@ def build_turbo_html(title, info, controls, event_meta, theme=None):
             except Exception:
                 init_p = 0
             tbs = ''.join(
-                f'<button type="button" class="tb-ts-tab{" active" if i == init_p else ""}">{_esc(tb.get("caption") or tb.get("name") or f"Tab{i+1}", False)}</button>'
+                f'<button type="button" class="tb-ts-tab{" active" if i == init_p else ""}">{_esc(_fmt_cap(tb.get("caption") or tb.get("name") or f"Tab{i+1}"), False)}</button>'
                 for i, tb in enumerate(tabs)
             )
             return f'<div class="tb-ctl tb-ts" data-ctl="{_esc(name)}" data-kind="TabStrip" data-page="{init_p}"{ev} style="{style}"><div class="tb-ts-bar">{tbs}</div></div>'
         return ''
 
-    body_html = '\n'.join(filter(None, (_render_ctl(c) for c in top_level)))
+    body_html = '\n'.join(filter(None, (_render_ctl(c, offset_px=pad_px) for c in top_level)))
     css = _TURBO_CSS.replace('@BG@', bg).replace('@W@', str(w)).replace('@H@', str(h))
     if t_css:
         css = css.replace('</style>', f'/* テーマ: {t_key} */\n{t_css}\n</style>')
-    theme_attr = f' data-theme="{_esc(t_key)}"' if t_key != 'standard' else ''
+    body_attrs = f'data-width="{w}" data-height="{h}"'
+    if pad_px > 0:
+        body_attrs += f' data-pad="{pad_px}"'
+    if do_clean:
+        body_attrs += ' data-clean-text="1"'
+    if t_key != 'standard':
+        body_attrs += (
+            f' data-theme="{_esc(t_key)}" data-title-bg="{_esc(t_meta.get("title_bg", ""))}"'
+            f' data-title-fg="{_esc(t_meta.get("title_fg", ""))}" data-border-color="{_esc(t_meta.get("border", ""))}"'
+            f' data-resizable="0"'
+        )
     form_dbl = event_meta.get('__form__', {}).get('dbl')
     form_attr = f' data-dbl="{_esc(form_dbl)}"' if form_dbl else ''
     return (
         '<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n'
         f'<title>{_esc(title, False)}</title>\n{css}\n</head>\n'
-        f'<body data-width="{w}" data-height="{h}"{theme_attr}>\n'
+        f'<body {body_attrs}>\n'
         f'<div class="tb-form"{form_attr}>\n{body_html}\n</div>\n{_TURBO_JS}\n</body>\n</html>\n'
     ), w, h
 
@@ -3163,7 +3479,7 @@ def _sanitize_decl(line, as_child=False):
 
 
 def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_name, info, controls, code,
-                       resident=False, child_forms=None, as_child=False):
+                       resident=False, child_forms=None, as_child=False, pad=0):
     """VBA ターボ標準モジュール（.bas 中身・CRLF）と HTML イベントメタ情報・変換後 controls を生成"""
     decls, procs, has_oe = parse_form_code(code)
     opt_compare = _extract_option_compare(code)
@@ -3327,8 +3643,9 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
             init_ime = {1: 'on', 4: 'hiragana', 5: 'katakana', 6: 'katakanahalf', 7: 'alphafull'}[im]
             break
 
-    w_px = max(120, _px(iw_pt))
-    h_px = max(60, _px(ih_pt))
+    pad_px = max(0, int(pad or 0))
+    w_px = max(120, _px(iw_pt)) + pad_px * 2
+    h_px = max(60, _px(ih_pt)) + pad_px * 2
     title = str(info.get('caption') or form_name)
     page_ctls = [c for c in controls if c.get('name') in ctx['use_pages']]
     page_chg_map = {nm: p for nm, p in change_procs.items() if kinds.get(nm) in ('MultiPage', 'TabStrip')}
@@ -3630,7 +3947,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '    内pt = 外幅pt - 枠差pt: If 内pt < 60# Then 内pt = 60#',
         '    TB_性質("_form.Width") = CStr(外幅pt)',
         '    TB_性質("_form.InsideWidth") = CStr(内pt)',
-        '    TB_差分("__resize_w") = CStr(CLng(内pt * 4# / 3#))',
+        f'    TB_差分("__resize_w") = CStr(CLng(内pt * 4# / 3#) + {pad_px * 2})',
         'End Sub',
         '',
         'Private Sub TB_窓高設定(ByVal 外高pt As Double, ByVal 枠差pt As Double)',
@@ -3638,7 +3955,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '    内pt = 外高pt - 枠差pt: If 内pt < 40# Then 内pt = 40#',
         '    TB_性質("_form.Height") = CStr(外高pt)',
         '    TB_性質("_form.InsideHeight") = CStr(内pt)',
-        '    TB_差分("__resize_h") = CStr(CLng(内pt * 4# / 3#))',
+        f'    TB_差分("__resize_h") = CStr(CLng(内pt * 4# / 3#) + {pad_px * 2})',
         'End Sub',
         '',
         'Private Function TB_補足(ByVal 補足 As Object, ByVal 鍵 As String) As String',
@@ -4916,11 +5233,17 @@ def cmd_turbo_from_userform(args):
 
     child_forms, child_comps = _collect_child_forms(wb, owner, comp, code, active_set)
 
+    pad_px = max(0, int(getattr(args, 'pad', 0) or 0))
     vba_src, event_meta, controls, used_children = build_turbo_module(
         module_name, open_macro, dispatch_macro, html_file, comp.Name, info, controls, code,
-        resident=resident, child_forms=child_forms, as_child=as_child
+        resident=resident, child_forms=child_forms, as_child=as_child, pad=pad_px
     )
-    html_doc, w_px, h_px = build_turbo_html(str(info.get('caption') or base), info, controls, event_meta, theme=theme)
+    clean_text = getattr(args, 'clean_text', None)
+    align_flag = bool(getattr(args, 'align', False))
+    html_doc, w_px, h_px = build_turbo_html(
+        str(info.get('caption') or base), info, controls, event_meta,
+        theme=theme, clean_text=clean_text, align=align_flag, pad=pad_px,
+    )
 
     # 実際に呼ばれる子フォームがあれば先に再帰変換する
     converted_children = []
@@ -4934,6 +5257,7 @@ def cmd_turbo_from_userform(args):
         sub_ns = SimpleNamespace(
             posargs=[cfn], name=None, theme=theme, resident=False,
             with_modules=bool(getattr(args, 'with_modules', False)),
+            clean_text=clean_text, align=align_flag, pad=pad_px,
             overwrite=True, png=False, test_flag=False,
             _active=active_set, _as_child=True, _skip_compile=True,
         )
@@ -4986,6 +5310,111 @@ def cmd_turbo_from_userform(args):
     if getattr(args, 'test_flag', False):
         ok = cmd_turbo_test(SimpleNamespace(posargs=[f'{module_name}.{open_macro}'], click=[], key=[], set_vals=[], keep=False)) and ok
     return ok
+
+
+# ============================================================
+#  テーマ一括比較シート生成（turbo-palette）
+# ============================================================
+
+def _compose_palette_image(entries, out_path, cols=3):
+    """複数テーマの実窓 PNG を 1 枚の比較シート画像へ合成する"""
+    from PIL import Image, ImageDraw
+    valid = [e for e in entries if e.get('path') and os.path.exists(e['path'])]
+    if not valid:
+        return None
+    cols = max(1, min(int(cols or 3), len(valid)))
+    rows = (len(valid) + cols - 1) // cols
+    cell_w, cell_h, hdr_h, pad = 420, 360, 34, 16
+    sheet_w = pad + cols * (cell_w + pad)
+    sheet_h = pad + rows * (cell_h + hdr_h + pad)
+    canvas = Image.new('RGB', (sheet_w, sheet_h), (236, 240, 246))
+    draw = ImageDraw.Draw(canvas)
+
+    for idx, e in enumerate(valid):
+        r, c = divmod(idx, cols)
+        x = pad + c * (cell_w + pad)
+        y = pad + r * (cell_h + hdr_h + pad)
+        ok = (e.get('status') == 'PASS')
+        band_bg = (29, 95, 180) if ok else (185, 28, 28)
+        draw.rectangle([x, y, x + cell_w, y + hdr_h], fill=band_bg)
+        label = f"{e.get('theme', '')}  [{e.get('status', '')}]  {e.get('note', '')}".strip()
+        draw.text((x + 10, y + 10), label, fill=(255, 255, 255))
+        draw.rectangle([x, y + hdr_h, x + cell_w, y + hdr_h + cell_h], fill=(255, 255, 255), outline=(180, 190, 205))
+        with Image.open(e['path']) as im:
+            im = im.convert('RGB')
+            im.thumbnail((cell_w - 8, cell_h - 8), Image.Resampling.LANCZOS)
+            ox = x + (cell_w - im.width) // 2
+            oy = y + hdr_h + (cell_h - im.height) // 2
+            canvas.paste(im, (ox, oy))
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    canvas.save(out_path, 'PNG')
+    return out_path
+
+
+def cmd_turbo_palette(args):
+    """1 フォーム（または turbo-build 設計図 JSON）を複数テーマで一括撮影し、比較シート PNG と WCAG 監査表を出力する"""
+    pos = list(args.posargs or [])
+    if not pos:
+        print('使い方: turbo-palette <フォーム名|設計図.json> [--themes blue,wine,green,purple,brown,cream,dark] [--out 画像.png] [--cols 3] [--clean-text] [--align] [--pad 0]')
+        return False
+    target = pos[0]
+    raw_themes = getattr(args, 'themes', None) or 'blue,wine,green,purple,brown,cream,dark'
+    theme_list = [t.strip().lower() for t in str(raw_themes).split(',') if t.strip()]
+    bad = [t for t in theme_list if t not in _TURBO_THEMES]
+    if bad:
+        print(f'エラー: 未知のテーマがあります: {", ".join(bad)}（選べるテーマ: {_TURBO_THEME_WORDS}）')
+        return False
+    out_path = os.path.abspath(getattr(args, 'out_opt', None) or os.path.join(SCRIPT_DIR, '_turbo_palette.png'))
+    cols = int(getattr(args, 'cols', 3) or 3)
+    is_json = target.lower().endswith('.json') and os.path.exists(target)
+    xl, wb = get_workbook(None)
+    tmp_dir = tempfile.mkdtemp(prefix='tb_pal_')
+    entries = []
+    all_ok = True
+    try:
+        for t in theme_list:
+            t_png = os.path.join(tmp_dir, f'{t}.png')
+            if is_json:
+                spec = json.loads(Path(target).read_text(encoding='utf-8'))
+                base = getattr(args, 'name', None) or spec.get('name') or Path(target).stem
+                ok_gen = cmd_turbo_build(SimpleNamespace(
+                    posargs=[target], sample=False, name=base, theme=t,
+                    resident=False, overwrite=True, png=False, test_flag=False,
+                ))
+            else:
+                base = getattr(args, 'name', None) or target
+                ok_gen = cmd_turbo_from_userform(SimpleNamespace(
+                    posargs=[target], name=getattr(args, 'name', None), theme=t,
+                    resident=False, with_modules=bool(getattr(args, 'with_modules', False)),
+                    clean_text=getattr(args, 'clean_text', None), align=bool(getattr(args, 'align', False)),
+                    pad=int(getattr(args, 'pad', 0) or 0),
+                    overwrite=True, png=False, test_flag=False,
+                ))
+            if not ok_gen:
+                entries.append({'theme': t, 'path': None, 'status': 'FAIL', 'note': 'gen_err'})
+                all_ok = False
+                continue
+            ident = turbo_ident(base, 'フォーム')
+            macro_spec = f"'{wb.Name}'!{('TB_' + ident)[:31]}.{ident}をターボで開く"
+            rep = _drive_live_turbo_session(xl, wb, macro_spec, out_png=t_png, actions=(), measure_reuse=False)
+            aud = rep.get('audit') or {}
+            errs, warns = _collect_turbo_lint_issues(aud)
+            lc_n = len(aud.get('low_contrast') or [])
+            tc_n = len(aud.get('text_clipped') or [])
+            ok_t = bool(rep.get('ok') and not errs and lc_n == 0)
+            note = f"err:{len(errs)} lc:{lc_n} tc:{tc_n}"
+            entries.append({'theme': t, 'path': rep.get('png'), 'status': 'PASS' if ok_t else 'WARN', 'note': note})
+            if errs:
+                all_ok = False
+        sheet = _compose_palette_image(entries, out_path, cols=cols)
+        print(f'===== turbo-palette: {target}（{len(theme_list)} テーマ）=====')
+        for e in entries:
+            print(f"  - {e['theme']:8s}: {e['status']:4s} ({e['note']})")
+        print(f'比較シート: {sheet}')
+        return all_ok
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def cmd_turbo_shot(args):
@@ -5148,6 +5577,9 @@ def cmd_turbo_check(args):
         theme=theme,
         resident=bool(getattr(args, 'resident', False)),
         with_modules=bool(getattr(args, 'with_modules', False)),
+        clean_text=getattr(args, 'clean_text', None),
+        align=bool(getattr(args, 'align', False)),
+        pad=int(getattr(args, 'pad', 0) or 0),
         overwrite=True,
         png=False,
         test_flag=False,
@@ -5219,66 +5651,88 @@ _TURBO_MODERN_TOKENS = {
         'bg': '#f3f4f6', 'surface': '#ffffff', 'surface2': '#e5e7eb', 'border': '#cbd5e1',
         'text': '#0f172a', 'muted': '#475569', 'accent': '#0067c0', 'accent_dark': '#004e92',
         'accent_fg': '#ffffff', 'hover': '#e8f2fc', 'danger': '#b91c1c', 'danger_bg': '#fef2f2',
+        'pill_ok_bg': '#dcfce7', 'pill_ok_fg': '#14532d', 'pill_warn_bg': '#fef3c7', 'pill_warn_fg': '#78350f',
+        'pill_info_bg': '#dbeafe', 'pill_info_fg': '#1e3a8a',
         'radius': '6px',
     },
     'compact': {
         'bg': '#f8fafc', 'surface': '#ffffff', 'surface2': '#f1f5f9', 'border': '#cbd5e1',
         'text': '#0f172a', 'muted': '#475569', 'accent': '#1d4ed8', 'accent_dark': '#1e3a8a',
         'accent_fg': '#ffffff', 'hover': '#eff6ff', 'danger': '#b91c1c', 'danger_bg': '#fef2f2',
+        'pill_ok_bg': '#dcfce7', 'pill_ok_fg': '#14532d', 'pill_warn_bg': '#fef3c7', 'pill_warn_fg': '#78350f',
+        'pill_info_bg': '#dbeafe', 'pill_info_fg': '#1e3a8a',
         'radius': '4px',
     },
     'calm': {
         'bg': '#f6f4ef', 'surface': '#fffdf9', 'surface2': '#ede9e0', 'border': '#c7c1b8',
         'text': '#1c1917', 'muted': '#57534e', 'accent': '#0f766e', 'accent_dark': '#115e59',
         'accent_fg': '#ffffff', 'hover': '#ccfbf1', 'danger': '#b91c1c', 'danger_bg': '#fef2f2',
+        'pill_ok_bg': '#dcfce7', 'pill_ok_fg': '#14532d', 'pill_warn_bg': '#fef3c7', 'pill_warn_fg': '#78350f',
+        'pill_info_bg': '#dbeafe', 'pill_info_fg': '#1e3a8a',
         'radius': '6px',
     },
     'modern': {
         'bg': '#e2e8f0', 'surface': '#ffffff', 'surface2': '#d5dfec', 'border': '#94a3b8',
         'text': '#0f172a', 'muted': '#475569', 'accent': '#4f46e5', 'accent_dark': '#312e81',
         'accent_fg': '#ffffff', 'hover': '#e0e7ff', 'danger': '#b91c1c', 'danger_bg': '#fef2f2',
+        'pill_ok_bg': '#dcfce7', 'pill_ok_fg': '#14532d', 'pill_warn_bg': '#fef3c7', 'pill_warn_fg': '#78350f',
+        'pill_info_bg': '#dbeafe', 'pill_info_fg': '#1e3a8a',
         'radius': '6px',
     },
     'blue': {
         'bg': '#dce8f6', 'surface': '#ffffff', 'surface2': '#ccddf2', 'border': '#8aa6c4',
         'text': '#0f172a', 'muted': '#334155', 'accent': '#1d5fb4', 'accent_dark': '#0f3b7a',
         'accent_fg': '#ffffff', 'hover': '#dbeafe', 'danger': '#b91c1c', 'danger_bg': '#fef2f2',
+        'pill_ok_bg': '#dcfce7', 'pill_ok_fg': '#14532d', 'pill_warn_bg': '#fef3c7', 'pill_warn_fg': '#78350f',
+        'pill_info_bg': '#dbeafe', 'pill_info_fg': '#1e3a8a',
         'radius': '6px',
     },
     'wine': {
         'bg': '#f0e2e6', 'surface': '#ffffff', 'surface2': '#e4cfd5', 'border': '#a98891',
         'text': '#1f1216', 'muted': '#52343d', 'accent': '#8b1e3f', 'accent_dark': '#5b0f2a',
         'accent_fg': '#ffffff', 'hover': '#fce7f3', 'danger': '#991b1b', 'danger_bg': '#fef2f2',
+        'pill_ok_bg': '#dcfce7', 'pill_ok_fg': '#14532d', 'pill_warn_bg': '#fef3c7', 'pill_warn_fg': '#78350f',
+        'pill_info_bg': '#dbeafe', 'pill_info_fg': '#1e3a8a',
         'radius': '6px',
     },
     'green': {
         'bg': '#dfeee3', 'surface': '#ffffff', 'surface2': '#cee3d4', 'border': '#8fb59b',
         'text': '#0f1f14', 'muted': '#334d3b', 'accent': '#1f7a4a', 'accent_dark': '#0f4d2d',
         'accent_fg': '#ffffff', 'hover': '#dcfce7', 'danger': '#b91c1c', 'danger_bg': '#fef2f2',
+        'pill_ok_bg': '#dcfce7', 'pill_ok_fg': '#14532d', 'pill_warn_bg': '#fef3c7', 'pill_warn_fg': '#78350f',
+        'pill_info_bg': '#dbeafe', 'pill_info_fg': '#1e3a8a',
         'radius': '6px',
     },
     'purple': {
         'bg': '#ebe3f5', 'surface': '#ffffff', 'surface2': '#ddd0ee', 'border': '#a493bf',
         'text': '#1a1026', 'muted': '#463759', 'accent': '#7e22ce', 'accent_dark': '#4c1285',
         'accent_fg': '#ffffff', 'hover': '#f3e8ff', 'danger': '#b91c1c', 'danger_bg': '#fef2f2',
+        'pill_ok_bg': '#dcfce7', 'pill_ok_fg': '#14532d', 'pill_warn_bg': '#fef3c7', 'pill_warn_fg': '#78350f',
+        'pill_info_bg': '#dbeafe', 'pill_info_fg': '#1e3a8a',
         'radius': '6px',
     },
     'brown': {
         'bg': '#eaded1', 'surface': '#ffffff', 'surface2': '#decdbb', 'border': '#a88a70',
         'text': '#1f1610', 'muted': '#4f3d30', 'accent': '#6f4e37', 'accent_dark': '#432c1b',
         'accent_fg': '#ffffff', 'hover': '#f5ebe0', 'danger': '#b91c1c', 'danger_bg': '#fef2f2',
+        'pill_ok_bg': '#dcfce7', 'pill_ok_fg': '#14532d', 'pill_warn_bg': '#fef3c7', 'pill_warn_fg': '#78350f',
+        'pill_info_bg': '#dbeafe', 'pill_info_fg': '#1e3a8a',
         'radius': '6px',
     },
     'cream': {
         'bg': '#f4edd8', 'surface': '#ffffff', 'surface2': '#e9dec0', 'border': '#b8a874',
         'text': '#1f1a10', 'muted': '#4d4430', 'accent': '#8f5910', 'accent_dark': '#5e3807',
         'accent_fg': '#ffffff', 'hover': '#fef3c7', 'danger': '#b91c1c', 'danger_bg': '#fef2f2',
+        'pill_ok_bg': '#dcfce7', 'pill_ok_fg': '#14532d', 'pill_warn_bg': '#fef3c7', 'pill_warn_fg': '#78350f',
+        'pill_info_bg': '#dbeafe', 'pill_info_fg': '#1e3a8a',
         'radius': '6px',
     },
     'dark': {
         'bg': '#1b2433', 'surface': '#0f172a', 'surface2': '#243044', 'border': '#475569',
         'text': '#f1f5f9', 'muted': '#cbd5e1', 'accent': '#38bdf8', 'accent_dark': '#0ea5e9',
         'accent_fg': '#06202e', 'hover': '#293850', 'danger': '#fca5a5', 'danger_bg': '#3b151a',
+        'pill_ok_bg': '#14532d', 'pill_ok_fg': '#dcfce7', 'pill_warn_bg': '#78350f', 'pill_warn_fg': '#fef3c7',
+        'pill_info_bg': '#1e3a8a', 'pill_info_fg': '#dbeafe',
         'radius': '6px',
     },
 }
@@ -5297,6 +5751,12 @@ _TURBO_MODERN_CSS = r'''<style>
   --hover: @HOVER@;
   --danger: @DANGER@;
   --danger-bg: @DANGER_BG@;
+  --pill-ok-bg: @PILL_OK_BG@;
+  --pill-ok-fg: @PILL_OK_FG@;
+  --pill-warn-bg: @PILL_WARN_BG@;
+  --pill-warn-fg: @PILL_WARN_FG@;
+  --pill-info-bg: @PILL_INFO_BG@;
+  --pill-info-fg: @PILL_INFO_FG@;
   --radius: @RADIUS@;
 }
 * { box-sizing: border-box; }
@@ -5313,12 +5773,16 @@ body[data-theme="dark"] { color-scheme: dark; }
   display: flex; flex-direction: column; width: 100%; height: 100%;
   background: var(--bg); position: relative;
 }
-/* ヘッダー（タブ・検索・件数バッジ） */
+/* ヘッダー（タブ・ライブテーマ切替・検索・件数バッジ） */
 .tbm-header {
-  flex: 0 0 auto; padding: 12px 16px;
+  flex: 0 0 auto; padding: 10px 16px;
   background: var(--surface-2); border-bottom: 1px solid var(--border);
   display: flex; flex-direction: column; gap: 8px;
 }
+.tbm-header-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.tbm-hdr-title { font-size: 13px; font-weight: 700; color: var(--text); white-space: nowrap; }
 .tbm-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
 .tbm-tab {
   border: 1px solid var(--border); border-radius: var(--radius);
@@ -5328,6 +5792,21 @@ body[data-theme="dark"] { color-scheme: dark; }
 }
 .tbm-tab:hover:not(.active) { background: var(--hover); border-color: var(--accent); }
 .tbm-tab.active { background: var(--accent); border-color: var(--accent-dark); color: var(--accent-fg); }
+.tbm-theme-bar { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: 0 0 auto; }
+.tbm-theme-sel {
+  height: 26px; padding: 0 6px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); color: var(--text); font: inherit; font-size: 11px; outline: none;
+}
+.tbm-theme-sel:focus { border-color: var(--accent); }
+.tbm-theme-btn {
+  height: 26px; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); color: var(--text); font: inherit; font-size: 11px; font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.tbm-theme-btn:hover { background: var(--hover); border-color: var(--accent); }
 .tbm-search-row { display: flex; align-items: center; gap: 12px; }
 .tbm-search-wrap {
   flex: 1 1 auto; position: relative; display: flex; align-items: center;
@@ -5377,6 +5856,71 @@ body[data-theme="dark"] { color-scheme: dark; }
   display: flex; flex-direction: column; min-height: 0; gap: 12px; overflow-y: auto;
   padding-right: 2px;
 }
+/* サイドバーレイアウト */
+.tbm-main.layout-sidebar {
+  display: grid; grid-template-columns: 168px minmax(0, 1fr);
+  gap: 16px; overflow: hidden;
+}
+.tbm-nav {
+  display: flex; flex-direction: column; gap: 4px;
+  border-right: 1px solid var(--border); padding-right: 12px; overflow-y: auto;
+}
+.tbm-nav-item {
+  width: 100%; text-align: left;
+  border: 1px solid transparent; border-radius: var(--radius);
+  background: transparent; color: var(--text);
+  padding: 8px 10px; font: inherit; font-size: 12px; font-weight: 600;
+  cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.tbm-nav-item:hover:not(.active) { background: var(--hover); border-color: var(--border); }
+.tbm-nav-item.active { background: var(--accent); border-color: var(--accent-dark); color: var(--accent-fg); }
+.tbm-sec-wrap { min-width: 0; min-height: 0; overflow-y: auto; }
+.tbm-section {
+  display: none; flex-direction: column; gap: 12px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 14px 16px;
+}
+.tbm-section.active { display: flex; }
+.tbm-section-title {
+  font-size: 13px; font-weight: 700; color: var(--text);
+  padding-bottom: 6px; border-bottom: 1px solid var(--border);
+}
+/* ウィザードレイアウト */
+.tbm-main.layout-wizard {
+  display: flex; flex-direction: column; gap: 14px; overflow: hidden;
+}
+.tbm-stepper {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+}
+.tbm-step-chip {
+  flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); color: var(--text-muted);
+  font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tbm-step-num {
+  flex: 0 0 auto; width: 20px; height: 20px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--surface-2); color: var(--text); font-size: 11px; font-weight: 700;
+}
+.tbm-step-chip.active { border-color: var(--accent); color: var(--text); background: var(--surface); }
+.tbm-step-chip.active .tbm-step-num { background: var(--accent); color: var(--accent-fg); }
+.tbm-step-chip.done { border-color: var(--border); color: var(--text); background: var(--surface-2); }
+.tbm-step-chip.done .tbm-step-num { background: var(--accent-dark); color: var(--accent-fg); }
+.tbm-progress-track {
+  flex: 0 0 auto; height: 4px; border-radius: 999px; background: var(--surface-2); overflow: hidden;
+}
+.tbm-progress-bar {
+  height: 100%; background: var(--accent); transition: width 0.2s ease;
+}
+.tbm-steps-wrap { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.tbm-step-panel {
+  display: none; flex-direction: column; gap: 12px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 14px 16px;
+}
+.tbm-step-panel.active { display: flex; }
+.tbm-step-desc { font-size: 12px; color: var(--text-muted); margin-top: -4px; }
 /* フォームフィールド */
 .tbm-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .tbm-field.grow { flex: 1 1 auto; min-height: 0; }
@@ -5413,19 +5957,25 @@ body[data-theme="dark"] { color-scheme: dark; }
   font-size: 13px; color: var(--text); padding: 4px 0;
 }
 .tbm-chk input { margin: 0; width: 15px; height: 15px; accent-color: var(--accent); }
-/* リストボックス＆0件ガイド */
+/* リストボックス＆ソート見出し＆状態ピル＆0件ガイド */
 .tbm-lb-box {
   flex: 1 1 auto; min-height: 140px; position: relative;
   border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--surface); display: flex; flex-direction: column; overflow: hidden;
   transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
-.tbm-lb-box:focus-within { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.tbm-lb-box:has(.tbm-lb:focus-visible) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .tbm-lb-head {
   flex: 0 0 auto; display: flex; padding: 6px 10px;
   background: var(--surface-2); border-bottom: 1px solid var(--border);
   font-size: 11px; font-weight: 700; color: var(--text-muted); gap: 8px;
 }
+.tbm-lb-head .tbm-lb-cell.sortable {
+  cursor: pointer; display: flex; align-items: center; gap: 4px;
+  border-radius: 3px;
+}
+.tbm-lb-head .tbm-lb-cell.sortable:hover { color: var(--text); }
+.tbm-sort-mark { font-size: 9px; opacity: 0.85; min-width: 8px; }
 .tbm-lb {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px; outline: none;
 }
@@ -5438,6 +5988,16 @@ body[data-theme="dark"] { color-scheme: dark; }
 .tbm-lb-row:hover:not(.sel) { background: var(--hover); }
 .tbm-lb-row.sel { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
 .tbm-lb-cell { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tbm-pill {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  line-height: 1.45; white-space: nowrap;
+  background: var(--pill-info-bg); color: var(--pill-info-fg);
+}
+.tbm-pill.tone-ok { background: var(--pill-ok-bg); color: var(--pill-ok-fg); }
+.tbm-pill.tone-warn { background: var(--pill-warn-bg); color: var(--pill-warn-fg); }
+.tbm-pill.tone-info { background: var(--pill-info-bg); color: var(--pill-info-fg); }
+.tbm-lb-row.sel .tbm-pill { background: var(--surface); color: var(--text); border-color: transparent; }
 .tbm-empty {
   position: absolute; inset: 0; display: none;
   flex-direction: column; align-items: center; justify-content: center; gap: 6px;
@@ -5482,6 +6042,9 @@ body[data-theme="dark"] { color-scheme: dark; }
 .tbm-btn:active:not(:disabled) { box-shadow: inset 0 1px 2px rgba(15,23,42,0.16); }
 .tbm-btn:disabled { opacity: 0.55; cursor: default; }
 .tbm-btn.default-btn { border: 1.5px solid var(--accent); font-weight: 700; }
+.tbm-btn[hidden] { display: none; }
+.tbm-btn:focus-visible, .tbm-tab:focus-visible, .tbm-nav-item:focus-visible, .tbm-theme-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tbm-btn:focus:not(:focus-visible), .tbm-tab:focus:not(:focus-visible), .tbm-nav-item:focus:not(:focus-visible), .tbm-theme-btn:focus:not(:focus-visible) { outline: none; }
 .tb-ico { width: 13px; height: 13px; flex: 0 0 auto; display: inline-block; opacity: 0.85; }
 /* 短いトースト通知（1.5秒でフェードアウト） */
 .tbm-toast {
@@ -5494,6 +6057,10 @@ body[data-theme="dark"] { color-scheme: dark; }
   transition: opacity 0.18s ease, transform 0.18s ease;
 }
 .tbm-toast.show { opacity: 1; transform: translate(-50%, 0); }
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
 </style>'''
 
 _TURBO_MODERN_JS = r'''<script>
@@ -5510,6 +6077,15 @@ _TURBO_MODERN_JS = r'''<script>
 
   function byName(name) {
     return document.querySelector('[data-ctl="' + CSS.escape(name) + '"]');
+  }
+
+  function cleanDecoSpaces(text) {
+    const s = String(text ?? '');
+    if (document.body.dataset.cleanText !== '1') return s;
+    if (!s || s.includes('\n') || s.includes('\r')) return s;
+    const st = s.trim();
+    if (st.length > 12 || /[0-9/:：]/.test(st)) return s;
+    return st.replace(/([^\x00-\x7f])[ \u3000]+(?=[^\x00-\x7f])/g, '$1');
   }
 
   function collectState() {
@@ -5588,9 +6164,10 @@ _TURBO_MODERN_JS = r'''<script>
     document.querySelectorAll('.tbm-err').forEach(e => { e.textContent = ''; });
   }
 
-  function validateRequired() {
+  function validateRequired(scopeEl) {
     let firstBad = null;
-    for (const el of document.querySelectorAll('[data-ctl][data-required="1"]')) {
+    const root = scopeEl || document;
+    for (const el of root.querySelectorAll('[data-ctl][data-required="1"]')) {
       const val = (el.value ?? '').trim();
       if (!val) {
         const lbl = el.dataset.label || el.dataset.ctl;
@@ -5605,6 +6182,23 @@ _TURBO_MODERN_JS = r'''<script>
       return false;
     }
     return true;
+  }
+
+  function colFlex(wSpec) {
+    const s = String(wSpec || '').trim().toLowerCase();
+    if (!s) return '1 1 0';
+    if (/^\d+(?:\.\d+)?$/.test(s)) return '0 0 ' + s + 'px';
+    if (s.endsWith('px')) return '0 0 ' + s;
+    const fm = s.match(/^(\d+(?:\.\d+)?)fr$/);
+    if (fm) return fm[1] + ' 1 0';
+    return '1 1 0';
+  }
+
+  function pillTone(txt) {
+    const s = String(txt || '').trim();
+    if (/完了|済|有効|稼働|正常|承認|OK/i.test(s)) return 'tone-ok';
+    if (/待ち|確認|保留|注意|警告|遅延|未|停止/i.test(s)) return 'tone-warn';
+    return 'tone-info';
   }
 
   // 右ペインプレビュー更新
@@ -5654,22 +6248,43 @@ _TURBO_MODERN_JS = r'''<script>
     const all = el._allItems || [];
     const searchEl = document.querySelector('.tbm-search-inp');
     const q = searchEl ? searchEl.value.trim().toLowerCase() : '';
-    const view = q ? all.filter(it => it.raw.toLowerCase().includes(q)) : all;
+    let view = q ? all.filter(it => it.raw.toLowerCase().includes(q)) : all.slice();
+    const sCol = el._sortCol;
+    const sDir = el._sortDir || 0;
+    if (typeof sCol === 'number' && sCol >= 0 && sDir !== 0) {
+      view.sort((a, b) => {
+        const ca = String(a.raw).split('\t')[sCol] || '';
+        const cb = String(b.raw).split('\t')[sCol] || '';
+        const cmp = ca.localeCompare(cb, 'ja', { numeric: true });
+        return sDir > 0 ? cmp : -cmp;
+      });
+    }
     el._viewItems = view;
     el.innerHTML = '';
     const prevOrig = parseInt(el.dataset.idx ?? '-1', 10);
     let selView = view.findIndex(it => it.origIdx === prevOrig);
     if (selView < 0 && view.length > 0 && prevOrig >= 0) selView = 0;
+    const colWidths = (el.dataset.colwidths || '').split('\t');
+    const badgeColRaw = el.dataset.badgeCol;
+    const badgeCol = (badgeColRaw !== undefined && badgeColRaw !== '') ? parseInt(badgeColRaw, 10) : -1;
 
     view.forEach((it, vi) => {
       const row = document.createElement('div');
       row.className = 'tbm-lb-row' + (vi === selView ? ' sel' : '');
       row.dataset.i = String(vi);
       const cols = it.raw.split('\t');
-      cols.forEach(c => {
+      cols.forEach((c, ci) => {
         const sp = document.createElement('span');
         sp.className = 'tbm-lb-cell';
-        sp.textContent = c;
+        if (colWidths[ci]) sp.style.flex = colFlex(colWidths[ci]);
+        if (ci === badgeCol && String(c).trim() !== '') {
+          const pill = document.createElement('span');
+          pill.className = 'tbm-pill ' + pillTone(c);
+          pill.textContent = c;
+          sp.appendChild(pill);
+        } else {
+          sp.textContent = c;
+        }
         row.appendChild(sp);
       });
       row.addEventListener('click', () => selectListView(el, vi, true));
@@ -5681,6 +6296,12 @@ _TURBO_MODERN_JS = r'''<script>
     });
 
     const box = el.closest('.tbm-lb-box');
+    if (box) {
+      box.querySelectorAll('.tbm-lb-head .tbm-lb-cell').forEach((hc, ci) => {
+        const mk = hc.querySelector('.tbm-sort-mark');
+        if (mk) mk.textContent = (ci === sCol && sDir !== 0) ? (sDir > 0 ? '▲' : '▼') : '';
+      });
+    }
     const emptyEl = box ? box.querySelector('.tbm-empty') : null;
     if (emptyEl) emptyEl.classList.toggle('show', view.length === 0);
     updateBadge(view.length, all.length);
@@ -5754,7 +6375,7 @@ _TURBO_MODERN_JS = r'''<script>
         el.dataset.page = String(p);
         el.querySelectorAll('.tbm-tab').forEach((b, i) => b.classList.toggle('active', i === p));
       } else if (kind === 'Label') {
-        el.textContent = String(v ?? '');
+        el.textContent = cleanDecoSpaces(v ?? '');
       } else if (kind === 'Preview') {
         const body = el.querySelector('.tbm-preview-body');
         if (body) {
@@ -5792,6 +6413,96 @@ _TURBO_MODERN_JS = r'''<script>
     if (btn) btn.hidden = !inp.value;
   }
 
+  // ライブテーマ切替（CSS 変数＋Win32 タイトルバー/枠線色をリアルタイム連動）
+  const themeMapEl = document.getElementById('tbm-themes');
+  const THEME_TOKENS = themeMapEl ? JSON.parse(themeMapEl.textContent || '{}') : {};
+  const THEME_VAR_MAP = [
+    ['bg', '--bg'], ['surface', '--surface'], ['surface2', '--surface-2'], ['border', '--border'],
+    ['text', '--text'], ['muted', '--text-muted'], ['accent', '--accent'], ['accent_dark', '--accent-dark'],
+    ['accent_fg', '--accent-fg'], ['hover', '--hover'], ['danger', '--danger'], ['danger_bg', '--danger-bg'],
+    ['pill_ok_bg', '--pill-ok-bg'], ['pill_ok_fg', '--pill-ok-fg'],
+    ['pill_warn_bg', '--pill-warn-bg'], ['pill_warn_fg', '--pill-warn-fg'],
+    ['pill_info_bg', '--pill-info-bg'], ['pill_info_fg', '--pill-info-fg'],
+    ['radius', '--radius'],
+  ];
+  let lastLightTheme = (document.body.dataset.theme && document.body.dataset.theme !== 'dark') ? document.body.dataset.theme : 'blue';
+  function applyLiveTheme(tKey) {
+    const k = String(tKey || '').trim().toLowerCase();
+    const tok = THEME_TOKENS[k];
+    if (!tok) return false;
+    const rootStyle = document.documentElement.style;
+    for (const [tk, cssVar] of THEME_VAR_MAP) {
+      if (tok[tk] !== undefined) rootStyle.setProperty(cssVar, tok[tk]);
+    }
+    if (k !== 'dark') lastLightTheme = k;
+    const ds = document.body.dataset;
+    ds.theme = k;
+    ds.titleBg = tok.surface2 || '';
+    ds.titleFg = tok.text || '';
+    ds.borderColor = tok.border || '';
+    const sel = document.querySelector('.tbm-theme-sel');
+    if (sel && sel.value !== k) sel.value = k;
+    const btn = document.querySelector('.tbm-theme-btn');
+    if (btn) btn.textContent = (k === 'dark') ? '明色' : 'ダーク';
+    post('TURBO:' + nonce + ':THEME\t' + k + '\t' + ds.titleBg + '\t' + ds.titleFg + '\t' + ds.borderColor);
+    return true;
+  }
+  window.__turboSetTheme = applyLiveTheme;
+  const themeSel = document.querySelector('.tbm-theme-sel');
+  if (themeSel) themeSel.addEventListener('change', () => applyLiveTheme(themeSel.value));
+  const themeBtn = document.querySelector('.tbm-theme-btn');
+  if (themeBtn) themeBtn.addEventListener('click', () => applyLiveTheme(document.body.dataset.theme === 'dark' ? lastLightTheme : 'dark'));
+
+  // サイドバー切替
+  document.querySelectorAll('.tbm-nav-item').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = btn.dataset.sec;
+      document.querySelectorAll('.tbm-nav-item').forEach(b => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.tbm-section').forEach(p => p.classList.toggle('active', p.dataset.sec === idx));
+    });
+  });
+
+  // ウィザード進捗＆ステップ遷移
+  const stepPanels = Array.from(document.querySelectorAll('.tbm-step-panel'));
+  const stepChips = Array.from(document.querySelectorAll('.tbm-step-chip'));
+  const progBar = document.querySelector('.tbm-progress-bar');
+  const prevBtn = document.querySelector('[data-action="prev"]');
+  const nextBtn = document.querySelector('[data-action="next"]');
+  const finishBtn = document.querySelector('[data-action="finish"]');
+  let curStep = 0;
+  function renderWizardStep(idx) {
+    if (!stepPanels.length) return;
+    curStep = Math.max(0, Math.min(stepPanels.length - 1, idx));
+    stepPanels.forEach((p, i) => p.classList.toggle('active', i === curStep));
+    stepChips.forEach((c, i) => {
+      c.classList.toggle('active', i === curStep);
+      c.classList.toggle('done', i < curStep);
+    });
+    if (progBar) progBar.style.width = Math.round(((curStep + 1) / stepPanels.length) * 100) + '%';
+    if (prevBtn) prevBtn.disabled = (curStep === 0);
+    if (nextBtn) nextBtn.hidden = (curStep >= stepPanels.length - 1);
+    if (finishBtn) finishBtn.hidden = (curStep < stepPanels.length - 1);
+  }
+  if (stepPanels.length) renderWizardStep(0);
+
+  // 列見出しクリックソート
+  document.querySelectorAll('.tbm-lb-box').forEach(box => {
+    const lb = box.querySelector('[data-kind="ListBox"]');
+    if (!lb) return;
+    box.querySelectorAll('.tbm-lb-head .tbm-lb-cell.sortable').forEach(hc => {
+      hc.addEventListener('click', () => {
+        const ci = parseInt(hc.dataset.col || '0', 10);
+        if (lb._sortCol === ci) {
+          lb._sortDir = lb._sortDir === 1 ? -1 : (lb._sortDir === -1 ? 0 : 1);
+        } else {
+          lb._sortCol = ci;
+          lb._sortDir = 1;
+        }
+        applyListFilter(lb);
+      });
+    });
+  });
+
   // イベント配線
   const mainLb = document.querySelector('[data-kind="ListBox"]');
   const searchInp = document.querySelector('.tbm-search-inp');
@@ -5817,6 +6528,13 @@ _TURBO_MODERN_JS = r'''<script>
     const kind = el.dataset.kind;
     if (kind === 'CommandButton') {
       el.addEventListener('click', () => {
+        const act = el.dataset.action || '';
+        if (act === 'prev' && stepPanels.length) { renderWizardStep(curStep - 1); return; }
+        if (act === 'next' && stepPanels.length) {
+          if (!validateRequired(stepPanels[curStep])) return;
+          renderWizardStep(curStep + 1);
+          return;
+        }
         if (el.dataset.validate === '1' && !validateRequired()) return;
         if (el.dataset.click) sendEvent(el.dataset.click);
       });
@@ -5898,7 +6616,7 @@ _TURBO_MODERN_JS = r'''<script>
     };
     const contrast = (c1, c2) => (Math.max(lum(c1), lum(c2)) + 0.05) / (Math.min(lum(c1), lum(c2)) + 0.05);
     const clipped = [], text_clipped = [], low_contrast = [];
-    for (const el of document.querySelectorAll('.tbm-btn, .tbm-tab, .tbm-label, .tbm-badge, .tbm-lb-row.sel')) {
+    for (const el of document.querySelectorAll('.tbm-btn, .tbm-tab, .tbm-label, .tbm-badge, .tbm-lb-row.sel, .tbm-pill, .tbm-nav-item, .tbm-step-chip')) {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
       if (r.left < -2 || r.top < -2 || r.right > vw + 3 || r.bottom > vh + 3) {
@@ -5925,34 +6643,314 @@ _TURBO_MODERN_JS = r'''<script>
   };
   window.__turboReady = true;
   if (nonce && hasWv2) {
-    post('TURBO:' + nonce + ':READY\t' + window.innerWidth + '\t' + window.innerHeight + '\t' + window.devicePixelRatio + '\t' + (document.body.dataset.theme || 'standard'));
+    const ds = document.body.dataset;
+    post('TURBO:' + nonce + ':READY\t' + window.innerWidth + '\t' + window.innerHeight + '\t' + window.devicePixelRatio
+      + '\t' + (ds.theme || 'standard') + '\t' + (ds.titleBg || '') + '\t' + (ds.titleFg || '') + '\t' + (ds.resizable || '0')
+      + '\t' + (ds.borderColor || ''));
   }
 })();
 </script>'''
 
 
-def sample_turbo_modern_spec():
-    """turbo-build --sample で書き出すモダン HTML フォーム設計図の標準サンプル"""
+def _col_flex_style(w_spec):
+    s = str(w_spec or '').strip().lower()
+    if not s:
+        return ''
+    if re.fullmatch(r'\d+(?:\.\d+)?', s):
+        return f'flex:0 0 {s}px'
+    if s.endswith('px'):
+        return f'flex:0 0 {s}'
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)fr', s)
+    if m:
+        return f'flex:{m.group(1)} 1 0'
+    return ''
+
+
+def _detect_badge_col(columns, explicit):
+    if explicit is False:
+        return -1
+    if isinstance(explicit, int) and explicit >= 0:
+        return explicit
+    for idx, col in enumerate(columns or []):
+        c = str(col or '')
+        if any(k in c.lower() for k in ('状態', 'ステータス', 'status', '進捗', '区分')):
+            return idx
+    return -1
+
+
+def _estimate_modern_items_height(items, layout='stack'):
+    def _item_h(it):
+        tp = str(it.get('type') or 'text').lower()
+        if tp == 'textarea':
+            rows = max(2, int(it.get('rows') or 3))
+            return 24 + max(68, rows * 21 + 14)
+        if tp == 'checkbox':
+            return 30
+        if tp == 'listbox':
+            return 200
+        if tp == 'preview':
+            return 126
+        return 54
+
+    if layout == 'grid':
+        total = 0
+        row_h = 0
+        col_used = 0
+        for it in items:
+            tp = str(it.get('type') or 'text').lower()
+            span2 = (it.get('span') == 2 or tp in ('textarea', 'listbox', 'preview'))
+            ih = _item_h(it)
+            if span2:
+                if col_used:
+                    total += row_h + 12
+                    row_h = 0
+                    col_used = 0
+                total += ih + 12
+            else:
+                row_h = max(row_h, ih)
+                col_used += 1
+                if col_used == 2:
+                    total += row_h + 12
+                    row_h = 0
+                    col_used = 0
+        if col_used:
+            total += row_h + 12
+        return max(0, total - 12)
+    return sum(_item_h(it) for it in items) + max(0, len(items) - 1) * 12
+
+
+def _estimate_modern_height(spec):
+    raw_h = spec.get('height')
+    if raw_h not in (None, '', 'auto', 0, '0'):
+        return max(240, int(raw_h))
+    hdr = spec.get('header') or {}
+    main_cfg = spec.get('main') or {}
+    layout = str(main_cfg.get('layout') or 'stack').lower()
+    has_tabs = bool(hdr.get('tabs'))
+    has_search = bool(hdr.get('search') or hdr.get('badge'))
+    has_switcher = bool(spec.get('theme_switcher'))
+    hdr_h = 0
+    if has_tabs or has_switcher or has_search:
+        hdr_h = 20
+        if has_tabs or has_switcher:
+            hdr_h += 28
+        if has_search:
+            hdr_h += 32
+        if (has_tabs or has_switcher) and has_search:
+            hdr_h += 8
+        hdr_h += 1
+    ftr_h = 54
+    pad_v = 34
+    if layout == 'split':
+        items = main_cfg.get('items') or []
+        right_items = [it for it in items if str(it.get('type') or '').lower() != 'listbox']
+        left_h = 220
+        right_h = _estimate_modern_items_height(right_items, 'stack')
+        main_h = max(left_h, right_h) + 12
+    elif layout == 'sidebar':
+        secs = main_cfg.get('sections') or []
+        max_sec = max((_estimate_modern_items_height(s.get('items') or [], 'stack') + 38 for s in secs), default=180)
+        nav_h = len(secs) * 38
+        main_h = max(max_sec + 30, nav_h)
+    elif layout == 'wizard':
+        steps = main_cfg.get('steps') or []
+        max_st = max((_estimate_modern_items_height(s.get('items') or [], 'stack') + 26 for s in steps), default=180)
+        main_h = 34 + 4 + 28 + max_st + 32
+    else:
+        main_h = _estimate_modern_items_height(main_cfg.get('items') or [], layout)
+    return max(300, min(760, hdr_h + main_h + pad_v + ftr_h))
+
+
+def _collect_modern_items(main_cfg):
+    out = list(main_cfg.get('items') or [])
+    for sec in (main_cfg.get('sections') or []):
+        out.extend(sec.get('items') or [])
+    for st in (main_cfg.get('steps') or []):
+        out.extend(st.get('items') or [])
+    return out
+
+
+def sample_turbo_modern_spec(template='split'):
+    """turbo-build --sample で書き出す業務向けモダン HTML フォーム設計図プリセット"""
+    tpl = str(template or 'split').strip().lower()
+    if tpl == 'grid':
+        return {
+            'name': '顧客登録フォーム',
+            'title': '顧客・案件 登録',
+            'width': 640,
+            'height': 'auto',
+            'resizable': True,
+            'theme': 'blue',
+            'theme_switcher': True,
+            'header': {'title': '新規登録'},
+            'main': {
+                'layout': 'grid',
+                'items': [
+                    {'type': 'text', 'name': 'txtCode', 'label': '顧客コード', 'required': True, 'placeholder': '例: C-001'},
+                    {'type': 'select', 'name': 'cmbRank', 'label': '区分', 'options': ['標準', '重要', '休止']},
+                    {'type': 'text', 'name': 'txtName', 'label': '会社名・氏名', 'required': True, 'span': 2, 'placeholder': '例: 株式会社サンプル'},
+                    {'type': 'text', 'name': 'txtOwner', 'label': '担当者', 'placeholder': '例: 山田'},
+                    {'type': 'text', 'name': 'txtPhone', 'label': '電話番号', 'placeholder': '03-0000-0000'},
+                    {'type': 'textarea', 'name': 'txtNote', 'label': '備考', 'rows': 3, 'placeholder': '引き継ぎ事項を入力...'},
+                    {'type': 'checkbox', 'name': 'chkActive', 'label': '有効な取引先として登録', 'value': True},
+                ],
+            },
+            'footer': {
+                'hint': 'Enter で保存 ／ Esc で閉じる',
+                'buttons': [
+                    {'name': 'btnSave', 'caption': '保存', 'default': True, 'validate': True},
+                    {'name': 'btnClose', 'caption': '閉じる', 'cancel': True},
+                ],
+            },
+        }
+    if tpl == 'stack':
+        return {
+            'name': 'クイックメモ',
+            'title': 'クイックメモ入力',
+            'width': 480,
+            'height': 'auto',
+            'resizable': True,
+            'theme': 'calm',
+            'theme_switcher': True,
+            'header': {'title': 'メモ登録'},
+            'main': {
+                'layout': 'stack',
+                'items': [
+                    {'type': 'text', 'name': 'txtTitle', 'label': '見出し', 'required': True, 'placeholder': '例: 会議メモ'},
+                    {'type': 'select', 'name': 'cmbCat', 'label': '分類', 'options': ['業務', '連絡', '備忘']},
+                    {'type': 'textarea', 'name': 'txtBody', 'label': '内容', 'rows': 4, 'placeholder': '内容を入力...'},
+                    {'type': 'checkbox', 'name': 'chkPin', 'label': '先頭に固定表示'},
+                ],
+            },
+            'footer': {
+                'hint': 'Enter で保存 ／ Esc で閉じる',
+                'buttons': [
+                    {'name': 'btnSave', 'caption': '保存', 'default': True, 'validate': True},
+                    {'name': 'btnClose', 'caption': '閉じる', 'cancel': True},
+                ],
+            },
+        }
+    if tpl == 'sidebar':
+        return {
+            'name': '環境設定フォーム',
+            'title': '環境設定',
+            'width': 640,
+            'height': 'auto',
+            'resizable': True,
+            'theme': 'blue',
+            'theme_switcher': True,
+            'header': {'title': '環境設定'},
+            'main': {
+                'layout': 'sidebar',
+                'sections': [
+                    {
+                        'id': 'general', 'label': '一般', 'title': '一般設定',
+                        'items': [
+                            {'type': 'text', 'name': 'txtUser', 'label': '表示名', 'value': '担当者'},
+                            {'type': 'select', 'name': 'cmbLang', 'label': '言語', 'options': ['日本語', 'English']},
+                            {'type': 'checkbox', 'name': 'chkAutoSave', 'label': '作業内容を自動保存する', 'value': True},
+                        ],
+                    },
+                    {
+                        'id': 'display', 'label': '表示・出力', 'title': '表示・出力設定',
+                        'items': [
+                            {'type': 'select', 'name': 'cmbDateFmt', 'label': '日付形式', 'options': ['yyyy/mm/dd', 'yyyy-mm-dd', 'ggge年m月d日']},
+                            {'type': 'text', 'name': 'txtOutDir', 'label': '出力先フォルダ', 'placeholder': '例: D:\\出力'},
+                            {'type': 'checkbox', 'name': 'chkOpenAfter', 'label': '出力後にフォルダを開く'},
+                        ],
+                    },
+                    {
+                        'id': 'notify', 'label': '通知・連携', 'title': '通知・外部連携',
+                        'items': [
+                            {'type': 'text', 'name': 'txtWebhook', 'label': '通知先アドレス', 'placeholder': 'https://...'},
+                            {'type': 'checkbox', 'name': 'chkToast', 'label': '完了時にトースト通知を表示', 'value': True},
+                        ],
+                    },
+                ],
+            },
+            'footer': {
+                'hint': '左のカテゴリから設定を切り替えます',
+                'buttons': [
+                    {'name': 'btnSave', 'caption': '保存', 'default': True, 'validate': False},
+                    {'name': 'btnClose', 'caption': '閉じる', 'cancel': True},
+                ],
+            },
+        }
+    if tpl == 'wizard':
+        return {
+            'name': 'データ取込ウィザード',
+            'title': 'データ一括取込',
+            'width': 640,
+            'height': 'auto',
+            'resizable': True,
+            'theme': 'blue',
+            'theme_switcher': True,
+            'header': {'title': 'データ一括取込ウィザード'},
+            'main': {
+                'layout': 'wizard',
+                'steps': [
+                    {
+                        'id': 'source', 'label': '取込元指定', 'desc': '取り込むファイルと対象シートを指定します。',
+                        'items': [
+                            {'type': 'text', 'name': 'txtSrcPath', 'label': 'ファイルパス', 'required': True, 'placeholder': '例: D:\\データ\\売上.xlsx'},
+                            {'type': 'text', 'name': 'txtSheet', 'label': 'シート名', 'value': 'Sheet1'},
+                            {'type': 'checkbox', 'name': 'chkHasHeader', 'label': '1行目を見出しとして扱う', 'value': True},
+                        ],
+                    },
+                    {
+                        'id': 'mapping', 'label': '列マッピング', 'desc': '主要項目の列対応を確認します。',
+                        'items': [
+                            {'type': 'select', 'name': 'cmbColDate', 'label': '日付列', 'options': ['A列', 'B列', 'C列']},
+                            {'type': 'select', 'name': 'cmbColAmount', 'label': '金額列', 'options': ['C列', 'D列', 'E列']},
+                            {'type': 'select', 'name': 'cmbMode', 'label': '取込方式', 'options': ['末尾に追記', '既存を上書き']},
+                        ],
+                    },
+                    {
+                        'id': 'confirm', 'label': '実行確認', 'desc': '内容を確認して「完了」を押してください。',
+                        'items': [
+                            {'type': 'textarea', 'name': 'txtMemo', 'label': '実行メモ（任意）', 'rows': 3, 'placeholder': '例: 12月分の定例取込'},
+                            {'type': 'checkbox', 'name': 'chkBackup', 'label': '実行前にバックアップを作成する', 'value': True},
+                        ],
+                    },
+                ],
+            },
+            'footer': {
+                'hint': '必須項目を入力して次へ進んでください',
+                'buttons': [
+                    {'name': 'btnPrev', 'caption': '前へ', 'action': 'prev'},
+                    {'name': 'btnNext', 'caption': '次へ', 'action': 'next'},
+                    {'name': 'btnFinish', 'caption': '完了', 'action': 'finish', 'default': True, 'validate': True},
+                    {'name': 'btnClose', 'caption': '閉じる', 'cancel': True},
+                ],
+            },
+        }
     return {
         'name': '案件検索フォーム',
         'title': '案件一覧・詳細検索',
-        'width': 680,
-        'height': 520,
+        'width': 700,
+        'height': 'auto',
+        'resizable': True,
         'theme': 'blue',
+        'theme_switcher': True,
         'header': {
             'tabs': [
                 {'id': 'all', 'label': 'すべて'},
                 {'id': 'active', 'label': '進行中'},
                 {'id': 'done', 'label': '完了'},
             ],
-            'search': {'name': 'txtSearch', 'placeholder': 'コード・名称・担当で絞り込み...', 'clearable': True},
+            'search': {'name': 'txtSearch', 'placeholder': 'コード・名称・状態で絞り込み...', 'clearable': True},
             'badge': {'name': 'lblCount', 'text': '0 件'},
         },
         'main': {
             'layout': 'split',
             'empty_text': '該当する項目はありません',
             'items': [
-                {'type': 'listbox', 'name': 'lstItems', 'label': '案件一覧', 'columns': ['コード', '名称', '状態']},
+                {
+                    'type': 'listbox', 'name': 'lstItems', 'label': '案件一覧',
+                    'columns': ['コード', '名称', '状態'],
+                    'col_widths': ['68px', '1fr', '84px'],
+                    'badge_col': 2,
+                },
                 {'type': 'preview', 'name': 'pnlPreview', 'title': '選択中の詳細', 'empty_text': '左の一覧から項目を選んでください'},
                 {'type': 'text', 'name': 'txtName', 'label': '名称', 'required': True, 'placeholder': '例: 四半期集計レポート'},
                 {'type': 'select', 'name': 'cmbStatus', 'label': '状態', 'options': ['進行中', '確認待ち', '完了']},
@@ -5961,7 +6959,7 @@ def sample_turbo_modern_spec():
             ],
         },
         'footer': {
-            'hint': 'Enter で保存 ／ Esc で閉じる',
+            'hint': 'Enter で保存 ／ 列見出しクリックで並び替え ／ Esc で閉じる',
             'buttons': [
                 {'name': 'btnCopy', 'caption': 'コピー'},
                 {'name': 'btnSave', 'caption': '保存', 'default': True, 'validate': True},
@@ -5982,7 +6980,7 @@ def build_turbo_modern_html(spec, theme=None):
         raise ValueError('設計図のルートはオブジェクトである必要があります')
     title = str(spec.get('title') or spec.get('name') or 'モダンフォーム')
     w = max(320, int(spec.get('width') or 640))
-    h = max(240, int(spec.get('height') or 460))
+    h = _estimate_modern_height(spec)
     t_key = (theme or spec.get('theme') or 'standard').strip().lower()
     if t_key not in _TURBO_MODERN_TOKENS:
         t_key = 'standard'
@@ -5994,21 +6992,45 @@ def build_turbo_modern_html(spec, theme=None):
         ('@BORDER@', tok['border']), ('@TEXT@', tok['text']), ('@MUTED@', tok['muted']),
         ('@ACCENT@', tok['accent']), ('@ACCENT_DARK@', tok['accent_dark']),
         ('@ACCENT_FG@', tok['accent_fg']), ('@HOVER@', tok['hover']),
-        ('@DANGER@', tok['danger']), ('@DANGER_BG@', tok['danger_bg']), ('@RADIUS@', tok['radius']),
+        ('@DANGER@', tok['danger']), ('@DANGER_BG@', tok['danger_bg']),
+        ('@PILL_OK_BG@', tok['pill_ok_bg']), ('@PILL_OK_FG@', tok['pill_ok_fg']),
+        ('@PILL_WARN_BG@', tok['pill_warn_bg']), ('@PILL_WARN_FG@', tok['pill_warn_fg']),
+        ('@PILL_INFO_BG@', tok['pill_info_bg']), ('@PILL_INFO_FG@', tok['pill_info_fg']),
+        ('@RADIUS@', tok['radius']),
     ):
         css = css.replace(k, v)
 
-    # 1. ヘッダー（タブ・検索欄クリア内蔵・件数バッジ）
+    # 1. ヘッダー（タブ・タイトル・ライブテーマ切替・検索欄クリア内蔵・件数バッジ）
     hdr = spec.get('header') or {}
     hdr_parts = []
     tabs = hdr.get('tabs') or []
+    hdr_title = str(hdr.get('title') or '')
+    use_switcher = bool(spec.get('theme_switcher', False))
+    top_left = ''
     if tabs:
         t_name = str(hdr.get('tabs_name') or 'tabMain')
         t_btns = ''.join(
             f'<button type="button" class="tbm-tab{" active" if i == 0 else ""}">{_esc(t.get("label") or t.get("id") or f"タブ{i+1}", False)}</button>'
             for i, t in enumerate(tabs)
         )
-        hdr_parts.append(f'<div class="tbm-tabs" data-ctl="{_esc(t_name)}" data-kind="TabStrip" data-page="0" data-change="{_esc(t_name)}_Change">{t_btns}</div>')
+        top_left = f'<div class="tbm-tabs" data-ctl="{_esc(t_name)}" data-kind="TabStrip" data-page="0" data-change="{_esc(t_name)}_Change">{t_btns}</div>'
+    elif hdr_title:
+        top_left = f'<div class="tbm-hdr-title">{_esc(hdr_title, False)}</div>'
+    switcher_html = ''
+    if use_switcher:
+        t_opts = ''.join(
+            f'<option value="{_esc(tk)}"{" selected" if tk == t_key else ""}>{_esc(tk, False)}</option>'
+            for tk in _TURBO_MODERN_TOKENS.keys()
+        )
+        toggle_lbl = '明色' if t_key == 'dark' else 'ダーク'
+        switcher_html = (
+            f'<div class="tbm-theme-bar">'
+            f'<select class="tbm-theme-sel" aria-label="テーマ選択">{t_opts}</select>'
+            f'<button type="button" class="tbm-theme-btn">{toggle_lbl}</button>'
+            f'</div>'
+        )
+    if top_left or switcher_html:
+        hdr_parts.append(f'<div class="tbm-header-top">{top_left or "<div></div>"}{switcher_html}</div>')
     srch = hdr.get('search')
     badge = hdr.get('badge')
     if srch or badge:
@@ -6030,10 +7052,10 @@ def build_turbo_modern_html(spec, theme=None):
         hdr_parts.append('<div class="tbm-search-row">' + ''.join(row_html) + '</div>')
     header_html = f'<header class="tbm-header">{"".join(hdr_parts)}</header>' if hdr_parts else ''
 
-    # 2. メイン（stack / grid / split）
+    # 2. メイン（stack / grid / split / sidebar / wizard）
     main_cfg = spec.get('main') or {}
     layout = str(main_cfg.get('layout') or 'stack').lower()
-    if layout not in ('stack', 'grid', 'split'):
+    if layout not in ('stack', 'grid', 'split', 'sidebar', 'wizard'):
         layout = 'stack'
     default_empty = str(main_cfg.get('empty_text') or '該当する項目はありません')
     items = main_cfg.get('items') or []
@@ -6049,17 +7071,30 @@ def build_turbo_modern_html(spec, theme=None):
 
         if tp == 'listbox':
             cols = [str(c) for c in (it.get('columns') or [])]
+            col_ws = [str(x) for x in (it.get('col_widths') or [])]
+            sortable = bool(it.get('sortable', True))
+            badge_col = _detect_badge_col(cols, it.get('badge_col'))
             head_html = ''
             if cols:
-                head_html = '<div class="tbm-lb-head">' + ''.join(f'<span class="tbm-lb-cell">{_esc(c, False)}</span>' for c in cols) + '</div>'
+                h_cells = []
+                for ci, c in enumerate(cols):
+                    fst = _col_flex_style(col_ws[ci]) if ci < len(col_ws) else ''
+                    st_attr = f' style="{fst}"' if fst else ''
+                    if sortable:
+                        h_cells.append(f'<span class="tbm-lb-cell sortable" data-col="{ci}"{st_attr}>{_esc(c, False)}<span class="tbm-sort-mark"></span></span>')
+                    else:
+                        h_cells.append(f'<span class="tbm-lb-cell"{st_attr}>{_esc(c, False)}</span>')
+                head_html = '<div class="tbm-lb-head">' + ''.join(h_cells) + '</div>'
             emp = _esc(it.get('empty_text') or default_empty, False)
             col_attr = f' data-columns="{_esc(chr(9).join(cols))}"' if cols else ''
+            cw_attr = f' data-colwidths="{_esc(chr(9).join(col_ws))}"' if col_ws else ''
+            bc_attr = f' data-badge-col="{badge_col}"' if badge_col >= 0 else ''
             grow_cls = ' grow' if grow_lb else ''
             return (
                 f'<div class="tbm-field{grow_cls}{span_cls}">'
                 f'<label class="tbm-label">{_esc(lbl, False)}</label>'
                 f'<div class="tbm-lb-box">{head_html}'
-                f'<div class="tbm-lb" tabindex="0" role="listbox" data-ctl="{_esc(nm)}" data-kind="ListBox" data-idx="-1" data-val="" data-click="{_esc(nm)}_Click" data-dbl="{_esc(nm)}_DblClick"{col_attr}></div>'
+                f'<div class="tbm-lb" tabindex="0" role="listbox" data-ctl="{_esc(nm)}" data-kind="ListBox" data-idx="-1" data-val="" data-click="{_esc(nm)}_Click" data-dbl="{_esc(nm)}_DblClick"{col_attr}{cw_attr}{bc_attr}></div>'
                 f'<div class="tbm-empty show">{emp}</div>'
                 f'</div><div class="tbm-err" data-err-for="{_esc(nm)}"></div></div>'
             )
@@ -6107,6 +7142,39 @@ def build_turbo_modern_html(spec, theme=None):
         left_html = '<div class="tbm-pane-left">' + ''.join(_render_item(it, grow_lb=True) for it in left_items) + '</div>'
         right_html = '<div class="tbm-pane-right">' + ''.join(_render_item(it) for it in right_items) + '</div>'
         main_html = f'<main class="tbm-main layout-split">{left_html}{right_html}</main>'
+    elif layout == 'sidebar':
+        secs = main_cfg.get('sections') or [{'id': 'sec1', 'label': '一般', 'title': '一般設定', 'items': items}]
+        nav_btns = ''.join(
+            f'<button type="button" class="tbm-nav-item{" active" if i == 0 else ""}" data-sec="{i}">{_esc(s.get("label") or f"項目{i+1}", False)}</button>'
+            for i, s in enumerate(secs)
+        )
+        sec_panels = []
+        for i, s in enumerate(secs):
+            st_title = _esc(s.get('title') or s.get('label') or '', False)
+            t_html = f'<div class="tbm-section-title">{st_title}</div>' if st_title else ''
+            body = ''.join(_render_item(it) for it in (s.get('items') or []))
+            sec_panels.append(f'<section class="tbm-section{" active" if i == 0 else ""}" data-sec="{i}">{t_html}{body}</section>')
+        main_html = f'<main class="tbm-main layout-sidebar"><nav class="tbm-nav">{nav_btns}</nav><div class="tbm-sec-wrap">{"".join(sec_panels)}</div></main>'
+    elif layout == 'wizard':
+        steps = main_cfg.get('steps') or [{'id': 'st1', 'label': '入力', 'desc': '', 'items': items}]
+        chips = ''.join(
+            f'<div class="tbm-step-chip{" active" if i == 0 else ""}"><span class="tbm-step-num">{i+1}</span><span>{_esc(s.get("label") or f"手順{i+1}", False)}</span></div>'
+            for i, s in enumerate(steps)
+        )
+        pct = round(100 / max(1, len(steps)))
+        panels = []
+        for i, s in enumerate(steps):
+            st_title = _esc(s.get('label') or f'手順{i+1}', False)
+            st_desc = f'<div class="tbm-step-desc">{_esc(s["desc"], False)}</div>' if s.get('desc') else ''
+            body = ''.join(_render_item(it) for it in (s.get('items') or []))
+            panels.append(f'<section class="tbm-step-panel{" active" if i == 0 else ""}" data-step="{i}"><div class="tbm-section-title">{i+1}. {st_title}</div>{st_desc}{body}</section>')
+        main_html = (
+            f'<main class="tbm-main layout-wizard">'
+            f'<div class="tbm-stepper">{chips}</div>'
+            f'<div class="tbm-progress-track"><div class="tbm-progress-bar" style="width:{pct}%"></div></div>'
+            f'<div class="tbm-steps-wrap">{"".join(panels)}</div>'
+            f'</main>'
+        )
     else:
         main_html = f'<main class="tbm-main layout-{layout}">' + ''.join(_render_item(it) for it in items) + '</main>'
 
@@ -6118,6 +7186,7 @@ def build_turbo_modern_html(spec, theme=None):
     for b in btns:
         bn = str(b.get('name') or 'btn')
         bc = str(b.get('caption') or bn)
+        action = str(b.get('action') or '').strip().lower()
         is_def = bool(b.get('default', False)) and not bool(b.get('cancel', False))
         is_can = bool(b.get('cancel', False))
         is_val = bool(b.get('validate', is_def))
@@ -6126,6 +7195,8 @@ def build_turbo_modern_html(spec, theme=None):
             f'data-ctl="{_esc(bn)}"', 'data-kind="CommandButton"',
             f'data-click="{_esc(bn)}_Click"',
         ]
+        if action:
+            attrs.append(f'data-action="{_esc(action)}"')
         if is_def:
             attrs.append('data-default="1"')
         if is_can:
@@ -6137,13 +7208,18 @@ def build_turbo_modern_html(spec, theme=None):
     hint_html = f'<div class="tbm-hint">{_esc(hint, False)}</div>' if hint else '<div></div>'
     footer_html = f'<footer class="tbm-footer">{hint_html}<div class="tbm-actions">{"".join(btn_htmls)}</div></footer>'
 
+    themes_script = f'<script type="application/json" id="tbm-themes">{json.dumps(_TURBO_MODERN_TOKENS, ensure_ascii=False)}</script>\n' if use_switcher else ''
+    resizable = bool(spec.get('resizable', True))
     html_doc = (
         '<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n'
         f'<title>{_esc(title, False)}</title>\n{css}\n</head>\n'
-        f'<body data-width="{w}" data-height="{h}" data-theme="{_esc(t_key)}">\n'
+        f'<body data-width="{w}" data-height="{h}" data-theme="{_esc(t_key)}" '
+        f'data-title-bg="{_esc(tok["surface2"])}" data-title-fg="{_esc(tok["text"])}" '
+        f'data-border-color="{_esc(tok["border"])}" '
+        f'data-resizable="{"1" if resizable else "0"}">\n'
         f'<div class="tbm-app">\n{header_html}\n{main_html}\n{footer_html}\n'
         f'<div class="tbm-toast" role="status" aria-live="polite"></div>\n</div>\n'
-        f'{_TURBO_MODERN_JS}\n</body>\n</html>\n'
+        f'{themes_script}{_TURBO_MODERN_JS}\n</body>\n</html>\n'
     )
     return html_doc, w, h
 
@@ -6152,11 +7228,11 @@ def build_turbo_modern_module(module_name, open_macro, dispatch_macro, html_file
     """turbo-build 用の VBA 標準モジュールを生成する（トースト通知・入力エラー・一覧操作ヘルパー付き）"""
     title = str(spec.get('title') or spec.get('name') or 'モダンフォーム')
     w = max(320, int(spec.get('width') or 640))
-    h = max(240, int(spec.get('height') or 460))
+    h = _estimate_modern_height(spec)
     hdr = spec.get('header') or {}
     main_cfg = spec.get('main') or {}
     ftr = spec.get('footer') or {}
-    items = main_cfg.get('items') or []
+    items = _collect_modern_items(main_cfg)
     btns = ftr.get('buttons') or [{'name': 'btnClose', 'caption': '閉じる', 'cancel': True}]
     sample_items = list(spec.get('sample_items') or [])
 
@@ -6181,6 +7257,9 @@ def build_turbo_modern_module(module_name, open_macro, dispatch_macro, html_file
         else:
             events.append((f'{nm}_Change', 'change'))
     for b in btns:
+        action = str(b.get('action') or '').strip().lower()
+        if action in ('prev', 'next'):
+            continue
         bn = str(b.get('name') or 'btn')
         kind = 'cancel' if b.get('cancel') else ('default' if b.get('default') else 'button')
         events.append((f'{bn}_Click', kind))
@@ -6283,9 +7362,10 @@ def cmd_turbo_build(args):
     """設計図 JSON からモダン HTML フォーム（Flex/Grid + CSS変数 + UXフィードバック）と VBA モジュールを直接生成する"""
     pos = list(args.posargs or [])
     if getattr(args, 'sample', False):
+        tpl = getattr(args, 'template', 'split') or 'split'
         out_path = pos[0] if pos else os.path.join(SCRIPT_DIR, 'turbo_modern_sample.json')
-        Path(out_path).write_text(json.dumps(sample_turbo_modern_spec(), ensure_ascii=False, indent=2), encoding='utf-8')
-        print(f'モダン HTML フォーム設計図のサンプルを書き出しました: {out_path}')
+        Path(out_path).write_text(json.dumps(sample_turbo_modern_spec(tpl), ensure_ascii=False, indent=2), encoding='utf-8')
+        print(f'モダン HTML フォーム設計図のサンプル（テンプレート: {tpl}）を書き出しました: {out_path}')
         return True
     if not pos:
         print('使い方: turbo-build <設計図.json> [--name 名前] [--theme 名前] [--resident] [--overwrite] [--png] [--test] ／ --sample [出力先.json]')

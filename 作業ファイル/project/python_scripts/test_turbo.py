@@ -508,12 +508,22 @@ def _wcag_ratio(hex_fg, hex_bg):
 
 
 def test_runtime_v2_improvements_caption_ime_owner_visible_resident_and_no_dir():
-    """TurboWV2 2026-12-22b: Dir$撤廃(GetFileAttributesW)・作成オーナー・__caption/__ime・vbCrLf・常駐即処理・基準高・DWMダークタイトルバー"""
+    """TurboWV2 2026-12-22d: Dir$撤廃・作成オーナー・__caption/__ime・vbCrLf・常駐即処理・基準高・DWM全色/枠色/角丸・ライブテーマ切替・リサイズ枠"""
     src = wv2.turbo_runtime_source()
-    assert wv2.TURBO_RUNTIME_VERSION == '2026-12-22b'
-    assert wv2.turbo_runtime_version(src) == '2026-12-22b'
+    assert wv2.TURBO_RUNTIME_VERSION == '2026-12-22d'
+    assert wv2.turbo_runtime_version(src) == '2026-12-22d'
     assert 'DwmSetWindowAttribute' in src
     assert 'Private Sub タイトルバー色を合わせる(' in src
+    assert 'Private Function HEXを色番に(' in src
+    assert 'Private Sub 窓スタイルを合わせる(' in src
+    assert 'TB_WM_GETMINMAXINFO' in src
+    assert 'TB_WS_THICKFRAME' in src
+    assert 'DwmSetWindowAttribute 窓, 33,' in src
+    assert 'DwmSetWindowAttribute 窓, 34,' in src
+    assert 'DwmSetWindowAttribute 窓, 35,' in src
+    assert 'DwmSetWindowAttribute 窓, 36,' in src
+    assert 'Left$(残り, 6) = "THEME" & vbTab' in src
+    assert 'Optional ByVal 枠色 As String = ""' in src
     # Dir$ 呼び出しが残っていないこと（コメント内は除外）
     code_only = '\n'.join(ln.split("'", 1)[0] for ln in src.splitlines())
     assert 'Dir$' not in code_only
@@ -725,7 +735,7 @@ def test_turbo_build_modern_flex_grid_tokens_ux_and_wcag():
     spec = tb.sample_turbo_modern_spec()
     assert set(tb._TURBO_MODERN_TOKENS.keys()) == set(tb._TURBO_THEMES.keys())
 
-    # 全 11 テーマの CSS 変数トークンが WCAG AA (>= 4.5) を満たすことを数学検証
+    # 全 11 テーマの CSS 変数トークン（ピルバッジ含む）が WCAG AA (>= 4.5) を満たすことを数学検証
     for tname, tok in tb._TURBO_MODERN_TOKENS.items():
         assert _wcag_ratio(tok['text'], tok['bg']) >= 4.5, f'{tname}: text/bg 不足'
         assert _wcag_ratio(tok['text'], tok['surface']) >= 4.5, f'{tname}: text/surface 不足'
@@ -734,9 +744,16 @@ def test_turbo_build_modern_flex_grid_tokens_ux_and_wcag():
         assert _wcag_ratio(tok['accent_fg'], tok['accent']) >= 4.5, f'{tname}: accent_fg/accent 不足'
         assert _wcag_ratio(tok['danger'], tok['bg']) >= 4.5, f'{tname}: danger/bg 不足'
         assert _wcag_ratio(tok['danger'], tok['danger_bg']) >= 4.5, f'{tname}: danger/danger_bg 不足'
+        assert _wcag_ratio(tok['pill_ok_fg'], tok['pill_ok_bg']) >= 4.5, f'{tname}: pill_ok 不足'
+        assert _wcag_ratio(tok['pill_warn_fg'], tok['pill_warn_bg']) >= 4.5, f'{tname}: pill_warn 不足'
+        assert _wcag_ratio(tok['pill_info_fg'], tok['pill_info_bg']) >= 4.5, f'{tname}: pill_info 不足'
 
-    html, w, h = tb.build_turbo_modern_html(spec, theme='dark')
+    # 明示高さ指定と auto 自動フィットの両方を確認
+    spec_fixed = dict(spec, width=680, height=520)
+    html, w, h = tb.build_turbo_modern_html(spec_fixed, theme='dark')
     assert w == 680 and h == 520
+    html_auto, w_auto, h_auto = tb.build_turbo_modern_html(spec, theme='blue')
+    assert w_auto == 700 and 300 <= h_auto <= 760
     assert 'data-theme="dark"' in html
     # 絶対座標ベースでなく Flexbox / CSS Grid 3段構造であること
     assert 'display: flex; flex-direction: column;' in html
@@ -766,6 +783,154 @@ def test_turbo_build_modern_flex_grid_tokens_ux_and_wcag():
     assert '& vbTab &' in vba
     assert 'TurboWV2.フォームを実行' in vba
     assert all(len(ln.encode('cp932', errors='replace')) <= 1023 for ln in vba.splitlines())
+
+
+def test_design_polish_7_tools_contrast_scrollbar_cleantext_align_resize_palette(tmp_path):
+    """全7項目のデザイン改修: 色相保持コントラスト補正・細身スクロールバー・装飾空白整形・1〜3pt整列・タイトルバー色・リサイズ・比較シート"""
+    # 1) コントラスト自動補正（暗背景の青文字を色相を保ったまま >=4.5 へ補正、既合格色は不変）
+    adj = tb._adjust_fg_for_bg('#0066cc', '#1b2433')
+    assert adj != '#0066cc'
+    assert tb._contrast_ratio(tb._hex_to_rgb(adj), tb._hex_to_rgb('#1b2433')) >= 4.5
+    assert tb._adjust_fg_for_bg('#000000', '#ffffff') == '#000000'
+
+    # 2) 和文文字間の装飾スペース整形（数値・英語・コロン区切りは維持）
+    assert tb._clean_decorative_spaces('確　定') == '確定'
+    assert tb._clean_decorative_spaces('タ ブ 色') == 'タブ色'
+    assert tb._clean_decorative_spaces('設　定') == '設定'
+    assert tb._clean_decorative_spaces('表示 1 / 全 1') == '表示 1 / 全 1'
+    assert tb._clean_decorative_spaces('シート名 :') == 'シート名 :'
+    assert tb._clean_decorative_spaces('Save File') == 'Save File'
+
+    # 3) 1〜3pt ガタつき自動整列＆同一行ボタン高さ・同列ボタン幅統一
+    raw_ctls = [
+        {'name': 'b1', 'type': 'CommandButton', 'caption': '確定', 'left': 10.0, 'top': 10.0, 'width': 60.0, 'height': 24.0},
+        {'name': 'b2', 'type': 'CommandButton', 'caption': '終了', 'left': 80.0, 'top': 11.5, 'width': 60.0, 'height': 25.5},
+        {'name': 'b3', 'type': 'CommandButton', 'caption': '追加', 'left': 11.5, 'top': 44.0, 'width': 62.0, 'height': 24.0},
+    ]
+    aligned = tb._align_controls_geometry(raw_ctls)
+    assert aligned[0]['top'] == aligned[1]['top']
+    assert aligned[0]['height'] == aligned[1]['height']
+    assert aligned[0]['left'] == aligned[2]['left']
+    assert aligned[0]['width'] == aligned[2]['width'] == 62.0
+
+    # 4) 細身スクロールバー・タイトルバー色属性・8要素 READY・clean_text + SVGアイコン連動
+    info = {'caption': 'テスト', 'inside_width': 280, 'inside_height': 180}
+    ctls = [
+        {'name': 'lblCount', 'type': 'Label', 'caption': '0件', 'left': 10, 'top': 10, 'width': 60, 'height': 18, 'fore_color': '#0066cc'},
+        {'name': 'btnColor', 'type': 'CommandButton', 'caption': 'タ ブ 色', 'left': 10, 'top': 40, 'width': 72, 'height': 24},
+    ]
+    dk_html, _, _ = tb.build_turbo_html('テスト', info, ctls, {}, theme='dark', clean_text=True, align=True)
+    assert '::-webkit-scrollbar' in dk_html
+    assert 'data-title-bg="#1b2433"' in dk_html
+    assert 'data-title-fg="#f1f5f9"' in dk_html
+    assert 'data-resizable="0"' in dk_html
+    assert 'ds.titleBg' in dk_html and 'ds.resizable' in dk_html
+    assert 'function autoFgContrast(' in dk_html
+    assert 'color:#0066cc' not in dk_html  # 暗背景用に自動補正済み
+    assert '<svg class="tb-ico"' in dk_html and 'タブ色' in dk_html
+
+    # 5) turbo-build のリサイズ可能フラグと細身スクロールバー
+    mod_html, _, _ = tb.build_turbo_modern_html(tb.sample_turbo_modern_spec(), theme='blue')
+    assert 'data-resizable="1"' in mod_html
+    assert '::-webkit-scrollbar' in mod_html
+    assert 'data-title-bg="#ccddf2"' in mod_html
+
+    # 6) turbo-palette 画像合成＆CLI パーサー検証
+    from PIL import Image
+    import vba_manager
+    ents = []
+    for t, col in (('blue', (200, 220, 245)), ('wine', (240, 210, 220)), ('dark', (30, 40, 55))):
+        p = tmp_path / f'{t}.png'
+        Image.new('RGB', (200, 150), col).save(p, 'PNG')
+        ents.append({'theme': t, 'path': str(p), 'status': 'PASS', 'note': 'err:0 lc:0 tc:0'})
+    out_sheet = tmp_path / 'sheet.png'
+    res = tb._compose_palette_image(ents, str(out_sheet), cols=3)
+    assert res and out_sheet.exists()
+    with Image.open(out_sheet) as im:
+        assert im.width > 1200 and im.height > 350
+
+    parser = vba_manager.build_parser()
+    ap = parser.parse_args(['turbo-palette', 'ワークシート一覧', '--themes', 'blue,dark', '--cols', '2', '--align'])
+    assert ap.themes == 'blue,dark' and ap.cols == 2 and ap.align is True
+
+
+def test_8_design_enhancements_pad_focus_border_pill_sort_autoheight_switcher_templates():
+    """デザイン強化8項目: 動的Caption整形・--pad・外枠色9要素READY・:focus-visible・列幅/ピル/ソート・height:auto・ライブテーマ切替・sidebar/wizard"""
+    import vba_manager
+
+    # 項目1〜4: 既存変換器
+    info = {'caption': '余白テスト', 'inside_width': 240, 'inside_height': 160}
+    ctls = [
+        {'name': 'frm1', 'type': 'Frame', 'caption': '枠', 'left': 10, 'top': 10, 'width': 220, 'height': 100},
+        {'name': 'btnIn', 'type': 'CommandButton', 'parent': 'frm1', 'caption': '実　行', 'left': 6, 'top': 12, 'width': 64, 'height': 24},
+        {'name': 'btnOut', 'type': 'CommandButton', 'caption': '設　定', 'left': 10, 'top': 120, 'width': 64, 'height': 24},
+    ]
+    vba_pad, meta_pad, ctls_pad, _ = tb.build_turbo_module(
+        'TB_Pad', 'PadOpen', 'PadDisp', 'pad.html', 'PadForm', info, ctls, '', pad=8
+    )
+    html_pad, wp, hp = tb.build_turbo_html('余白テスト', info, ctls_pad, meta_pad, theme='blue', clean_text=True, pad=8)
+    assert wp == 320 + 16 and hp == 213 + 16
+    assert f', {wp}, {hp},' in vba_pad
+    assert 'data-pad="8"' in html_pad
+    assert 'data-clean-text="1"' in html_pad
+    assert 'function cleanDecoSpaces(' in html_pad
+    assert 'cleanDecoSpaces(cap)' in html_pad
+    assert 'cleanDecoSpaces(s)' in html_pad
+    assert 'data-border-color="#4f6d8f"' in html_pad
+    assert 'ds.borderColor' in html_pad
+    assert ':focus-visible' in html_pad
+    # トップレベル frm1 (10pt=13px -> +8=21px), btnOut (10pt=13px -> +8=21px, 120pt=160px -> +8=168px)
+    frm_seg = html_pad.split('data-ctl="frm1"')[1].split('>')[0]
+    in_seg = html_pad.split('data-ctl="btnIn"')[1].split('>')[0]
+    out_seg = html_pad.split('data-ctl="btnOut"')[1].split('>')[0]
+    assert 'left:21px;top:21px' in frm_seg
+    assert 'left:8px;top:16px' in in_seg  # 子要素は相対座標のまま
+    assert 'left:21px;top:168px' in out_seg
+    assert 'requestAnimationFrame' not in html_pad and 'scrollIntoView' not in html_pad
+    # standard テーマでは border-color / clean-text を付与しない
+    html_std, _, _ = tb.build_turbo_html('標準', info, ctls_pad, meta_pad, theme='standard', pad=0)
+    assert 'data-clean-text=' not in html_std and 'data-border-color=' not in html_std
+
+    # 項目5〜7: split テンプレート（col_widths・ピルバッジ・ソート・auto高さ・ライブテーマ切替）
+    sp_split = tb.sample_turbo_modern_spec('split')
+    assert sp_split['height'] == 'auto' and sp_split['theme_switcher'] is True
+    h_split, ws, hs = tb.build_turbo_modern_html(sp_split, theme='blue')
+    assert 'data-colwidths="68px\t1fr\t84px"' in h_split
+    assert 'data-badge-col="2"' in h_split
+    assert 'tbm-lb-cell sortable' in h_split and 'tbm-sort-mark' in h_split
+    assert 'function pillTone(' in h_split and 'tbm-pill' in h_split
+    assert 'function applyLiveTheme(' in h_split and 'window.__turboSetTheme' in h_split
+    assert ':THEME\\t' in h_split and 'id="tbm-themes"' in h_split
+    assert 'ds.borderColor' in h_split
+    assert 'data-border-color="#8aa6c4"' in h_split
+    assert ':focus-visible' in h_split
+    assert 300 <= hs <= 760
+    assert 'requestAnimationFrame' not in h_split and 'scrollIntoView' not in h_split
+
+    # 項目8: 5テンプレート全て生成・VBAイベント収集・1023B以内
+    for tpl in ('split', 'grid', 'stack', 'sidebar', 'wizard'):
+        sp = tb.sample_turbo_modern_spec(tpl)
+        hm, wm, hm_px = tb.build_turbo_modern_html(sp, theme='dark')
+        assert f'layout-{tpl}' in hm
+        assert 300 <= hm_px <= 760 and wm >= 320
+        assert 'requestAnimationFrame' not in hm and 'scrollIntoView' not in hm
+        vba_m = tb.build_turbo_modern_module(f'TB_{tpl}', f'{tpl}Open', f'{tpl}Disp', f'{tpl}.html', sp)
+        assert all(len(ln.encode('cp932', errors='replace')) <= 1023 for ln in vba_m.splitlines())
+        if tpl == 'sidebar':
+            assert 'tbm-nav-item' in hm and 'txtUser_Change' in vba_m and 'txtWebhook_Change' in vba_m
+        if tpl == 'wizard':
+            assert 'tbm-stepper' in hm and 'tbm-progress-bar' in hm
+            assert 'data-action="prev"' in hm and 'data-action="next"' in hm and 'data-action="finish"' in hm
+            assert 'txtSrcPath_Change' in vba_m and 'btnFinish_Click' in vba_m
+            assert 'btnPrev_Click' not in vba_m and 'btnNext_Click' not in vba_m
+
+    # CLI 引数（--pad / --template）
+    parser = vba_manager.build_parser()
+    assert parser.parse_args(['turbo-from-userform', 'F', '--pad', '8']).pad == 8
+    assert parser.parse_args(['turbo-check', 'F', '--pad', '10']).pad == 10
+    assert parser.parse_args(['turbo-palette', 'F', '--pad', '6']).pad == 6
+    assert parser.parse_args(['turbo-build', '--sample', '--template', 'wizard']).template == 'wizard'
+
 
 
 

@@ -16,13 +16,13 @@
 import re
 
 TURBO_RUNTIME_NAME = 'TurboWV2'
-TURBO_RUNTIME_VERSION = '2026-12-22b'
+TURBO_RUNTIME_VERSION = '2026-12-22d'
 
 _TURBO_RUNTIME_VBA = r'''Attribute VB_Name = "TurboWV2"
 Option Explicit
 
 ' ============================================================
-'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-22b
+'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-22d
 '  64bit 純 VBA / UserForm なし / 外部 DLL なし / 複数階層モーダル対応
 '  メモリ直結（postMessage + ExecuteScript）・クリップボード・一時ファイル不使用
 ' ============================================================
@@ -44,6 +44,19 @@ Private Type TB_RECT
     Top As Long
     Right As Long
     Bottom As Long
+End Type
+
+Private Type TB_POINT
+    x As Long
+    y As Long
+End Type
+
+Private Type TB_MINMAXINFO
+    ptReserved As TB_POINT
+    ptMaxSize As TB_POINT
+    ptMaxPosition As TB_POINT
+    ptMinTrackSize As TB_POINT
+    ptMaxTrackSize As TB_POINT
 End Type
 
 Private Type TB_MONITORINFO
@@ -96,6 +109,9 @@ Private Type TB_窓枠
     初期IME As String
     目標幅 As Long
     目標高 As Long
+    リサイズ可 As Boolean
+    最小幅 As Long
+    最小高 As Long
     現ズーム As Double
     開き始め As Double
     IME回 As Long
@@ -142,6 +158,8 @@ Private Declare PtrSafe Function SetForegroundWindow Lib "user32" (ByVal hWnd As
 Private Declare PtrSafe Function LoadCursorW Lib "user32" (ByVal hInstance As LongPtr, ByVal lpCursorName As LongPtr) As LongPtr
 Private Declare PtrSafe Function SetCursor Lib "user32" (ByVal hCursor As LongPtr) As LongPtr
 Private Declare PtrSafe Function SendMessageTimeoutW Lib "user32" (ByVal hWnd As LongPtr, ByVal wMsg As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr, ByVal fuFlags As Long, ByVal uTimeout As Long, ByRef lpdwResult As LongPtr) As LongPtr
+Private Declare PtrSafe Function GetWindowLongPtrW Lib "user32" (ByVal hWnd As LongPtr, ByVal nIndex As Long) As LongPtr
+Private Declare PtrSafe Function SetWindowLongPtrW Lib "user32" (ByVal hWnd As LongPtr, ByVal nIndex As Long, ByVal dwNewLong As LongPtr) As LongPtr
 
 Private Declare PtrSafe Function ImmGetDefaultIMEWnd Lib "imm32" (ByVal hWnd As LongPtr) As LongPtr
 Private Declare PtrSafe Function DwmSetWindowAttribute Lib "dwmapi" (ByVal hWnd As LongPtr, ByVal dwAttribute As Long, ByRef pvAttribute As Long, ByVal cbAttribute As Long) As Long
@@ -166,6 +184,11 @@ Private Const TB_VT_I4 As Integer = 3
 ' UserForm (ThunderDFrame) と同じダイアログ窓スタイル（アイコンなし・最小化/最大化なし・×ボタンのみ）
 Private Const TB_WS_DIALOG As Long = &H2C80000      ' WS_OVERLAPPED Or WS_CAPTION Or WS_SYSMENU Or WS_CLIPCHILDREN
 Private Const TB_WS_EX_DIALOG As Long = &H1         ' WS_EX_DLGMODALFRAME
+Private Const TB_GWL_STYLE As Long = -16
+Private Const TB_WS_MAXIMIZEBOX As Long = &H10000
+Private Const TB_WS_THICKFRAME As Long = &H40000
+Private Const TB_WM_GETMINMAXINFO As Long = &H24
+Private Const TB_DWM_COLOR_DEFAULT As Long = -1&
 Private Const TB_SW_HIDE As Long = 0
 Private Const TB_SW_SHOW As Long = 5
 Private Const TB_SWP_NOMOVE As Long = &H2
@@ -626,16 +649,29 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
         If Left$(文, Len(頭)) <> 頭 Then GoTo 次の便り
         残り = Mid$(文, Len(頭) + 1)
         If Left$(残り, 5) = "READY" Then
+            Dim テーマ名 As String, 題背景 As String, 題文字 As String, 枠色 As String, リサイズ As Boolean
             行 = Split(残り, vbTab)
-            If UBound(行) >= 4 Then
-                タイトルバー色を合わせる m枠(槽).窓, (LCase$(Trim$(行(4))) = "dark")
-            Else
-                タイトルバー色を合わせる m枠(槽).窓, False
-            End If
+            テーマ名 = "": 題背景 = "": 題文字 = "": 枠色 = "": リサイズ = False
+            If UBound(行) >= 4 Then テーマ名 = Trim$(行(4))
+            If UBound(行) >= 5 Then 題背景 = Trim$(行(5))
+            If UBound(行) >= 6 Then 題文字 = Trim$(行(6))
+            If UBound(行) >= 7 Then リサイズ = (Trim$(行(7)) = "1")
+            If UBound(行) >= 8 Then 枠色 = Trim$(行(8))
+            窓スタイルを合わせる 槽, リサイズ
+            タイトルバー色を合わせる m枠(槽).窓, (LCase$(テーマ名) = "dark"), 題背景, 題文字, 枠色
             If Len(m枠(槽).初期JSON) > 2 Then
                 JSを実行槽 槽, "if(window.__turboApply)window.__turboApply(" & m枠(槽).初期JSON & ");"
             End If
             窓を見せる 槽
+        ElseIf Left$(残り, 6) = "THEME" & vbTab Then
+            Dim 切替名 As String, 切替背景 As String, 切替文字 As String, 切替枠 As String
+            行 = Split(残り, vbTab)
+            切替名 = "": 切替背景 = "": 切替文字 = "": 切替枠 = ""
+            If UBound(行) >= 1 Then 切替名 = Trim$(行(1))
+            If UBound(行) >= 2 Then 切替背景 = Trim$(行(2))
+            If UBound(行) >= 3 Then 切替文字 = Trim$(行(3))
+            If UBound(行) >= 4 Then 切替枠 = Trim$(行(4))
+            タイトルバー色を合わせる m枠(槽).窓, (LCase$(切替名) = "dark"), 切替背景, 切替文字, 切替枠
         ElseIf 残り = "CLOSE" Then
             Set 返事 = Nothing
             If Len(m枠(槽).窓口) > 0 Then
@@ -717,13 +753,63 @@ Private Function 便りを取る(ByVal 槽 As Long, ByRef 出 As String) As Bool
     便りを取る = True
 End Function
 
-Private Sub タイトルバー色を合わせる(ByVal 窓 As LongPtr, ByVal 暗く As Boolean)
-    Dim 値 As Long
+Private Function HEXを色番に(ByVal 文字 As String) As Long
+    Dim s As String
+    HEXを色番に = TB_DWM_COLOR_DEFAULT
+    s = Trim$(文字)
+    If Len(s) <> 7 Or Left$(s, 1) <> "#" Then Exit Function
+    On Error GoTo 無効
+    HEXを色番に = CLng("&H" & Mid$(s, 2, 2)) + CLng("&H" & Mid$(s, 4, 2)) * 256& + CLng("&H" & Mid$(s, 6, 2)) * 65536&
+    Exit Function
+無効:
+    HEXを色番に = TB_DWM_COLOR_DEFAULT
+End Function
+
+Private Sub タイトルバー色を合わせる(ByVal 窓 As LongPtr, ByVal 暗く As Boolean, Optional ByVal 背景色 As String = "", Optional ByVal 文字色 As String = "", Optional ByVal 枠色 As String = "")
+    Dim 値 As Long, 角丸 As Long, 色値 As Long
     If 窓 = 0 Or IsWindow(窓) = 0 Then Exit Sub
     値 = IIf(暗く, 1&, 0&)
     ' Windows 11 / Win10 2004+ は属性 20、旧版は属性 19
     If DwmSetWindowAttribute(窓, 20, 値, 4) <> 0 Then
         DwmSetWindowAttribute 窓, 19, 値, 4
+    End If
+    ' Windows 11 角丸枠（DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2）
+    角丸 = 2&
+    DwmSetWindowAttribute 窓, 33, 角丸, 4
+    ' DWMWA_BORDER_COLOR = 34 / DWMWA_CAPTION_COLOR = 35 / DWMWA_TEXT_COLOR = 36
+    色値 = HEXを色番に(枠色)
+    DwmSetWindowAttribute 窓, 34, 色値, 4
+    色値 = HEXを色番に(背景色)
+    DwmSetWindowAttribute 窓, 35, 色値, 4
+    色値 = HEXを色番に(文字色)
+    DwmSetWindowAttribute 窓, 36, 色値, 4
+End Sub
+
+Private Sub 窓スタイルを合わせる(ByVal 槽 As Long, ByVal リサイズ可 As Boolean)
+    Dim 現形 As LongPtr, 新形 As LongPtr, dpi As Long, 基幅 As Double, 基高 As Double
+    If m枠(槽).窓 = 0 Or IsWindow(m枠(槽).窓) = 0 Then Exit Sub
+    m枠(槽).リサイズ可 = リサイズ可
+    現形 = GetWindowLongPtrW(m枠(槽).窓, TB_GWL_STYLE)
+    If リサイズ可 Then
+        新形 = 現形 Or TB_WS_THICKFRAME Or TB_WS_MAXIMIZEBOX
+        dpi = GetDpiForWindow(m枠(槽).窓)
+        If dpi <= 0 Then dpi = 96
+        基幅 = CDbl(m枠(槽).目標幅) * 0.7
+        If 基幅 < 320# Then 基幅 = 320#
+        基高 = CDbl(m枠(槽).目標高) * 0.7
+        If 基高 < 240# Then 基高 = 240#
+        m枠(槽).最小幅 = CLng(基幅 * CDbl(dpi) / 96#)
+        m枠(槽).最小高 = CLng(基高 * CDbl(dpi) / 96#)
+    Else
+        新形 = 現形 And Not (TB_WS_THICKFRAME Or TB_WS_MAXIMIZEBOX)
+    End If
+    If 新形 <> 現形 Then
+        SetWindowLongPtrW m枠(槽).窓, TB_GWL_STYLE, 新形
+        SetWindowPos m枠(槽).窓, 0, 0, 0, 0, 0, TB_SWP_NOMOVE Or &H1 Or TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE Or TB_SWP_FRAMECHANGED
+        dpi = GetDpiForWindow(m枠(槽).窓)
+        If dpi <= 0 Then dpi = 96
+        内寸を厳密補正 槽, m枠(槽).目標幅, m枠(槽).目標高, dpi
+        大きさを合わせる槽 槽
     End If
 End Sub
 
@@ -968,13 +1054,24 @@ Private Function 窓から槽を探す(ByVal 窓 As LongPtr) As Long
 End Function
 
 Public Function Turbo_WndProc(ByVal 窓 As LongPtr, ByVal 知らせ As Long, ByVal 引1 As LongPtr, ByVal 引2 As LongPtr) As LongPtr
-    Dim 新枠 As TB_RECT, 槽 As Long
+    Dim 新枠 As TB_RECT, 最小情報 As TB_MINMAXINFO, 槽 As Long
     槽 = 窓から槽を探す(窓)
     If 槽 < 0 Then
         Turbo_WndProc = DefWindowProcW(窓, 知らせ, 引1, 引2)
         Exit Function
     End If
     Select Case 知らせ
+        Case TB_WM_GETMINMAXINFO
+            If m枠(槽).リサイズ可 Then
+                If 引2 <> 0 Then
+                    CopyMemory VarPtr(最小情報), 引2, LenB(最小情報)
+                    If m枠(槽).最小幅 > 0 Then 最小情報.ptMinTrackSize.x = m枠(槽).最小幅
+                    If m枠(槽).最小高 > 0 Then 最小情報.ptMinTrackSize.y = m枠(槽).最小高
+                    CopyMemory 引2, VarPtr(最小情報), LenB(最小情報)
+                End If
+            Else
+                Turbo_WndProc = DefWindowProcW(窓, 知らせ, 引1, 引2)
+            End If
         Case TB_WM_SIZE
             If 引1 <> 1 And m枠(槽).操作 <> 0 Then 大きさを合わせる槽 槽
         Case TB_WM_MOVE
