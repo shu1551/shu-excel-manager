@@ -1377,6 +1377,7 @@ _CAPABILITIES = {
         ("html-form-test", "マクロを本物の窓で走らせ、渡した値で決定まで通して変わったセルを返す（既定は戻す・--keep）"),
         ("turbo-module", "VBA ターボ基盤（64bit 純 VBA WebView2 ランタイム TurboWV2）をブックに入れる・更新する"),
         ("turbo-from-userform", "UserForm を VBA ターボ（WebView2 専用・DPI/文字拡大率自動補正・開いたまま統一イベント）へ変換する"),
+        ("turbo-build", "設計図 JSON からモダン HTML フォーム（Flex/Grid・CSS変数・UXフィードバック内蔵）を直接生成する"),
         ("turbo-shot", "本物の WebView2 窓を描画・PrintWindow 撮影し、はみ出し・DPI 整合を実測検査する"),
         ("turbo-test", "本物の WebView2 窓で実機操作・2回目再利用速度・クリップボード保護を検証する"),
         ("turbo-check", "UserForm 変換 → 全体コンパイル → 実窓撮影＆はみ出し検査 → 再利用速度＆クリップボード検証を一括実行"),

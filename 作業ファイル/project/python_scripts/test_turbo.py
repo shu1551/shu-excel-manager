@@ -508,10 +508,12 @@ def _wcag_ratio(hex_fg, hex_bg):
 
 
 def test_runtime_v2_improvements_caption_ime_owner_visible_resident_and_no_dir():
-    """TurboWV2 2026-12-22a: Dir$撤廃(GetFileAttributesW)・作成オーナー・__caption/__ime・vbCrLf・常駐即処理・基準高"""
+    """TurboWV2 2026-12-22b: Dir$撤廃(GetFileAttributesW)・作成オーナー・__caption/__ime・vbCrLf・常駐即処理・基準高・DWMダークタイトルバー"""
     src = wv2.turbo_runtime_source()
-    assert wv2.TURBO_RUNTIME_VERSION == '2026-12-22a'
-    assert wv2.turbo_runtime_version(src) == '2026-12-22a'
+    assert wv2.TURBO_RUNTIME_VERSION == '2026-12-22b'
+    assert wv2.turbo_runtime_version(src) == '2026-12-22b'
+    assert 'DwmSetWindowAttribute' in src
+    assert 'Private Sub タイトルバー色を合わせる(' in src
     # Dir$ 呼び出しが残っていないこと（コメント内は除外）
     code_only = '\n'.join(ln.split("'", 1)[0] for ln in src.splitlines())
     assert 'Dir$' not in code_only
@@ -626,6 +628,35 @@ def test_themes_wcag_contrast_whiteout_prevention_and_audit_coverage():
     assert 'backgroundImage' in sample_html
     assert 'opacity:0.55;pointer-events:none' in sample_html
 
+    # Fluent フラット化・役割別色分けなし・単色SVGアイコン幅ガード・READYテーマ送信の検証
+    for tname, tdef in tb._TURBO_THEMES.items():
+        if tname == 'standard':
+            continue
+        css = tdef['css']
+        assert 'linear-gradient' not in css, f'テーマ {tname} に立体グラデーションが残っています'
+        assert 'tabular-nums' in css
+        assert '.tb-lb-row:hover:not(.sel)' in css
+    assert 'document.body.dataset.theme' in sample_html
+    assert "el.querySelector(':scope > .tb-btn-txt')" in sample_html
+
+    icon_ctls = [
+        {'name': 'btnOk', 'type': 'CommandButton', 'caption': '確定', 'left': 10, 'top': 10, 'width': 68, 'height': 24, 'default': True},
+        {'name': 'btnDel', 'type': 'CommandButton', 'caption': '削除', 'left': 90, 'top': 10, 'width': 68, 'height': 24},
+        {'name': 'btnNarrow', 'type': 'CommandButton', 'caption': '削除', 'left': 170, 'top': 10, 'width': 24, 'height': 24},
+    ]
+    std_ic_html, _, _ = tb.build_turbo_html('アイコン', info, icon_ctls, {}, theme='standard')
+    assert '<svg class="tb-ico"' not in std_ic_html
+    blue_ic_html, _, _ = tb.build_turbo_html('アイコン', info, icon_ctls, {}, theme='blue')
+    assert blue_ic_html.count('<svg class="tb-ico"') == 2
+    assert 'stroke="currentColor"' in blue_ic_html
+    assert 'data-ctl="btnNarrow"' in blue_ic_html
+    narrow_seg = blue_ic_html.split('data-ctl="btnNarrow"')[1].split('</button>')[0]
+    assert '<svg class="tb-ico"' not in narrow_seg
+    # ボタンの役割別色分け（default-btn 塗りつぶしや赤色等）が無いこと
+    assert 'background: #dc2626' not in tb._TURBO_TINT_CSS
+    assert '.tb-btn.default-btn { border: 1.5px solid @ACC@; background: #ffffff; color: #0f172a; font-weight: 700; }' in tb._TURBO_TINT_CSS
+    assert '.tb-btn.default-btn { border: 1.5px solid #38bdf8; background: #2b3648; color: #f8fafc; font-weight: 700; }' in tb._TURBO_THEMES['dark']['css']
+
 
 def test_miniws_pong_fragmentation_and_cli_parser_theme():
     """_MiniWs の Ping→Pong ペイロード送出・断片化フレーム結合と CLI パーサーの --theme/--keep を検証"""
@@ -685,6 +716,57 @@ def test_miniws_pong_fragmentation_and_cli_parser_theme():
     assert a1.theme == 'cream'
     a2 = parser.parse_args(['turbo-check', 'SampleForm', '--theme', 'dark', '--keep'])
     assert a2.theme == 'dark' and a2.keep is True
+    a3 = parser.parse_args(['turbo-build', 'spec.json', '--theme', 'blue', '--overwrite'])
+    assert a3.theme == 'blue' and a3.overwrite is True
+
+
+def test_turbo_build_modern_flex_grid_tokens_ux_and_wcag():
+    """turbo-build: Flex/Grid 3段構造・CSS変数トークン全11テーマWCAG AA(>=4.5)・0件ガイド/検索クリア/赤枠エラー/トースト/プレビュー・VBAモジュール生成"""
+    spec = tb.sample_turbo_modern_spec()
+    assert set(tb._TURBO_MODERN_TOKENS.keys()) == set(tb._TURBO_THEMES.keys())
+
+    # 全 11 テーマの CSS 変数トークンが WCAG AA (>= 4.5) を満たすことを数学検証
+    for tname, tok in tb._TURBO_MODERN_TOKENS.items():
+        assert _wcag_ratio(tok['text'], tok['bg']) >= 4.5, f'{tname}: text/bg 不足'
+        assert _wcag_ratio(tok['text'], tok['surface']) >= 4.5, f'{tname}: text/surface 不足'
+        assert _wcag_ratio(tok['muted'], tok['bg']) >= 4.5, f'{tname}: muted/bg 不足'
+        assert _wcag_ratio(tok['muted'], tok['surface2']) >= 4.5, f'{tname}: muted/surface2 不足'
+        assert _wcag_ratio(tok['accent_fg'], tok['accent']) >= 4.5, f'{tname}: accent_fg/accent 不足'
+        assert _wcag_ratio(tok['danger'], tok['bg']) >= 4.5, f'{tname}: danger/bg 不足'
+        assert _wcag_ratio(tok['danger'], tok['danger_bg']) >= 4.5, f'{tname}: danger/danger_bg 不足'
+
+    html, w, h = tb.build_turbo_modern_html(spec, theme='dark')
+    assert w == 680 and h == 520
+    assert 'data-theme="dark"' in html
+    # 絶対座標ベースでなく Flexbox / CSS Grid 3段構造であること
+    assert 'display: flex; flex-direction: column;' in html
+    assert 'layout-split' in html
+    assert '<header class="tbm-header">' in html
+    assert '<main class="tbm-main layout-split">' in html
+    assert '<footer class="tbm-footer">' in html
+    # CSS 変数デザイン・トークン
+    for var_name in ('--bg:', '--surface:', '--border:', '--text:', '--text-muted:', '--accent:', '--danger:', '--radius:'):
+        assert var_name in html
+    # UX フィードバック一式
+    assert 'tbm-search-clear' in html
+    assert '該当する項目はありません' in html
+    assert 'tbm-preview' in html
+    assert 'tbm-toast' in html and 'window.__turboToast' in html
+    assert 'function setFieldError(' in html and 'function validateRequired(' in html
+    assert 'requestAnimationFrame' not in html and 'scrollIntoView' not in html
+    # ボタンの役割別色分けが無いこと
+    assert '.tbm-btn.default-btn { border: 1.5px solid var(--accent); font-weight: 700; }' in html
+
+    # VBA モジュール生成（1023B 以内・ヘルパー完備）
+    vba = tb.build_turbo_modern_module('TB_案件検索フォーム', '案件検索フォームをターボで開く', '案件検索フォームのターボ窓口', '案件検索フォーム_turbo.html', spec)
+    assert 'Private Sub TB_通知(' in vba
+    assert 'Private Sub TB_エラー表示(' in vba
+    assert 'Private Sub TB_エラー消す()' in vba
+    assert 'Private Sub TB_リスト設定(' in vba
+    assert '& vbTab &' in vba
+    assert 'TurboWV2.フォームを実行' in vba
+    assert all(len(ln.encode('cp932', errors='replace')) <= 1023 for ln in vba.splitlines())
+
 
 
 

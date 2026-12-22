@@ -149,7 +149,7 @@ from vbam_formtest import cmd_form_test  # noqa: F401,F403
 from vbam_htmlform import (cmd_html_form_module, cmd_html_form_from_table,  # noqa: F401  (2026-12-18 HTML のフォーム)
                            cmd_html_form_from_userform, cmd_html_form_shot, cmd_html_form_test, cmd_html_form_check)
 from vbam_turbo import (cmd_turbo_module, cmd_turbo_from_userform,  # noqa: F401  (2026-12-20 VBA ターボ WebView2 専用)
-                        cmd_turbo_shot, cmd_turbo_test, cmd_turbo_check)
+                        cmd_turbo_build, cmd_turbo_shot, cmd_turbo_test, cmd_turbo_check)
 from vbam_devtools import *  # noqa: F401,F403  (2026-09-16 職場向け VBA ツール作りの手)
 from vbam_lineage import *  # noqa: F401,F403  (2026-09-17 系譜と閉じたブック: versions・history・list-file・grep-files・export-file)
 from vbam_audit import *  # noqa: F401,F403  (2026-09-17 数式・データ総合診断エンジン)
@@ -1119,6 +1119,15 @@ def build_parser():
     p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream）")
     p.add_argument("--png", action="store_true", help="変換直後に実窓を描画して写真を撮り、はみ出しを検査する")
     p.add_argument("--test", dest="test_flag", action="store_true", help="変換直後に本物の WebView2 窓で実機テストする")
+    p = sub.add_parser("turbo-build", help="設計図 JSON からモダン HTML フォーム（Flex/Grid・CSS変数・UXフィードバック内蔵）を直接生成する")
+    p.add_argument("posargs", nargs="*", help="<設計図.json>（--sample 時は出力先.json）")
+    p.add_argument("--sample", action="store_true", help="設計図 JSON のサンプルを書き出す")
+    p.add_argument("--name", default=None, help="出力名（既定は設計図の name）")
+    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream）")
+    p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く")
+    p.add_argument("--overwrite", action="store_true", help="既存の HTML を上書き（控えを取る）")
+    p.add_argument("--png", action="store_true", help="生成直後に実窓を撮影してはみ出しを検査する")
+    p.add_argument("--test", dest="test_flag", action="store_true", help="生成直後に本物の WebView2 窓で実機テストする")
     p = sub.add_parser("turbo-shot", help="本物の WebView2 窓を描画・撮影し、はみ出し・DPI 整合を実測検査する")
     p.add_argument("posargs", nargs="*", help="<フォーム名またはマクロ名>")
     p.add_argument("--out", dest="out_opt", default=None, help="画像の保存先（省略時 _last_turbo.png）")
@@ -2670,6 +2679,7 @@ def _raw_command_table():
         "html-form-test":    cmd_html_form_test,
         "turbo-module":      cmd_turbo_module,
         "turbo-from-userform": cmd_turbo_from_userform,
+        "turbo-build":       cmd_turbo_build,
         "turbo-shot":        cmd_turbo_shot,
         "turbo-test":        cmd_turbo_test,
         "turbo-check":       cmd_turbo_check,

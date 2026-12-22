@@ -16,13 +16,13 @@
 import re
 
 TURBO_RUNTIME_NAME = 'TurboWV2'
-TURBO_RUNTIME_VERSION = '2026-12-22a'
+TURBO_RUNTIME_VERSION = '2026-12-22b'
 
 _TURBO_RUNTIME_VBA = r'''Attribute VB_Name = "TurboWV2"
 Option Explicit
 
 ' ============================================================
-'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-22a
+'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-22b
 '  64bit 純 VBA / UserForm なし / 外部 DLL なし / 複数階層モーダル対応
 '  メモリ直結（postMessage + ExecuteScript）・クリップボード・一時ファイル不使用
 ' ============================================================
@@ -144,6 +144,7 @@ Private Declare PtrSafe Function SetCursor Lib "user32" (ByVal hCursor As LongPt
 Private Declare PtrSafe Function SendMessageTimeoutW Lib "user32" (ByVal hWnd As LongPtr, ByVal wMsg As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr, ByVal fuFlags As Long, ByVal uTimeout As Long, ByRef lpdwResult As LongPtr) As LongPtr
 
 Private Declare PtrSafe Function ImmGetDefaultIMEWnd Lib "imm32" (ByVal hWnd As LongPtr) As LongPtr
+Private Declare PtrSafe Function DwmSetWindowAttribute Lib "dwmapi" (ByVal hWnd As LongPtr, ByVal dwAttribute As Long, ByRef pvAttribute As Long, ByVal cbAttribute As Long) As Long
 Private Declare PtrSafe Function CLSIDFromString Lib "ole32" (ByVal lpsz As LongPtr, ByRef pclsid As TB_GUID) As Long
 Private Declare PtrSafe Sub CoTaskMemFree Lib "ole32" (ByVal pv As LongPtr)
 Private Declare PtrSafe Function DispCallFunc Lib "oleaut32" ( _
@@ -625,6 +626,12 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
         If Left$(文, Len(頭)) <> 頭 Then GoTo 次の便り
         残り = Mid$(文, Len(頭) + 1)
         If Left$(残り, 5) = "READY" Then
+            行 = Split(残り, vbTab)
+            If UBound(行) >= 4 Then
+                タイトルバー色を合わせる m枠(槽).窓, (LCase$(Trim$(行(4))) = "dark")
+            Else
+                タイトルバー色を合わせる m枠(槽).窓, False
+            End If
             If Len(m枠(槽).初期JSON) > 2 Then
                 JSを実行槽 槽, "if(window.__turboApply)window.__turboApply(" & m枠(槽).初期JSON & ");"
             End If
@@ -709,6 +716,16 @@ Private Function 便りを取る(ByVal 槽 As Long, ByRef 出 As String) As Bool
     m枠(槽).届いた.Remove 1
     便りを取る = True
 End Function
+
+Private Sub タイトルバー色を合わせる(ByVal 窓 As LongPtr, ByVal 暗く As Boolean)
+    Dim 値 As Long
+    If 窓 = 0 Or IsWindow(窓) = 0 Then Exit Sub
+    値 = IIf(暗く, 1&, 0&)
+    ' Windows 11 / Win10 2004+ は属性 20、旧版は属性 19
+    If DwmSetWindowAttribute(窓, 20, 値, 4) <> 0 Then
+        DwmSetWindowAttribute 窓, 19, 値, 4
+    End If
+End Sub
 
 Private Sub 窓を見せる(ByVal 槽 As Long)
     If m枠(槽).窓 = 0 Or IsWindow(m枠(槽).窓) = 0 Then Exit Sub
