@@ -1116,6 +1116,7 @@ def build_parser():
     p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く")
     p.add_argument("--with-modules", dest="with_modules", action="store_true", help="元ブック専用の依存モジュールも一緒に写す")
     p.add_argument("--overwrite", action="store_true", help="既存の HTML を上書き（控えを取る）")
+    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream）")
     p.add_argument("--png", action="store_true", help="変換直後に実窓を描画して写真を撮り、はみ出しを検査する")
     p.add_argument("--test", dest="test_flag", action="store_true", help="変換直後に本物の WebView2 窓で実機テストする")
     p = sub.add_parser("turbo-shot", help="本物の WebView2 窓を描画・撮影し、はみ出し・DPI 整合を実測検査する")
@@ -1138,6 +1139,7 @@ def build_parser():
     p.add_argument("--name", default=None, help="出力名（既定はフォーム名）")
     p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く")
     p.add_argument("--with-modules", dest="with_modules", action="store_true", help="元ブック専用の依存モジュールも一緒に写す")
+    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream）")
     p.add_argument("--out", dest="out_opt", default=None, help="画像の保存先（省略時 _last_turbo.png）")
     p.add_argument("--set", dest="set_vals", action="append", default=[], help="欄=値 を反映")
     p.add_argument("--click", action="append", default=[], help="クリックするコントロール名（複数可）")
@@ -1147,6 +1149,7 @@ def build_parser():
     p.add_argument("--expect-vbe", dest="expect_vbe", action="store_true", help="終了後に VBE が前面表示されることを検証")
     p.add_argument("--strict", action="store_true", help="見た目監査の注意項目も FAIL 扱いにする")
     p.add_argument("--no-reuse", dest="no_reuse", action="store_true", help="2回目再利用計測を省く")
+    p.add_argument("--keep", action="store_true", help="変更されたセルを復元せず残す")
 
     p = sub.add_parser("form-test",
                        help="台本（JSON）に従ってフォームの開く・入れる・押す・表を確かめるを自動実行する")

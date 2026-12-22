@@ -495,5 +495,198 @@ End Sub
     assert '閉じ要求を受ける' in wv2.turbo_runtime_source()
 
 
+def _wcag_ratio(hex_fg, hex_bg):
+    def _lum(h):
+        h = h.lstrip('#')
+        if len(h) == 3:
+            h = ''.join(ch * 2 for ch in h)
+        rgb = [int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+        lin = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in rgb]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    l1, l2 = _lum(hex_fg), _lum(hex_bg)
+    return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+
+def test_runtime_v2_improvements_caption_ime_owner_visible_resident_and_no_dir():
+    """TurboWV2 2026-12-22a: Dir$撤廃(GetFileAttributesW)・作成オーナー・__caption/__ime・vbCrLf・常駐即処理・基準高"""
+    src = wv2.turbo_runtime_source()
+    assert wv2.TURBO_RUNTIME_VERSION == '2026-12-22a'
+    assert wv2.turbo_runtime_version(src) == '2026-12-22a'
+    # Dir$ 呼び出しが残っていないこと（コメント内は除外）
+    code_only = '\n'.join(ln.split("'", 1)[0] for ln in src.splitlines())
+    assert 'Dir$' not in code_only
+    assert 'GetFileAttributesW' in src
+    assert 'Private Function ファイル存在(' in src
+    assert 'Private Function フォルダ存在(' in src
+    assert '作成オーナー As LongPtr' in src
+    assert 'And m枠(槽).作成オーナー = オーナー' in src
+    assert 'If 初期パッチ.Exists("__caption")' in src
+    assert 'If 初期パッチ.Exists("__ime")' in src
+    assert 'If 返事.Exists("__caption")' in src
+    assert 'SetWindowTextW m枠(槽).窓' in src
+    assert 'Chr$(31), vbCrLf' in src
+    assert 'Public Sub 常駐を即さばく(' in src
+    assert 'm即予約' in src
+    assert '外寸を計算 幅, 高さ, dpi, 外幅, 外高, 基準高' in src
+    assert 'If Not m枠(槽).実行中 And m枠(槽).再利用 Then' in src
+
+
+def test_transpiler_nested_parens_with_font_additem_removeitem_named_arg_and_reentry():
+    """ネスト括弧のList/Selected/Pages/Controls・SetFocus・With Font・AddItem位置・RemoveItem追従・名前付き引数・Option Compare・再入ガード・頁切替"""
+    info = {'caption': '改善', 'inside_width': 320, 'inside_height': 240}
+    ctls = [
+        {'name': 'lst', 'type': 'ListBox', 'left': 10, 'top': 10, 'width': 150, 'height': 100},
+        {'name': 'txtName', 'type': 'TextBox', 'left': 10, 'top': 120, 'width': 150, 'height': 22},
+        {'name': 'lblTitle', 'type': 'Label', 'caption': '題', 'left': 10, 'top': 150, 'width': 80, 'height': 20},
+        {'name': 'mp', 'type': 'MultiPage', 'left': 170, 'top': 10, 'width': 140, 'height': 160,
+         'pages': [{'name': 'Page1', 'caption': 'P1'}, {'name': 'Page2', 'caption': 'P2'}]},
+    ]
+    code = '''Option Explicit
+Option Compare Text
+Private Sub UserForm_Initialize()
+    Dim s As String, b As Boolean, i As Long
+    s = lst.List(CLng(i), GetCol(1))
+    b = lst.Selected(CLng(i))
+    s = mp.Pages(CLng(i)).Caption
+    s = Me.Controls("txt" & CStr(i)).Value
+    Me.Controls("txt" & CStr(i)).SetFocus
+    With Me.lblTitle.Font
+        .Bold = True
+        .Size = 11
+    End With
+    lst.AddItem "先頭", 0
+    lst.RemoveItem 0
+    Foo txtName:=1
+    mp.Value = 1
+End Sub
+Private Sub Foo(ByVal txtName As Long)
+End Sub
+Private Sub lst_Click()
+End Sub
+Private Sub mp_Change()
+End Sub
+'''
+    vba, _, _, _ = tb.build_turbo_module('TB_Imp', 'ImpOpen', 'ImpDisp', 'imp.html', 'Imp', info, ctls, code)
+    assert 'Option Compare Text' in vba
+    assert 's = TB_列を読む(lst_並び, CLng(i), GetCol(1))' in vba
+    assert 'b = (lst_選び = (CLng(i)))' in vba
+    assert 's = TB_頁題読む(mp_頁名, mp_頁題, CLng(i))' in vba
+    assert 's = TB_文字(CStr("txt" & CStr(i)))' in vba
+    assert 'TB_差分("__focus") = CStr("txt" & CStr(i))' in vba
+    assert 'TB_性質書く "lblTitle.Font.Bold", IIf(True, "1", "0")' in vba
+    assert 'TB_性質書く "lblTitle.Font.Size", CStr(11)' in vba
+    assert 'lst_並び = TB_足す(lst_並び, "先頭", 0): TB_差分("lst.__list") = lst_並び' in vba
+    assert 'TB_行を外す lst_並び, lst_選び, 0, "lst"' in vba
+    assert 'Private Sub TB_行を外す(' in vba
+    assert 'Foo txtName:=1' in vba
+    assert 'TB_選択中' in vba
+    assert 'TB_頁切替 "mp", CStr(1)' in vba
+    assert 'Private Sub TB_頁切替(' in vba
+
+
+def test_themes_wcag_contrast_whiteout_prevention_and_audit_coverage():
+    """11テーマ生成・WCAG AA(>=4.5)コントラスト保証・白飛び防止・CSS 100%追従・監査拡張・JSバグ修正を検証"""
+    expected_themes = {'standard', 'compact', 'calm', 'dark', 'modern', 'blue', 'wine', 'green', 'purple', 'brown', 'cream'}
+    assert set(tb._TURBO_THEMES.keys()) == expected_themes
+
+    info = {'caption': '色見本', 'inside_width': 260, 'inside_height': 180}
+    ctls = [
+        {'name': 'mp1', 'type': 'MultiPage', 'left': 10, 'top': 10, 'width': 240, 'height': 120,
+         'pages': [{'name': 'Page1', 'caption': '表示'}, {'name': 'Page2', 'caption': '全シート'}]},
+        {'name': 'tgl1', 'type': 'ToggleButton', 'caption': '切替', 'left': 10, 'top': 140, 'width': 60, 'height': 24, 'enabled': False},
+        {'name': 'sp1', 'type': 'SpinButton', 'left': 80, 'top': 140, 'width': 30, 'height': 24, 'enabled': False},
+    ]
+    for tname, tdef in tb._TURBO_THEMES.items():
+        html, _, _ = tb.build_turbo_html('色見本', info, ctls, {}, theme=tname)
+        assert 'width: 100%; height: 100%;' in html
+        assert 'requestAnimationFrame' not in html
+        assert 'scrollIntoView' not in html
+        if tname == 'standard':
+            assert 'data-theme=' not in html
+        else:
+            assert f'data-theme="{tname}"' in html
+            meta = tdef['meta']
+            # アクティブタブ・選択行（アクセント地＋文字色）
+            cr_acc = _wcag_ratio(meta['fg'], meta['acc'])
+            assert cr_acc >= 4.5, f'テーマ {tname} のアクセント対比が不足: {cr_acc:.2f}'
+            # 非アクティブタブ（タブ地＋タブ文字色）
+            cr_tab = _wcag_ratio(meta['tab_fg'], meta['tab'])
+            assert cr_tab >= 4.5, f'テーマ {tname} の非アクティブタブ対比が不足: {cr_tab:.2f}'
+            assert ':not([data-dyn-bg="1"])' in html
+
+    sample_html, _, _ = tb.build_turbo_html('色見本', info, ctls, {}, theme='blue')
+    assert 'function autoContrast(' in sample_html
+    assert 'const optGroups = new Map();' in sample_html
+    assert 'else el.selectedIndex = -1;' in sample_html
+    assert 'cancelBtn.offsetParent !== null' in sample_html
+    assert 'defBtn.offsetParent !== null' in sample_html
+    assert "'.tb-mp-tab, .tb-ts-tab'" in sample_html
+    assert "'.tb-lb-row.sel'" in sample_html
+    assert "kind === 'ToggleButton'" in sample_html
+    assert 'backgroundImage' in sample_html
+    assert 'opacity:0.55;pointer-events:none' in sample_html
+
+
+def test_miniws_pong_fragmentation_and_cli_parser_theme():
+    """_MiniWs の Ping→Pong ペイロード送出・断片化フレーム結合と CLI パーサーの --theme/--keep を検証"""
+    import json
+    import struct
+    import vba_manager
+
+    class _FakeSock:
+        def __init__(self, raw_bytes):
+            self._buf = bytearray(raw_bytes)
+            self.sent = bytearray()
+
+        def recv(self, n):
+            if not self._buf:
+                return b''
+            chunk = bytes(self._buf[:n])
+            del self._buf[:n]
+            return chunk
+
+        def sendall(self, data):
+            self.sent.extend(data)
+
+        def close(self):
+            pass
+
+    def _srv_frame(opcode, payload, fin=True):
+        b0 = (0x80 if fin else 0x00) | opcode
+        return bytes([b0, len(payload)]) + payload
+
+    ping_payload = b'hi'
+    part1 = b'{"id": 1, '
+    part2 = b'"ok": true}'
+    stream = (
+        _srv_frame(9, ping_payload, fin=True)
+        + _srv_frame(1, part1, fin=False)
+        + _srv_frame(0, part2, fin=True)
+    )
+    ws = tb._MiniWs.__new__(tb._MiniWs)
+    ws.sk = _FakeSock(stream)
+    ws._id = 0
+    msg = ws.call('Test.Method')
+    assert msg == {'id': 1, 'ok': True}
+
+    # sent の先頭は call() が送ったテキストフレーム。その後に Pong(0x8A) がある
+    sent = bytes(ws.sk.sent)
+    req_len = sent[1] & 0x7F
+    pong_off = 2 + 4 + req_len
+    assert sent[pong_off] == 0x8A
+    assert (sent[pong_off + 1] & 0x80) == 0x80  # マスク付き
+    assert (sent[pong_off + 1] & 0x7F) == len(ping_payload)
+    pmask = sent[pong_off + 2:pong_off + 6]
+    pbody = bytes(b ^ pmask[i % 4] for i, b in enumerate(sent[pong_off + 6:pong_off + 6 + len(ping_payload)]))
+    assert pbody == ping_payload
+
+    parser = vba_manager.build_parser()
+    a1 = parser.parse_args(['turbo-from-userform', 'SampleForm', '--theme', 'cream'])
+    assert a1.theme == 'cream'
+    a2 = parser.parse_args(['turbo-check', 'SampleForm', '--theme', 'dark', '--keep'])
+    assert a2.theme == 'dark' and a2.keep is True
+
+
+
 
 

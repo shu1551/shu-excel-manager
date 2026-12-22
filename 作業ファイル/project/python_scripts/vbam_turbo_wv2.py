@@ -16,13 +16,13 @@
 import re
 
 TURBO_RUNTIME_NAME = 'TurboWV2'
-TURBO_RUNTIME_VERSION = '2026-12-20h'
+TURBO_RUNTIME_VERSION = '2026-12-22a'
 
 _TURBO_RUNTIME_VBA = r'''Attribute VB_Name = "TurboWV2"
 Option Explicit
 
 ' ============================================================
-'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-20h
+'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-22a
 '  64bit 純 VBA / UserForm なし / 外部 DLL なし / 複数階層モーダル対応
 '  メモリ直結（postMessage + ExecuteScript）・クリップボード・一時ファイル不使用
 ' ============================================================
@@ -72,6 +72,7 @@ End Type
 Private Type TB_窓枠
     窓 As LongPtr
     親窓 As LongPtr
+    作成オーナー As LongPtr
     操作 As LongPtr
     中身 As LongPtr
     閉じる印 As Currency
@@ -111,6 +112,7 @@ Private Declare PtrSafe Sub CopyMemory Lib "kernel32" Alias "RtlMoveMemory" (ByV
 Private Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal dwMilliseconds As Long)
 Private Declare PtrSafe Function lstrlenW Lib "kernel32" (ByVal lpString As LongPtr) As Long
 Private Declare PtrSafe Function SetEnvironmentVariableW Lib "kernel32" (ByVal lpName As LongPtr, ByVal lpValue As LongPtr) As Long
+Private Declare PtrSafe Function GetFileAttributesW Lib "kernel32" (ByVal lpFileName As LongPtr) As Long
 
 Private Declare PtrSafe Function RegisterClassExW Lib "user32" (ByRef lpwcx As TB_WNDCLASSEXW) As Integer
 Private Declare PtrSafe Function UnregisterClassW Lib "user32" (ByVal lpClassName As LongPtr, ByVal hInstance As LongPtr) As Long
@@ -235,6 +237,7 @@ Private m枠(0 To TB_MAX_DEPTH) As TB_窓枠
 Private m現在槽 As Long
 Private m常駐中 As Boolean
 Private m常駐時刻 As Date
+Private m即予約 As Boolean
 Private m試し中 As Boolean
 Private m通算連番 As Long
 
@@ -249,11 +252,11 @@ Public Function フォームを実行(ByVal HTMLパス As String, ByVal 題 As S
                              Optional ByVal モードレス As Boolean = False, Optional ByVal 初期IME As String = "") As Boolean
     Dim アドレス As String, 試しの口 As String, 試しの置き場 As String, 始め As Double
     Dim 誤り番 As Long, 誤り文 As String, 自分の番 As Long, 前窓 As LongPtr
-    Dim 槽 As Long, 親槽 As Long, オーナー As LongPtr, 前現在 As Long, 親ロック As Boolean
+    Dim 槽 As Long, 親槽 As Long, オーナー As LongPtr, 前現在 As Long, 親ロック As Boolean, 窓表示中 As Boolean
 
     最後の誤り = ""
     最後の結末 = ""
-    If Len(Dir$(HTMLパス)) = 0 Then
+    If Not ファイル存在(HTMLパス) Then
         最後の誤り = "HTML が見つかりません: " & HTMLパス
         Exit Function
     End If
@@ -291,6 +294,8 @@ Public Function フォームを実行(ByVal HTMLパス As String, ByVal 題 As S
     If Not 初期パッチ Is Nothing Then
         If 初期パッチ.Exists("__resize_w") Then 幅 = CLng(Val(初期パッチ("__resize_w"))): 初期パッチ.Remove "__resize_w"
         If 初期パッチ.Exists("__resize_h") Then 高さ = CLng(Val(初期パッチ("__resize_h"))): 初期パッチ.Remove "__resize_h"
+        If 初期パッチ.Exists("__caption") Then 題 = CStr(初期パッチ("__caption")): 初期パッチ.Remove "__caption"
+        If 初期パッチ.Exists("__ime") Then 初期IME = CStr(初期パッチ("__ime")): 初期パッチ.Remove "__ime"
     End If
 
     Randomize
@@ -374,9 +379,10 @@ Public Function フォームを実行(ByVal HTMLパス As String, ByVal 題 As S
     ' Unload Me 直後に別フォームがこのスロットを再利用していない場合のみ後始末
     If m枠(槽).連番 = 自分の番 Then
         m枠(槽).実行中 = False
+        窓表示中 = (m枠(槽).窓 <> 0 And IsWindowVisible(m枠(槽).窓) <> 0)
         前窓 = GetForegroundWindow()
         窓を隠す槽 槽
-        If オーナー <> 0 And IsWindow(オーナー) <> 0 And (前窓 = 0 Or 前窓 = m枠(槽).窓) Then
+        If 窓表示中 And オーナー <> 0 And IsWindow(オーナー) <> 0 And (前窓 = 0 Or 前窓 = m枠(槽).窓) Then
             SetForegroundWindow オーナー
         End If
     End If
@@ -406,13 +412,26 @@ End Function
 Public Sub 常駐を見張る(Optional ByVal 内向き As Boolean)
     m常駐時刻 = 0
     If Not m常駐中 Then Exit Sub
-    On Error GoTo 次へ
+    常駐の中身をさばく
+    If m常駐中 Then 常駐の見張りを掛ける
+End Sub
+
+' postMessage 受信直後に最大 1 秒待ちなしで即座にさばくための入口
+Public Sub 常駐を即さばく(Optional ByVal 内向き As Boolean)
+    m即予約 = False
+    If Not m常駐中 Then Exit Sub
+    常駐の中身をさばく
+End Sub
+
+Private Sub 常駐の中身をさばく()
+    On Error GoTo 抜ける
     届いた便りをさばく 0
     If m枠(0).見せた And Len(m枠(0).初期IME) > 0 Then
         If IMEの時刻か(m枠(0).窓時刻, m枠(0).IME回) Then IMEを合わせる m枠(0).窓, m枠(0).初期IME
     End If
     If m枠(0).閉じた Then
         m常駐中 = False
+        m即予約 = False
         m枠(0).実行中 = False
         窓を隠す槽 0
         If Len(最後の結末) = 0 Then 最後の結末 = "閉じました"
@@ -421,14 +440,14 @@ Public Sub 常駐を見張る(Optional ByVal 内向き As Boolean)
     End If
     If m試し中 And 経過秒(m枠(0).開き始め) > 45# Then
         m常駐中 = False
+        m即予約 = False
         m枠(0).実行中 = False
         最後の結末 = "時間切れ"
         窓を隠す槽 0
         試しに書く "Result", 最後の結末
         Exit Sub
     End If
-次へ:
-    If m常駐中 Then 常駐の見張りを掛ける
+抜ける:
 End Sub
 
 Public Sub 常駐を止める(Optional ByVal 内向き As Boolean)
@@ -438,6 +457,7 @@ Public Sub 常駐を止める(Optional ByVal 内向き As Boolean)
     End If
     m常駐時刻 = 0
     m常駐中 = False
+    m即予約 = False
     m枠(0).実行中 = False
     窓を隠す槽 0
     On Error GoTo 0
@@ -517,13 +537,15 @@ Private Sub 窓を隠して親へ戻す(ByVal 槽 As Long, ByVal 空に戻す As
         EnableWindow m枠(槽).親窓, 1
     End If
     If m枠(槽).窓 <> 0 And IsWindow(m枠(槽).窓) <> 0 Then
-        前窓 = GetForegroundWindow()
-        If 前窓 = 0 Or 前窓 = m枠(槽).窓 Then 戻るべき = True
-        ' Win32 鉄則: 子を隠す前に親を前面へ戻さないと、後ろの別アプリへフォーカスが飛ぶ
-        If 戻るべき And m枠(槽).親窓 <> 0 And IsWindow(m枠(槽).親窓) <> 0 Then
-            SetForegroundWindow m枠(槽).親窓
+        If IsWindowVisible(m枠(槽).窓) <> 0 Then
+            前窓 = GetForegroundWindow()
+            If 前窓 = 0 Or 前窓 = m枠(槽).窓 Then 戻るべき = True
+            ' Win32 鉄則: 子を隠す前に親を前面へ戻さないと、後ろの別アプリへフォーカスが飛ぶ
+            If 戻るべき And m枠(槽).親窓 <> 0 And IsWindow(m枠(槽).親窓) <> 0 Then
+                SetForegroundWindow m枠(槽).親窓
+            End If
+            ShowWindow m枠(槽).窓, TB_SW_HIDE
         End If
-        ShowWindow m枠(槽).窓, TB_SW_HIDE
         If 空に戻す And m枠(槽).中身 <> 0 Then
             呼ぶ1 m枠(槽).中身, TB_VT_WV2_NAVIGATE, StrPtr("about:blank")
         End If
@@ -548,6 +570,7 @@ Public Sub 完全に片付ける()
     On Error GoTo 0
     m常駐時刻 = 0
     m常駐中 = False
+    m即予約 = False
     For 槽 = TB_MAX_DEPTH To 0 Step -1
         If m枠(槽).親窓 <> 0 And IsWindow(m枠(槽).親窓) <> 0 Then
             EnableWindow m枠(槽).親窓, 1
@@ -581,6 +604,8 @@ Private Sub 枠を片付ける(ByVal 槽 As Long)
     取っ手解放 m枠(槽).閉じる取っ手, m枠(槽).閉じる表
     取っ手解放 m枠(槽).便り取っ手, m枠(槽).便り表
     Set m枠(槽).届いた = Nothing
+    m枠(槽).親窓 = 0
+    m枠(槽).作成オーナー = 0
 End Sub
 
 ' ============================================================
@@ -631,7 +656,7 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
                 切 = InStr(行(番号), vbTab)
                 If 切 > 0 Then
                     鍵 = Left$(行(番号), 切 - 1)
-                    値 = Replace(Replace(Mid$(行(番号), 切 + 1), Chr$(31), vbLf), Chr$(30), vbTab)
+                    値 = Replace(Replace(Mid$(行(番号), 切 + 1), Chr$(31), vbCrLf), Chr$(30), vbTab)
                     If Left$(鍵, 2) = "__" Then
                         補足(鍵) = 値
                     Else
@@ -645,6 +670,11 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
             End If
             SetCursor LoadCursorW(0, TB_IDC_ARROW)
             If Not 返事 Is Nothing Then
+                If 返事.Exists("__caption") Then
+                    If m枠(槽).窓 <> 0 And IsWindow(m枠(槽).窓) <> 0 Then
+                        SetWindowTextW m枠(槽).窓, StrPtr(CStr(返事("__caption")))
+                    End If
+                End If
                 If 返事.Exists("__ime") Then
                     IMEを合わせる m枠(槽).窓, CStr(返事("__ime"))
                     返事.Remove "__ime"
@@ -795,8 +825,8 @@ Private Function 窓を用意する(ByVal 槽 As Long, ByVal アドレス As Str
         Set m枠(槽).届いた = New Collection
     End If
 
-    ' このスロットに温めてある窓を再利用（2回目以降は超高速）
-    If m枠(槽).窓 <> 0 And IsWindow(m枠(槽).窓) <> 0 And m枠(槽).操作 <> 0 And m枠(槽).中身 <> 0 And m置き場 = 置き場 And m前の口 = 口 Then
+    ' このスロットに温めてある窓を再利用（2回目以降は超高速。マルチブック切替時はオーナー一致を確認）
+    If m枠(槽).窓 <> 0 And IsWindow(m枠(槽).窓) <> 0 And m枠(槽).操作 <> 0 And m枠(槽).中身 <> 0 And m置き場 = 置き場 And m前の口 = 口 And m枠(槽).作成オーナー = オーナー Then
         SetWindowTextW m枠(槽).窓, StrPtr(題)
         SetWindowPos m枠(槽).窓, 0, 左, 上, 外幅, 外高, TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE
         窓dpi = GetDpiForWindow(m枠(槽).窓)
@@ -843,7 +873,7 @@ Private Function 窓を用意する(ByVal 槽 As Long, ByVal アドレス As Str
     窓dpi = GetDpiForWindow(m枠(槽).窓)
     If 窓dpi > 0 And 窓dpi <> dpi Then
         dpi = 窓dpi
-        外寸を計算 幅, 高さ, dpi, 外幅, 外高
+        外寸を計算 幅, 高さ, dpi, 外幅, 外高, 基準高
         SetWindowPos m枠(槽).窓, 0, 左, 上, 外幅, 外高, TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE
     End If
     内寸を厳密補正 槽, 幅, 高さ, dpi
@@ -906,6 +936,7 @@ Private Function 窓を作る(ByVal 槽 As Long, ByVal 題 As String, ByVal 左 
         最後の誤り = "CreateWindowExW 失敗"
         Exit Function
     End If
+    m枠(槽).作成オーナー = オーナー
     SetWindowPos m枠(槽).窓, 0, 0, 0, 0, 0, TB_SWP_NOMOVE Or &H1 Or TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE Or TB_SWP_FRAMECHANGED
     窓を作る = True
 End Function
@@ -952,6 +983,10 @@ Public Function Turbo_WndProc(ByVal 窓 As LongPtr, ByVal 知らせ As Long, ByV
 End Function
 
 Private Sub 閉じ要求を受ける(ByVal 槽 As Long, ByVal 直破棄 As Boolean)
+    If Not m枠(槽).実行中 And m枠(槽).再利用 Then
+        窓を隠して親へ戻す 槽, False
+        Exit Sub
+    End If
     If m枠(槽).再利用 Then
         If Len(m枠(槽).窓口) > 0 Then
             If m枠(槽).届いた Is Nothing Then Set m枠(槽).届いた = New Collection
@@ -1034,13 +1069,13 @@ Private Function 器を探す() As String
         レジストリ読む TB_HKEY_LOCAL_MACHINE, "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\" & TB_WV2_GUID, "location", 場所
         If Len(場所) = 0 Then 場所 = Environ$("ProgramFiles(x86)") & "\Microsoft\EdgeWebView\Application"
         候補 = 場所 & "\" & 版 & "\EBWebView\x64\EmbeddedBrowserWebView.dll"
-        If Len(Dir$(候補)) > 0 Then 器を探す = 候補: Exit Function
+        If ファイル存在(候補) Then 器を探す = 候補: Exit Function
     End If
     If レジストリ読む(TB_HKEY_CURRENT_USER, "Software\Microsoft\EdgeUpdate\Clients\" & TB_WV2_GUID, "pv", 版) Then
         レジストリ読む TB_HKEY_CURRENT_USER, "Software\Microsoft\EdgeUpdate\Clients\" & TB_WV2_GUID, "location", 場所
         If Len(場所) = 0 Then 場所 = Environ$("LOCALAPPDATA") & "\Microsoft\EdgeWebView\Application"
         候補 = 場所 & "\" & 版 & "\EBWebView\x64\EmbeddedBrowserWebView.dll"
-        If Len(Dir$(候補)) > 0 Then 器を探す = 候補
+        If ファイル存在(候補) Then 器を探す = 候補
     End If
 End Function
 
@@ -1193,6 +1228,15 @@ Public Function Turbo_InvokeMsg(ByVal 己 As LongPtr, ByVal 送り手 As LongPtr
         CoTaskMemFree 番地
         If m枠(槽).届いた Is Nothing Then Set m枠(槽).届いた = New Collection
         m枠(槽).届いた.Add 文字
+        ' モードレス常駐中（スロット0）は OnTime の最大 1 秒待ちをせず即処理予約する
+        If m常駐中 Then
+            If 槽 = 0 And Not m即予約 Then
+                m即予約 = True
+                On Error Resume Next
+                Application.OnTime Now, "'" & ThisWorkbook.Name & "'!TurboWV2.常駐を即さばく"
+                On Error GoTo 0
+            End If
+        End If
     End If
 End Function
 
@@ -1456,6 +1500,25 @@ Private Function 経過秒(ByVal 始 As Double) As Double
     If 経過秒 < 0 Then 経過秒 = 経過秒 + 86400#
 End Function
 
+' --- Unicode 対応・呼び出し元の Dir$ を壊さない存在確認 ---
+Private Function ファイル存在(ByVal パス As String) As Boolean
+    Dim 属 As Long
+    If Len(パス) = 0 Then Exit Function
+    属 = GetFileAttributesW(StrPtr(パス))
+    If 属 <> -1 Then
+        If (属 And 16) = 0 Then ファイル存在 = True
+    End If
+End Function
+
+Private Function フォルダ存在(ByVal パス As String) As Boolean
+    Dim 属 As Long
+    If Len(パス) = 0 Then Exit Function
+    属 = GetFileAttributesW(StrPtr(パス))
+    If 属 <> -1 Then
+        If (属 And 16) <> 0 Then フォルダ存在 = True
+    End If
+End Function
+
 ' --- 自動テスト用の受け渡し口（%TEMP%\turbo_test）---
 Private Function 試しの所() As String
     試しの所 = Environ$("TEMP") & "\turbo_test"
@@ -1465,7 +1528,7 @@ Private Function 試しの値を読む(ByVal 名 As String) As String
     Dim 先 As String, 番 As Integer, 行 As String
     On Error GoTo 無し
     先 = 試しの所() & "\" & 名 & ".txt"
-    If Len(Dir$(先)) = 0 Then Exit Function
+    If Not ファイル存在(先) Then Exit Function
     番 = FreeFile
     Open 先 For Input As #番
     If Not EOF(番) Then Line Input #番, 行
@@ -1477,7 +1540,7 @@ End Function
 Private Sub 試しに書く(ByVal 名 As String, ByVal 値 As String)
     Dim 番 As Integer
     On Error GoTo 無し
-    If Len(Dir$(試しの所(), vbDirectory)) = 0 Then Exit Sub
+    If Not フォルダ存在(試しの所()) Then Exit Sub
     番 = FreeFile
     Open 試しの所() & "\" & 名 & ".txt" For Output As #番
     Print #番, 値

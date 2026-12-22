@@ -478,6 +478,52 @@ def _paren_end(code, open_idx):
     return -1
 
 
+def _extract_option_compare(code):
+    """ソース先頭の Option Compare Text / Binary を抽出する（無ければ空文字）"""
+    for ln in (code or '').splitlines():
+        m = re.match(r'^\s*Option\s+Compare\s+(Text|Binary)\b', ln, re.I)
+        if m:
+            return f'Option Compare {m.group(1).capitalize()}'
+    return ''
+
+
+def _replace_paren_call(expr, head_rx, handler, tail_rx=None):
+    """ネスト括弧対応で head_rx(...)[tail_rx] を安全に置換する"""
+    rx = re.compile(head_rx, re.I)
+    trx = re.compile(tail_rx, re.I) if tail_rx else None
+    out = []
+    pos = 0
+    while pos < len(expr):
+        m = rx.search(expr, pos)
+        if not m:
+            out.append(expr[pos:])
+            break
+        open_idx = m.end() - 1
+        close_idx = _paren_end(expr, open_idx)
+        if close_idx < 0:
+            out.append(expr[pos:m.end()])
+            pos = m.end()
+            continue
+        end_idx = close_idx + 1
+        tm = None
+        if trx is not None:
+            tm = trx.match(expr, end_idx)
+            if not tm:
+                out.append(expr[pos:m.end()])
+                pos = m.end()
+                continue
+            end_idx = tm.end()
+        rep = handler(m, expr[open_idx + 1:close_idx], tm)
+        if rep is None:
+            out.append(expr[pos:m.end()])
+            pos = m.end()
+            continue
+        out.append(expr[pos:m.start()])
+        out.append(rep)
+        pos = end_idx
+    return ''.join(out)
+
+
 def parse_form_code(code):
     """UserForm のコード → (decls: [str], procs: {name: {'vis','kind','params','ret','body'}}, has_option_explicit: bool)"""
     logical = _join_logical_lines((code or '').splitlines())
@@ -910,13 +956,13 @@ _TURBO_CSS = r'''<style>
 * { box-sizing: border-box; }
 html, body {
   margin: 0; padding: 0; overflow: clip;
-  width: @W@px; height: @H@px;
+  width: 100%; height: 100%;
   font-family: "Yu Gothic UI", "Meiryo UI", "MS UI Gothic", sans-serif;
   font-size: 12px; color: #000; background: @BG@;
   user-select: none;
 }
 .tb-form {
-  position: relative; width: @W@px; height: @H@px;
+  position: relative; width: 100%; height: 100%;
   background: @BG@; overflow: clip;
 }
 .tb-ctl { position: absolute; font-family: inherit; font-size: 12px; }
@@ -1043,6 +1089,102 @@ textarea.tb-txt { resize: none; line-height: 1.3; padding: 3px 5px; }
 }
 </style>'''
 
+# テーマ定義（全テーマのアクセント・アクティブタブ・選択行で WCAG AA 4.5:1 以上を保証）
+_TURBO_TINT_CSS = '''
+  body, .tb-form { background: @BG@; color: #0f172a; }
+  .tb-txt, .tb-lb, .tb-cmb, .tb-cmb-edit { border: 1px solid @LINE@; border-radius: 5px; background: #fff; color: #0f172a; }
+  .tb-txt:focus, .tb-lb:focus, .tb-cmb:focus, .tb-cmb-edit:focus-within { border-color: @ACC@; box-shadow: inset 0 0 0 1px @ACC@; }
+  .tb-btn {
+    border: 1px solid @LINE@; border-radius: 6px; font-weight: 700; color: #0f172a;
+    background: linear-gradient(180deg, #f4f6f9 0%, #d4dae3 100%);
+    box-shadow: 0 2px 0 @SHADE@, inset 0 1px 0 rgba(255,255,255,0.85);
+  }
+  .tb-btn:hover:not(:disabled) { border-color: @ACC@; background: linear-gradient(180deg, #ffffff 0%, @HOVER@ 100%); }
+  .tb-btn:active:not(:disabled) { background: @HOVER@; box-shadow: inset 0 2px 3px rgba(15,23,42,0.22); }
+  .tb-btn.default-btn { border: 1.5px solid @DARK@; background: linear-gradient(180deg, @ACC@ 0%, @DARK@ 100%); color: #fff; }
+  .tb-btn.tb-tgl[aria-pressed="true"]:not([data-dyn-bg="1"]) { background: @ACC@; border-color: @DARK@; color: #fff; box-shadow: inset 0 1px 3px rgba(0,0,0,0.32); }
+  .tb-lb-row.sel, .tb-cmb-opt:hover, .tb-cmb-opt.sel { background: @ACC@; color: #fff; }
+  .tb-cmb-arrow { border-left-color: @LINE@; background: linear-gradient(180deg, #f8f9fa 0%, @TAB@ 100%); color: #0f172a; }
+  .tb-cmb-pop { border-color: @LINE@; background: #fff; color: #0f172a; }
+  .tb-frm { border-color: @LINE@; border-radius: 6px; }
+  .tb-frm-cap { background: @BG@; color: #0f172a; }
+  .tb-mp, .tb-ts { border-color: @LINE@; background: rgba(255,255,255,0.28); }
+  .tb-mp.notabs { border-color: @LINE@; background: rgba(255,255,255,0.55); }
+  .tb-mp-tabs, .tb-ts-bar { border-bottom-color: @LINE@; }
+  .tb-mp-tab, .tb-ts-tab { border-color: @LINE@; border-radius: 5px 5px 0 0; background: @TAB@; color: #0f172a; }
+  .tb-mp-tab.active, .tb-ts-tab.active { background: @ACC@; border-color: @DARK@; color: #fff; font-weight: 700; }
+  .tb-lbl, .tb-chk, .tb-opt { color: #0f172a; }
+'''
+
+
+def _make_tint_theme(bg, line, shade, tab, acc, dark, hover):
+    css = _TURBO_TINT_CSS
+    for k, v in (('@BG@', bg), ('@LINE@', line), ('@SHADE@', shade), ('@TAB@', tab),
+                 ('@ACC@', acc), ('@DARK@', dark), ('@HOVER@', hover)):
+        css = css.replace(k, v)
+    return {'css': css, 'meta': {'bg': bg, 'acc': acc, 'dark': dark, 'fg': '#fff', 'tab': tab, 'tab_fg': '#0f172a'}}
+
+
+_TURBO_THEMES = {
+    'standard': {'css': '', 'meta': {}},
+    'compact': {
+        'css': '''
+  body, .tb-form { background: #fff; font-size: 11px; color: #0f172a; }
+  .tb-ctl { font-size: 11px; }
+  .tb-txt, .tb-lb, .tb-cmb, .tb-cmb-edit { border-color: #9ca3af; border-radius: 2px; }
+  .tb-btn { border-radius: 2px; border-color: #9ca3af; background: #f3f4f6; font-weight: 600; color: #0f172a; }
+  .tb-btn.default-btn { background: #1d4ed8; border-color: #1e3a8a; color: #fff; }
+  .tb-btn.tb-tgl[aria-pressed="true"]:not([data-dyn-bg="1"]) { background: #1d4ed8; border-color: #1e3a8a; color: #fff; }
+  .tb-lb-row.sel, .tb-cmb-opt:hover, .tb-cmb-opt.sel { background: #1d4ed8; color: #fff; }
+  .tb-frm { border-color: #9ca3af; border-radius: 2px; }
+  .tb-frm-cap { background: #fff; }
+  .tb-mp, .tb-ts { border-color: #9ca3af; }
+  .tb-mp-tab, .tb-ts-tab { border-color: #9ca3af; background: #f3f4f6; color: #0f172a; border-radius: 2px 2px 0 0; }
+  .tb-mp-tab.active, .tb-ts-tab.active { background: #1d4ed8; border-color: #1e3a8a; color: #fff; }
+''',
+        'meta': {'bg': '#ffffff', 'acc': '#1d4ed8', 'dark': '#1e3a8a', 'fg': '#fff', 'tab': '#f3f4f6', 'tab_fg': '#0f172a'},
+    },
+    'calm': _make_tint_theme('#f6f4ef', '#a8a29e', '#d6d3d1', '#e7e5e4', '#0f766e', '#115e59', '#ccfbf1'),
+    'modern': _make_tint_theme('#d9e1ee', '#64748b', '#94a3b8', '#b8c4d9', '#4f46e5', '#312e81', '#dbe4ff'),
+    'blue': _make_tint_theme('#d3e2f3', '#4f6d8f', '#8aa6c4', '#b0c8e4', '#1d5fb4', '#0f3b7a', '#dbeafe'),
+    'wine': _make_tint_theme('#ead9dd', '#7f5a64', '#a98891', '#cfb0b8', '#8b1e3f', '#5b0f2a', '#f6dde4'),
+    'green': _make_tint_theme('#d5e8da', '#4f7a5c', '#8fb59b', '#b3d2bc', '#1f7a4a', '#0f4d2d', '#dcf5e4'),
+    'purple': _make_tint_theme('#e4daf0', '#6e5a8a', '#a493bf', '#c9bbdf', '#7e22ce', '#4c1285', '#efe4fa'),
+    'brown': _make_tint_theme('#e3d3c2', '#7a5c44', '#a88a70', '#c9b09a', '#6f4e37', '#432c1b', '#f3e3d2'),
+    'cream': _make_tint_theme('#f1e8cf', '#8a7a4f', '#b8a874', '#dccf9f', '#8f5910', '#5e3807', '#fbefc9'),
+    'dark': {
+        'css': '''
+  body, .tb-form { background: #1b2433; color: #f1f5f9; color-scheme: dark; }
+  .tb-txt, .tb-lb, .tb-cmb, .tb-cmb-edit { border: 1px solid #7b8ba5; border-radius: 5px; background: #0d131d; color: #f8fafc; }
+  .tb-txt:focus, .tb-lb:focus, .tb-cmb:focus, .tb-cmb-edit:focus-within { border-color: #38bdf8; box-shadow: inset 0 0 0 1px #38bdf8; }
+  .tb-cmb-inp { color: #f8fafc; }
+  .tb-cmb-arrow { border-left-color: #7b8ba5; background: linear-gradient(180deg, #475569 0%, #364152 100%); color: #f8fafc; }
+  .tb-cmb-pop { border-color: #7b8ba5; background: #0d131d; color: #f8fafc; }
+  .tb-btn {
+    border: 1px solid #94a3b8; border-radius: 6px; font-weight: 700; color: #f8fafc;
+    background: linear-gradient(180deg, #475569 0%, #364152 100%);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.16);
+  }
+  .tb-btn:hover:not(:disabled) { border-color: #38bdf8; background: linear-gradient(180deg, #56667d 0%, #435068 100%); }
+  .tb-btn:active:not(:disabled) { background: #2a3445; box-shadow: inset 0 1px 3px rgba(0,0,0,0.6); }
+  .tb-btn.default-btn { border: 1px solid #7dd3fc; background: linear-gradient(180deg, #38bdf8 0%, #0ea5e9 100%); color: #06202e; }
+  .tb-btn.tb-tgl[aria-pressed="true"]:not([data-dyn-bg="1"]) { background: #38bdf8; border-color: #7dd3fc; color: #06202e; }
+  .tb-lb-row.sel, .tb-cmb-opt:hover, .tb-cmb-opt.sel { background: #38bdf8; color: #06202e; font-weight: 700; }
+  .tb-frm { border-color: #7b8ba5; border-radius: 6px; }
+  .tb-frm-cap { background: #1b2433; color: #f1f5f9; }
+  .tb-mp, .tb-ts { border-color: #7b8ba5; background: rgba(15,23,42,0.35); }
+  .tb-mp.notabs { border-color: #7b8ba5; background: rgba(13,19,29,0.55); }
+  .tb-mp-tabs, .tb-ts-bar { border-bottom-color: #7b8ba5; }
+  .tb-mp-tab, .tb-ts-tab { border-color: #7b8ba5; border-radius: 5px 5px 0 0; background: #2f3b4e; color: #f1f5f9; }
+  .tb-mp-tab.active, .tb-ts-tab.active { background: #38bdf8; border-color: #7dd3fc; color: #06202e; font-weight: 700; }
+  .tb-lbl, .tb-chk, .tb-opt { color: #f1f5f9; }
+  .tb-spin button { border-color: #94a3b8; background: linear-gradient(180deg, #475569, #364152); color: #f8fafc; }
+''',
+        'meta': {'bg': '#1b2433', 'acc': '#38bdf8', 'dark': '#0ea5e9', 'fg': '#06202e', 'tab': '#2f3b4e', 'tab_fg': '#f1f5f9'},
+    },
+}
+_TURBO_THEME_WORDS = ' / '.join(_TURBO_THEMES.keys())
+
 _TURBO_JS = r'''<script>
 (() => {
   'use strict';
@@ -1059,8 +1201,36 @@ _TURBO_JS = r'''<script>
     return document.querySelector('[data-ctl="' + CSS.escape(name) + '"]');
   }
 
+  function parseAnyRgb(str) {
+    const s = String(str || '').trim();
+    const hm = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (hm) {
+      let h = hm[1];
+      if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+    }
+    const rm = s.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?\)/i);
+    if (rm) return [Number(rm[1]), Number(rm[2]), Number(rm[3]), rm[4] === undefined ? 1 : Number(rm[4])];
+    return null;
+  }
+
+  function relLum(rgb) {
+    const ch = (v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); };
+    return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2]);
+  }
+
+  function autoContrast(el, bgStr) {
+    const theme = document.body.dataset.theme || 'standard';
+    if (theme === 'standard' || !el) return;
+    if (el.dataset.dynFg === '1') return;
+    const rgb = parseAnyRgb(bgStr);
+    if (!rgb || rgb[3] <= 0.1) return;
+    el.style.color = relLum(rgb) > 0.42 ? '#0f172a' : '#ffffff';
+  }
+
   function collectState() {
     const pairs = [];
+    const optGroups = new Map();
     for (const el of document.querySelectorAll('[data-ctl]')) {
       const name = el.dataset.ctl;
       const kind = el.dataset.kind;
@@ -1084,13 +1254,18 @@ _TURBO_JS = r'''<script>
       } else if (kind === 'ToggleButton') {
         pairs.push([name, el.getAttribute('aria-pressed') === 'true' ? '1' : '0']);
       } else if (kind === 'OptionButton') {
+        const grp = el.dataset.group || name;
+        if (!optGroups.has(grp)) optGroups.set(grp, '');
         const inp = el.querySelector('input');
-        if (inp && inp.checked) pairs.push([el.dataset.group || name, name]);
+        if (inp && inp.checked) optGroups.set(grp, name);
       } else if (kind === 'MultiPage' || kind === 'TabStrip') {
         pairs.push([name, String(el.dataset.page ?? '0')]);
       } else if (kind === 'SpinButton') {
         pairs.push([name, String(el.dataset.val ?? '0')]);
       }
+    }
+    for (const [grp, val] of optGroups.entries()) {
+      pairs.push([grp, val]);
     }
     return pairs;
   }
@@ -1269,6 +1444,7 @@ _TURBO_JS = r'''<script>
         el.appendChild(o);
       });
       if (prev && arr.some(x => String(x).split('\t')[0] === prev)) el.value = prev;
+      else el.selectedIndex = -1;
     } else {
       const inp = el.querySelector('.tb-cmb-inp');
       const cur = inp ? inp.value : '';
@@ -1380,8 +1556,13 @@ _TURBO_JS = r'''<script>
       const inp = el.querySelector('.tb-cmb-inp'); if (inp) inp.readOnly = lk;
     } else if (p === 'backcolor') {
       el.style.background = s || '';
+      el.dataset.dynBg = s ? '1' : '';
+      if (s && (el.dataset.kind === 'CommandButton' || el.dataset.kind === 'ToggleButton' || el.dataset.kind === 'Label')) {
+        autoContrast(el, s);
+      }
     } else if (p === 'forecolor') {
       el.style.color = s || '';
+      el.dataset.dynFg = s ? '1' : '';
     } else if (p === 'font.bold') {
       el.style.fontWeight = (s === '1' || s.toLowerCase() === 'true') ? '700' : '400';
     } else if (p === 'font.italic') {
@@ -1624,6 +1805,23 @@ _TURBO_JS = r'''<script>
           }
           return;
         }
+        if (kind === 'ListBox' && (!want || !want.includes(e.keyCode)) && (e.keyCode === 33 || e.keyCode === 34 || e.keyCode === 35 || e.keyCode === 36)) {
+          const n = (el._items || []).length;
+          if (n > 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            const cur = parseInt(el.dataset.idx ?? '-1', 10);
+            const rowEl = el.querySelector('.tb-lb-row');
+            const pageStep = Math.max(1, Math.floor((el.clientHeight || 120) / ((rowEl && rowEl.offsetHeight) || 18)));
+            let nxt = cur;
+            if (e.keyCode === 36) nxt = 0;
+            else if (e.keyCode === 35) nxt = n - 1;
+            else if (e.keyCode === 33) nxt = Math.max(0, cur - pageStep);
+            else if (e.keyCode === 34) nxt = Math.min(n - 1, cur + pageStep);
+            if (nxt !== cur) selectListBox(el, nxt, true);
+          }
+          return;
+        }
         if (want && !want.includes(e.keyCode)) return;
         e.preventDefault();
         e.stopPropagation();
@@ -1633,12 +1831,19 @@ _TURBO_JS = r'''<script>
     } else if (kind === 'ListBox') {
       el.addEventListener('keydown', e => {
         if (el.disabled || el.getAttribute('aria-disabled') === 'true') return;
-        if (e.keyCode === 38 || e.keyCode === 40) {
+        if (e.keyCode === 38 || e.keyCode === 40 || e.keyCode === 33 || e.keyCode === 34 || e.keyCode === 35 || e.keyCode === 36) {
           e.preventDefault();
           const n = (el._items || []).length;
           if (!n) return;
+          const rowEl = el.querySelector('.tb-lb-row');
+          const pageStep = Math.max(1, Math.floor((el.clientHeight || 120) / ((rowEl && rowEl.offsetHeight) || 18)));
           let cur = parseInt(el.dataset.idx ?? '-1', 10);
-          cur = e.keyCode === 40 ? Math.min(n - 1, cur + 1) : Math.max(0, cur - 1);
+          if (e.keyCode === 40) cur = Math.min(n - 1, cur + 1);
+          else if (e.keyCode === 38) cur = Math.max(0, cur - 1);
+          else if (e.keyCode === 36) cur = 0;
+          else if (e.keyCode === 35) cur = n - 1;
+          else if (e.keyCode === 33) cur = Math.max(0, cur - pageStep);
+          else if (e.keyCode === 34) cur = Math.min(n - 1, cur + pageStep);
           selectListBox(el, cur, true);
         }
       });
@@ -1694,11 +1899,11 @@ _TURBO_JS = r'''<script>
     if (e.key === 'Escape') {
       if (activeCmb) { closeCmbPop(); return; }
       const cancelBtn = document.querySelector('[data-cancel="1"]');
-      if (cancelBtn && cancelBtn.dataset.click) sendEvent(cancelBtn.dataset.click);
+      if (cancelBtn && cancelBtn.dataset.click && !cancelBtn.disabled && cancelBtn.offsetParent !== null) sendEvent(cancelBtn.dataset.click);
       else post('TURBO:' + nonce + ':CLOSE');
     } else if (e.key === 'Enter' && (!e.target || e.target.tagName !== 'TEXTAREA' && e.target.tagName !== 'BUTTON')) {
       const defBtn = document.querySelector('[data-default="1"]');
-      if (defBtn && defBtn.dataset.click && !defBtn.disabled) {
+      if (defBtn && defBtn.dataset.click && !defBtn.disabled && defBtn.offsetParent !== null) {
         e.preventDefault();
         sendEvent(defBtn.dataset.click);
       }
@@ -1731,8 +1936,21 @@ _TURBO_JS = r'''<script>
     const effBg = (el) => {
       let cur = el;
       while (cur) {
-        const c = parseRgb(getComputedStyle(cur).backgroundColor);
+        const cs = getComputedStyle(cur);
+        const c = parseRgb(cs.backgroundColor);
         if (c && c[3] > 0.1) return c;
+        const bi = cs.backgroundImage || '';
+        if (bi && bi !== 'none') {
+          const matches = bi.match(/rgba?\([^)]+\)/g);
+          if (matches && matches.length) {
+            let sr = 0, sg = 0, sb = 0, cnt = 0;
+            for (const m of matches) {
+              const gc = parseRgb(m);
+              if (gc && gc[3] > 0.1) { sr += gc[0]; sg += gc[1]; sb += gc[2]; cnt++; }
+            }
+            if (cnt > 0) return [Math.round(sr / cnt), Math.round(sg / cnt), Math.round(sb / cnt), 1];
+          }
+        }
         cur = cur.parentElement;
       }
       return [240, 240, 240, 1];
@@ -1779,7 +1997,7 @@ _TURBO_JS = r'''<script>
           accels.get(acc).push(el.dataset.ctl);
         }
       }
-      if (kind === 'Label' || kind === 'CommandButton' || kind === 'CheckBox' || kind === 'OptionButton') {
+      if (kind === 'Label' || kind === 'CommandButton' || kind === 'ToggleButton' || kind === 'CheckBox' || kind === 'OptionButton') {
         const txt = (el.textContent || '').trim();
         if (txt) {
           if (el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 3) {
@@ -1790,7 +2008,7 @@ _TURBO_JS = r'''<script>
               sh: el.scrollHeight, ch: el.clientHeight,
             });
           }
-          if (!el.disabled) {
+          if (!el.disabled && el.getAttribute('aria-disabled') !== 'true') {
             const fg = parseRgb(getComputedStyle(el).color);
             const bg = effBg(el);
             if (fg && bg) {
@@ -1800,6 +2018,34 @@ _TURBO_JS = r'''<script>
               }
             }
           }
+        }
+      }
+    }
+
+    // タブ見出し・ListBox 選択行のコントラスト監査（白飛び・同色化の自動検出）
+    for (const tabEl of document.querySelectorAll('.tb-mp-tab, .tb-ts-tab')) {
+      if (!isVis(tabEl)) continue;
+      const txt = (tabEl.textContent || '').trim();
+      if (!txt) continue;
+      const fg = parseRgb(getComputedStyle(tabEl).color);
+      const bg = effBg(tabEl);
+      if (fg && bg) {
+        const cr = contrast(fg, bg);
+        if (cr < 4.5) {
+          const par = tabEl.closest('[data-ctl]');
+          low_contrast.push({ name: (par ? par.dataset.ctl : 'tab') + ':' + txt, ratio: Math.round(cr * 100) / 100 });
+        }
+      }
+    }
+    for (const selRow of document.querySelectorAll('.tb-lb-row.sel')) {
+      if (!isVis(selRow)) continue;
+      const fg = parseRgb(getComputedStyle(selRow).color);
+      const bg = effBg(selRow);
+      if (fg && bg) {
+        const cr = contrast(fg, bg);
+        if (cr < 4.5) {
+          const par = selRow.closest('[data-ctl]');
+          low_contrast.push({ name: (par ? par.dataset.ctl : 'list') + ':selected', ratio: Math.round(cr * 100) / 100 });
         }
       }
     }
@@ -1855,6 +2101,16 @@ _TURBO_JS = r'''<script>
       focused,
     };
   };
+  if (document.body.dataset.theme && document.body.dataset.theme !== 'standard') {
+    for (const el of document.querySelectorAll('.tb-btn, .tb-lbl')) {
+      if (el.style.background && !el.style.color) {
+        el.dataset.dynBg = '1';
+        autoContrast(el, el.style.background);
+      } else if (el.style.color) {
+        el.dataset.dynFg = '1';
+      }
+    }
+  }
   window.__turboReady = true;
 
   // 同期 READY 通知（ビューポート実寸を添えて送り、表示前に DPI/TextScaleFactor を完全一致させる）
@@ -1913,14 +2169,20 @@ def _ctl_style(c):
             st.append(f'background:{bc}')
     if c.get('visible') is False:
         st.append('display:none')
+    if c.get('enabled') is False and kind in ('ListBox', 'SpinButton', 'CheckBox', 'OptionButton', 'Frame', 'ComboBox'):
+        st.append('opacity:0.55;pointer-events:none')
     return ';'.join(st)
 
 
-def build_turbo_html(title, info, controls, event_meta):
+def build_turbo_html(title, info, controls, event_meta, theme=None):
     """WebView2 専用・100% 等倍のクリーン HTML を生成する"""
     w = max(120, _px(info.get('inside_width') or info.get('width') or 300))
     h = max(60, _px(info.get('inside_height') or info.get('height') or 200))
     bg = info.get('back_color') or '#f0f0f0'
+    t_key = (theme or 'standard').strip().lower()
+    if t_key not in _TURBO_THEMES:
+        t_key = 'standard'
+    t_css = _TURBO_THEMES[t_key]['css']
 
     children_of = {}
     top_level = []
@@ -2044,8 +2306,8 @@ def build_turbo_html(title, info, controls, event_meta):
             return (
                 f'<div class="{cls}" data-ctl="{_esc(name)}" data-kind="SpinButton" data-val="{vl}" '
                 f'data-min="{mn}" data-max="{mx}" data-step="{sc}"{ev} style="{style}">'
-                f'<button type="button" data-spin="{s1}" tabindex="-1">{b1}</button>'
-                f'<button type="button" data-spin="{s2}" tabindex="-1">{b2}</button></div>'
+                f'<button type="button" data-spin="{s1}" tabindex="-1"{dis}>{b1}</button>'
+                f'<button type="button" data-spin="{s2}" tabindex="-1"{dis}>{b2}</button></div>'
             )
         if kind == 'Frame':
             # <fieldset>/<legend> は子要素の絶対座標原点をずらすため、座標原点が完全一致する div + span にする
@@ -2091,12 +2353,15 @@ def build_turbo_html(title, info, controls, event_meta):
 
     body_html = '\n'.join(filter(None, (_render_ctl(c) for c in top_level)))
     css = _TURBO_CSS.replace('@BG@', bg).replace('@W@', str(w)).replace('@H@', str(h))
+    if t_css:
+        css = css.replace('</style>', f'/* テーマ: {t_key} */\n{t_css}\n</style>')
+    theme_attr = f' data-theme="{_esc(t_key)}"' if t_key != 'standard' else ''
     form_dbl = event_meta.get('__form__', {}).get('dbl')
     form_attr = f' data-dbl="{_esc(form_dbl)}"' if form_dbl else ''
     return (
         '<!DOCTYPE html>\n<html lang="ja">\n<head>\n<meta charset="UTF-8">\n'
         f'<title>{_esc(title, False)}</title>\n{css}\n</head>\n'
-        f'<body data-width="{w}" data-height="{h}">\n'
+        f'<body data-width="{w}" data-height="{h}"{theme_attr}>\n'
         f'<div class="tb-form"{form_attr}>\n{body_html}\n</div>\n{_TURBO_JS}\n</body>\n</html>\n'
     ), w, h
 
@@ -2199,13 +2464,26 @@ def _translate_stmt(stmt, ctx):
         ctx['aliases'].add(vname.lower())
         return lead + f'{vname} = CStr({ex})'
 
-    # 4. Me.Controls(expr).Prop = rhs または エイリアス変数.Prop = rhs（Value / Text も対応）
-    m_dyn = re.match(rf'(?i)^(?:{form_pre}\s*\.\s*)?Controls\s*\((.+?)\)\s*\.\s*{_DYN_PROP_RX}\s*=\s*(.+)$', s)
-    if m_dyn:
-        nm_ex = _translate_expr(m_dyn.group(1).strip(), ctx)
-        pn = _norm_prop(m_dyn.group(2))
-        rhs = _translate_expr(m_dyn.group(4).strip(), ctx)
-        return lead + _emit_dyn_prop_write(f'CStr({nm_ex})', pn, rhs)
+    # 4. Me.Controls(expr).Prop / .SetFocus または エイリアス変数.Prop / .SetFocus（ネスト括弧・Value / Text 対応）
+    m_dyn_hd = re.match(rf'(?i)^(?:{form_pre}\s*\.\s*)?Controls\s*\(', s)
+    if m_dyn_hd:
+        op = m_dyn_hd.end() - 1
+        cp = _paren_end(s, op)
+        if cp > op:
+            after_c = s[cp + 1:]
+            if re.fullmatch(r'(?i)\s*\.\s*SetFocus\s*', after_c):
+                nm_ex = _translate_expr(s[op + 1:cp].strip(), ctx)
+                return lead + f'TB_差分("__focus") = CStr({nm_ex})'
+            m_dp = re.match(rf'(?i)^\s*\.\s*{_DYN_PROP_RX}\s*=\s*(.+)$', after_c)
+            if m_dp:
+                nm_ex = _translate_expr(s[op + 1:cp].strip(), ctx)
+                pn = _norm_prop(m_dp.group(1))
+                rhs = _translate_expr(m_dp.group(3).strip(), ctx)
+                return lead + _emit_dyn_prop_write(f'CStr({nm_ex})', pn, rhs)
+
+    m_al_sf = re.match(r'(?i)^(\w+)\s*\.\s*SetFocus\s*$', s)
+    if m_al_sf and m_al_sf.group(1).lower() in ctx['aliases']:
+        return lead + f'TB_差分("__focus") = CStr({m_al_sf.group(1)})'
 
     m_al = re.match(rf'(?i)^(\w+)\s*\.\s*{_DYN_PROP_RX}\s*=\s*(.+)$', s)
     if m_al and m_al.group(1).lower() in ctx['aliases']:
@@ -2275,13 +2553,18 @@ def _translate_stmt(stmt, ctx):
                 m_add = re.match(r'(?i)^\.\s*AddItem\s+(.+)$', rest)
                 if m_add:
                     raw_arg = m_add.group(1).strip()
+                    if raw_arg.startswith('(') and _paren_end(raw_arg, 0) == len(raw_arg) - 1:
+                        raw_arg = raw_arg[1:-1]
                     add_parts = _split_top_sep(raw_arg, ',')
-                    arg0 = _translate_expr(add_parts[0], ctx)
+                    arg0 = _translate_expr(add_parts[0].strip(), ctx)
+                    if len(add_parts) >= 2 and add_parts[1].strip():
+                        arg1 = _translate_expr(add_parts[1].strip(), ctx)
+                        return lead + f'{name}_並び = TB_足す({name}_並び, {arg0}, {arg1}): TB_差分("{name}.__list") = {name}_並び'
                     return lead + f'{name}_並び = TB_足す({name}_並び, {arg0}): TB_差分("{name}.__list") = {name}_並び'
                 m_rem = re.match(r'(?i)^\.\s*RemoveItem\s+(.+)$', rest)
                 if m_rem:
                     arg = _translate_expr(m_rem.group(1), ctx)
-                    return lead + f'{name}_並び = TB_外す({name}_並び, {arg}): TB_差分("{name}.__list") = {name}_並び'
+                    return lead + f'TB_行を外す {name}_並び, {name}_選び, {arg}, "{name}"'
                 m_list_head = re.match(r'(?i)^\.\s*List\s*\(', rest)
                 if m_list_head:
                     open_p = m_list_head.end() - 1
@@ -2336,6 +2619,8 @@ def _translate_stmt(stmt, ctx):
                     grp = ctx['groups'][name]
                     return lead + f'TB_択一書く "{grp}", "{name}", CBool({rhs})'
                 if kind in ('MultiPage', 'TabStrip', 'SpinButton'):
+                    if kind in ('MultiPage', 'TabStrip') and name in ctx.get('page_change_procs', ()):
+                        return lead + f'TB_頁切替 "{name}", CStr({rhs})'
                     return lead + f'TB_値書く "{name}", CStr({rhs})'
                 if kind == 'Label':
                     return lead + f'TB_性質書く "{name}.Caption", CStr({rhs})'
@@ -2382,34 +2667,32 @@ def _translate_expr(expr, ctx):
                 expr = re.sub(rf'(?i)(?<![\w.]){re.escape(cinfo["name"])}\s*\.\s*({pubs_alt})\b', _rep_cpub, expr)
 
     if names_alt:
-        # 1. List(r, c) / List(r) / Selected(i)
-        def _rep_list2(m):
+        # 1. List(r, c) / List(r) / Selected(i)（ネスト括弧対応）
+        def _rep_list(m, arg_str, _tm):
             name = ctx['canon'][m.group(1).lower()]
             if ctx['kinds'][name] not in ('ListBox', 'ComboBox'):
-                return m.group(0)
-            r = _translate_expr(m.group(2), ctx)
-            c = _translate_expr(m.group(3), ctx)
-            return f'TB_列を読む({name}_並び, {r}, {c})'
+                return None
+            parts = _split_top_sep(arg_str, ',')
+            if len(parts) == 2:
+                r = _translate_expr(parts[0].strip(), ctx)
+                c = _translate_expr(parts[1].strip(), ctx)
+                return f'TB_列を読む({name}_並び, {r}, {c})'
+            if len(parts) == 1:
+                r = _translate_expr(parts[0].strip(), ctx)
+                return f'TB_列を読む({name}_並び, {r}, 0)'
+            return None
 
-        def _rep_list1(m):
+        def _rep_sel(m, arg_str, _tm):
             name = ctx['canon'][m.group(1).lower()]
             if ctx['kinds'][name] not in ('ListBox', 'ComboBox'):
-                return m.group(0)
-            r = _translate_expr(m.group(2), ctx)
-            return f'TB_列を読む({name}_並び, {r}, 0)'
-
-        def _rep_sel(m):
-            name = ctx['canon'][m.group(1).lower()]
-            if ctx['kinds'][name] not in ('ListBox', 'ComboBox'):
-                return m.group(0)
-            idx = _translate_expr(m.group(2), ctx)
+                return None
+            idx = _translate_expr(arg_str.strip(), ctx)
             return f'({name}_選び = ({idx}))'
 
-        expr = re.sub(rf'(?i)(?<![\w.])(?:{form_pre}\s*\.\s*)?({names_alt})\s*\.\s*List\s*\(([^,()]+),([^()]+)\)', _rep_list2, expr)
-        expr = re.sub(rf'(?i)(?<![\w.])(?:{form_pre}\s*\.\s*)?({names_alt})\s*\.\s*List\s*\(([^()]+)\)', _rep_list1, expr)
-        expr = re.sub(rf'(?i)(?<![\w.])(?:{form_pre}\s*\.\s*)?({names_alt})\s*\.\s*Selected\s*\(([^()]+)\)', _rep_sel, expr)
+        expr = _replace_paren_call(expr, rf'(?<![\w.])(?:{form_pre}\s*\.\s*)?({names_alt})\s*\.\s*List\s*\(', _rep_list)
+        expr = _replace_paren_call(expr, rf'(?<![\w.])(?:{form_pre}\s*\.\s*)?({names_alt})\s*\.\s*Selected\s*\(', _rep_sel)
 
-        # 2. MultiPage / TabStrip の Pages / Tabs 読み取り（.Count / (k).Index / (k).Caption / (k).Name）
+        # 2. MultiPage / TabStrip の Pages / Tabs 読み取り（.Count / (k).Index / (k).Caption / (k).Name・ネスト括弧対応）
         def _rep_pg_cnt(m):
             name = ctx['canon'][m.group(1).lower()]
             if ctx['kinds'][name] not in ('MultiPage', 'TabStrip'):
@@ -2417,13 +2700,13 @@ def _translate_expr(expr, ctx):
             ctx['use_pages'].add(name)
             return f'TB_件数({name}_頁名)'
 
-        def _rep_pg_prop(m):
+        def _rep_pg_prop(m, arg_str, tm):
             name = ctx['canon'][m.group(1).lower()]
             if ctx['kinds'][name] not in ('MultiPage', 'TabStrip'):
-                return m.group(0)
+                return None
             ctx['use_pages'].add(name)
-            arg = _translate_expr(m.group(2).strip(), ctx)
-            tail = m.group(3).lower()
+            arg = _translate_expr(arg_str.strip(), ctx)
+            tail = tm.group(1).lower()
             if tail == 'index':
                 return f'TB_頁番号({name}_頁名, {arg})'
             if tail == 'name':
@@ -2431,7 +2714,12 @@ def _translate_expr(expr, ctx):
             return f'TB_頁題読む({name}_頁名, {name}_頁題, {arg})'
 
         expr = re.sub(rf'(?i)(?<![\w.])(?:{form_pre}\s*\.\s*)?({names_alt})\s*\.\s*(?:Pages|Tabs)\s*\.\s*Count\b', _rep_pg_cnt, expr)
-        expr = re.sub(rf'(?i)(?<![\w.])(?:{form_pre}\s*\.\s*)?({names_alt})\s*\.\s*(?:Pages|Tabs)\s*\(([^()]+)\)\s*\.\s*(Index|Caption|Name)\b', _rep_pg_prop, expr)
+        expr = _replace_paren_call(
+            expr,
+            rf'(?<![\w.])(?:{form_pre}\s*\.\s*)?({names_alt})\s*\.\s*(?:Pages|Tabs)\s*\(',
+            _rep_pg_prop,
+            tail_rx=r'\s*\.\s*(Index|Caption|Name)\b',
+        )
 
     # 3. Me.Caption / Me.Width / Me.Height / Me.InsideWidth / Me.InsideHeight / Me.Left / Me.Top
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Caption\b', 'TB_性質読む("__caption")', expr)
@@ -2442,10 +2730,10 @@ def _translate_expr(expr, ctx):
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Width\b', 'CDbl(Val(TB_性質読む("_form.Width")))', expr)
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Height\b', 'CDbl(Val(TB_性質読む("_form.Height")))', expr)
 
-    # 4. Me.Controls(expr).Prop および エイリアス変数.Prop（読み取り・Value/Text 対応）
-    def _rep_dyn_prop(m):
-        nm_ex = _translate_expr(m.group(1).strip(), ctx)
-        pn = _norm_prop(m.group(2))
+    # 4. Me.Controls(expr).Prop および エイリアス変数.Prop（ネスト括弧対応・読み取り・Value/Text 対応）
+    def _rep_dyn_prop(_m, arg_str, tm):
+        nm_ex = _translate_expr(arg_str.strip(), ctx)
+        pn = _norm_prop(tm.group(1))
         if pn.lower() in ('value', 'text'):
             return f'TB_文字(CStr({nm_ex}))'
         if pn in ('Enabled', 'Visible', 'Locked', 'Font.Bold', 'Font.Italic'):
@@ -2454,7 +2742,12 @@ def _translate_expr(expr, ctx):
             return f'CDbl(Val(TB_性質読む(CStr({nm_ex}) & ".{pn}")))'
         return f'TB_性質読む(CStr({nm_ex}) & ".{pn}")'
 
-    expr = re.sub(rf'(?i)(?<![\w.])(?:{form_pre}\s*\.\s*)?Controls\s*\(([^()]+)\)\s*\.\s*{_DYN_PROP_RX}\b', _rep_dyn_prop, expr)
+    expr = _replace_paren_call(
+        expr,
+        rf'(?<![\w.])(?:{form_pre}\s*\.\s*)?Controls\s*\(',
+        _rep_dyn_prop,
+        tail_rx=rf'\s*\.\s*{_DYN_PROP_RX}\b',
+    )
 
     if ctx['aliases']:
         al_alt = '|'.join(re.escape(a) for a in sorted(ctx['aliases'], key=len, reverse=True))
@@ -2543,7 +2836,7 @@ def _translate_expr(expr, ctx):
         return m.group(0)
 
     expr = re.sub(
-        rf'(?i)(?<![\w."])({form_pre}\s*\.\s*)?({names_alt})(?![\w."])',
+        rf'(?i)(?<![\w."])({form_pre}\s*\.\s*)?({names_alt})(?![\w."])(?!\s*:=)',
         _rep_bare, expr
     )
     return expr
@@ -2646,7 +2939,7 @@ def _wrap_long_vba_line(line, max_bytes=820):
     masked, strs = _mask_strings(line)
     code, cmt = _split_code_comment(masked)
     lead = line[:len(line) - len(line.lstrip())] + '    '
-    tokens = re.split(r'(\s+&\s+|,\s+)', code)
+    tokens = re.split(r'(\s+&\s+|,\s+|\s+\+\s+|\s+Or\s+|\s+And\s+)', code)
     if len(tokens) <= 1:
         return line
     out_lines = []
@@ -2688,6 +2981,10 @@ def _expand_with_control(body, ctx):
                 cinfo = child_forms[m_wc.group(1).lower()]
                 stack.append(cinfo['name'])
                 continue
+        m_wf = re.match(rf'(?i)^With\s+(?:{form_pre}\s*\.\s*)?({names_alt})\s*\.\s*Font\s*$', s) if names_alt else None
+        if m_wf:
+            stack.append(ctx['canon'][m_wf.group(1).lower()] + '.Font')
+            continue
         m_w = re.match(rf'(?i)^With\s+(?:{form_pre}\s*\.\s*)?({names_alt})\s*$', s) if names_alt else None
         if m_w:
             stack.append(ctx['canon'][m_w.group(1).lower()])
@@ -2739,6 +3036,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
                        resident=False, child_forms=None, as_child=False):
     """VBA ターボ標準モジュール（.bas 中身・CRLF）と HTML イベントメタ情報・変換後 controls を生成"""
     decls, procs, has_oe = parse_form_code(code)
+    opt_compare = _extract_option_compare(code)
     procs, controls = _absorb_dynamic_controls(procs, controls)
 
     canon = {c['name'].lower(): c['name'] for c in controls if c.get('name')}
@@ -2886,6 +3184,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
                         if mi:
                             lvars.add(mi.group(1).lower())
         ctx['local_vars'] = lvars
+        ctx['page_change_procs'] = {nm: p for nm, p in change_procs.items() if kinds.get(nm) in ('MultiPage', 'TabStrip')}
         expanded = _expand_with_control(pinfo['body'], ctx)
         new_body = [_translate_line(ln, ctx) for ln in expanded]
         ret_clean = re.sub(r'(?i)\bAs\s+MSForms\.\w+', 'As Variant', pinfo['ret'])
@@ -2902,10 +3201,15 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     h_px = max(60, _px(ih_pt))
     title = str(info.get('caption') or form_name)
     page_ctls = [c for c in controls if c.get('name') in ctx['use_pages']]
+    page_chg_map = {nm: p for nm, p in change_procs.items() if kinds.get(nm) in ('MultiPage', 'TabStrip')}
 
     lines = [
         f'Attribute VB_Name = {_vb_quote_flat(module_name)}',
         'Option Explicit' if has_oe else "' (元の UserForm に Option Explicit が無いため省略)",
+    ]
+    if opt_compare:
+        lines.append(opt_compare)
+    lines += [
         '',
         f"{_TURBO_GEN_MARK}{form_name}」から生成（{date.today():%Y-%m-%d}）",
         "' すべてのボタン・イベントは開いたままメモリ直結で動き、Unload Me / Me.Hide で窓を閉じます。",
@@ -2917,6 +3221,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         'Private TB_隠すのみ As Boolean',
         'Private TB_初期化中 As Boolean',
         'Private TB_実行中 As String',
+        'Private TB_選択中 As String',
     ]
     for n in lists:
         lines.append(f'Private {n}_並び As Variant, {n}_選び As Long')
@@ -3027,6 +3332,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '    TB_閉じる = False',
         '    TB_隠すのみ = False',
         '    TB_実行中 = ""',
+        '    TB_選択中 = ""',
     ]
     for n in lists:
         lines.append(f'    {n}_並び = Array(): {n}_選び = -1')
@@ -3086,10 +3392,12 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         lines.append(f'    If 状態.Exists({_vb_quote_flat(n + ".__idx")}) Then {n}_選び = CLng(Val(状態({_vb_quote_flat(n + ".__idx")})))')
     lines.append('End Sub')
 
-    # ListIndex 代入時の値同期＆自動 _Click / _Change 発火
+    # ListIndex 代入時の値同期＆自動 _Click / _Change 発火（コントロール単位再入ガード付き）
     lines += [
         '',
         'Private Sub TB_選択設定(ByVal 名 As String, ByRef 選び変数 As Long, ByVal 新位置 As Long)',
+        '    Dim 印 As String',
+        '    印 = "|" & LCase$(名) & "|"',
         '    選び変数 = 新位置',
         '    If TB_差分.Exists(名) Then TB_差分.Remove 名',
         '    TB_差分(名 & ".__idx") = CStr(新位置)',
@@ -3102,6 +3410,9 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         lines.append('    End Select')
     lines += [
         '    If TB_初期化中 Or 新位置 < 0 Then Exit Sub',
+        '    If InStr(1, TB_選択中, 印, vbBinaryCompare) > 0 Then Exit Sub',
+        '    TB_選択中 = TB_選択中 & 印',
+        '    On Error GoTo TB_選択抜',
         '    Select Case LCase$(名)',
     ]
     for cname in lists:
@@ -3115,8 +3426,34 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
                 lines.append(f'            If TB_実行中 <> {_vb_quote_flat(p_chg.lower())} Then {p_chg}')
     lines += [
         '    End Select',
+        'TB_選択抜:',
+        '    TB_選択中 = Replace(TB_選択中, 印, "")',
         'End Sub',
     ]
+
+    if page_chg_map:
+        lines += [
+            '',
+            'Private Sub TB_頁切替(ByVal 名 As String, ByVal 新頁 As String)',
+            '    Dim 旧頁 As String, 印 As String',
+            '    旧頁 = TB_文字(名)',
+            '    TB_値書く 名, 新頁',
+            '    If TB_初期化中 Or 旧頁 = 新頁 Then Exit Sub',
+            '    印 = "|" & LCase$(名) & "|"',
+            '    If InStr(1, TB_選択中, 印, vbBinaryCompare) > 0 Then Exit Sub',
+            '    TB_選択中 = TB_選択中 & 印',
+            '    On Error GoTo TB_頁抜',
+            '    Select Case LCase$(名)',
+        ]
+        for nm, p_chg in page_chg_map.items():
+            lines.append(f'        Case {_vb_quote_flat(nm.lower())}')
+            lines.append(f'            If TB_実行中 <> {_vb_quote_flat(p_chg.lower())} Then {p_chg}')
+        lines += [
+            '    End Select',
+            'TB_頁抜:',
+            '    TB_選択中 = Replace(TB_選択中, 印, "")',
+            'End Sub',
+        ]
 
     # 共通ランタイムヘルパー
     lines += [
@@ -3211,12 +3548,19 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '    TB_配列化 = Array()',
         'End Function',
         '',
-        'Private Function TB_足す(ByVal 配列 As Variant, ByVal 値 As Variant) As Variant',
-        '    Dim 数 As Long, 出() As Variant, 添 As Long',
+        'Private Function TB_足す(ByVal 配列 As Variant, ByVal 値 As Variant, Optional ByVal 挿入位置 As Long = -1) As Variant',
+        '    Dim 数 As Long, 出() As Variant, 添 As Long, 先 As Long',
         '    数 = TB_件数(配列)',
         '    ReDim 出(0 To 数)',
-        '    For 添 = 0 To 数 - 1: 出(添) = 配列(添): Next 添',
-        '    出(数) = CStr(値)',
+        '    If 挿入位置 >= 0 And 挿入位置 < 数 Then',
+        '        For 添 = 0 To 数 - 1',
+        '            If 添 = 挿入位置 Then 出(先) = CStr(値): 先 = 先 + 1',
+        '            出(先) = 配列(添): 先 = 先 + 1',
+        '        Next 添',
+        '    Else',
+        '        For 添 = 0 To 数 - 1: 出(添) = 配列(添): Next 添',
+        '        出(数) = CStr(値)',
+        '    End If',
         '    TB_足す = 出',
         'End Function',
         '',
@@ -3231,6 +3575,20 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '    Next 添',
         '    TB_外す = 出',
         'End Function',
+        '',
+        'Private Sub TB_行を外す(ByRef 配列 As Variant, ByRef 選び As Long, ByVal 位置 As Long, ByVal 名 As String)',
+        '    Dim 数 As Long',
+        '    数 = TB_件数(配列)',
+        '    If 位置 < 0 Or 位置 >= 数 Then Exit Sub',
+        '    配列 = TB_外す(配列, 位置)',
+        '    If 位置 = 選び Then',
+        '        選び = -1',
+        '    ElseIf 位置 < 選び Then',
+        '        選び = 選び - 1',
+        '    End If',
+        '    TB_差分(名 & ".__list") = 配列',
+        '    TB_差分(名 & ".__idx") = CStr(選び)',
+        'End Sub',
         '',
         'Private Sub TB_列を置く(ByRef 配列 As Variant, ByVal 行 As Long, ByVal 列 As Long, ByVal 値 As Variant)',
         '    Dim 数 As Long, 部() As String, 現 As String',
@@ -3658,8 +4016,11 @@ class _MiniWs:
         frame.extend(bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
         self.sk.sendall(bytes(frame))
 
+        frag_buf = bytearray()
+        in_text_frag = False
         while True:
             b0, b1 = self._recv_n(2)
+            fin = bool(b0 & 0x80)
             rln = b1 & 0x7F
             if rln == 126:
                 rln = struct.unpack('!H', self._recv_n(2))[0]
@@ -3674,14 +4035,38 @@ class _MiniWs:
             if op == 8:
                 raise RuntimeError('WebSocket Closed')
             if op == 9:
-                # Ping -> Pong
-                pong = bytearray([0x8A, 0x80 | len(data)]) + os.urandom(4)
+                # Ping -> Pong（RFC 6455: クライアントはマスク付きで同一ペイロードを返す）
+                pmask = os.urandom(4)
+                pln = len(data)
+                pong = bytearray([0x8A])
+                if pln < 126:
+                    pong.append(0x80 | pln)
+                elif pln < 65536:
+                    pong.append(0x80 | 126)
+                    pong.extend(struct.pack('!H', pln))
+                else:
+                    pong.append(0x80 | 127)
+                    pong.extend(struct.pack('!Q', pln))
+                pong.extend(pmask)
+                pong.extend(bytes(b ^ pmask[i % 4] for i, b in enumerate(data)))
                 self.sk.sendall(bytes(pong))
                 continue
             if op == 1:
-                msg = json.loads(data.decode('utf-8', errors='replace'))
-                if msg.get('id') == cid:
-                    return msg
+                frag_buf = bytearray(data)
+                in_text_frag = True
+                if not fin:
+                    continue
+            elif op == 0 and in_text_frag:
+                frag_buf.extend(data)
+                if not fin:
+                    continue
+            else:
+                continue
+            in_text_frag = False
+            msg = json.loads(frag_buf.decode('utf-8', errors='replace'))
+            frag_buf.clear()
+            if msg.get('id') == cid:
+                return msg
 
     def eval_js(self, expression):
         res = self.call('Runtime.evaluate', {'expression': expression, 'returnByValue': True})
@@ -4048,7 +4433,22 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
                     if act_kind == 'set':
                         k, v = act_arg.split('=', 1)
                         ws.eval_js(f'window.__turboApply({json.dumps({k: v})})')
-                        time.sleep(0.08)
+                        base_k = k[:-6] if k.endswith('.__idx') else k
+                        if '.' not in base_k:
+                            js_fire = f"""(() => {{
+                                const el = document.querySelector('[data-ctl=' + JSON.stringify({json.dumps(base_k)}) + ']');
+                                if (!el) return '';
+                                const kd = el.dataset.kind || '';
+                                const ev = (kd === 'CheckBox' || kd === 'OptionButton' || kd === 'ToggleButton' || kd === 'ListBox')
+                                    ? (el.dataset.click || el.dataset.change || '')
+                                    : (el.dataset.change || '');
+                                if (ev && window.__turboSend) {{ window.__turboSend(ev); return ev; }}
+                                return '';
+                            }})()"""
+                            fired = ws.eval_js(js_fire)
+                            time.sleep(0.15 if fired else 0.08)
+                        else:
+                            time.sleep(0.08)
                     elif act_kind == 'click':
                         js_click = f"""(() => {{
                             const el = document.querySelector('[data-ctl=' + JSON.stringify({json.dumps(act_arg)}) + ']');
@@ -4087,8 +4487,9 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
                         js_key = f"""(() => {{
                             const el = document.querySelector('[data-ctl=' + JSON.stringify({json.dumps(cname)}) + ']');
                             if (!el) return 'not_found';
-                            el.focus();
-                            el.dispatchEvent(new KeyboardEvent('keydown', {{keyCode: {kc}, which: {kc}, bubbles: true, cancelable: true}}));
+                            const tgt = (el.dataset.kind === 'ComboBox' && el.tagName !== 'SELECT') ? (el.querySelector('.tb-cmb-inp') || el) : el;
+                            tgt.focus();
+                            tgt.dispatchEvent(new KeyboardEvent('keydown', {{keyCode: {kc}, which: {kc}, bubbles: true, cancelable: true}}));
                             return 'dispatched';
                         }})()"""
                         r = ws.eval_js(js_key)
@@ -4332,7 +4733,11 @@ def cmd_turbo_from_userform(args):
     t0 = time.time()
     pos = list(args.posargs or [])
     if not pos:
-        print('使い方: turbo-from-userform <フォーム名> [--name 名前] [--resident] [--with-modules] [--overwrite] [--png] [--test]')
+        print(f'使い方: turbo-from-userform <フォーム名> [--name 名前] [--theme 名前] [--resident] [--with-modules] [--overwrite] [--png] [--test]')
+        return False
+    theme = (getattr(args, 'theme', None) or 'standard').strip().lower()
+    if theme not in _TURBO_THEMES:
+        print(f'エラー: テーマ「{theme}」はありません（選べるテーマ: {_TURBO_THEME_WORDS}）')
         return False
     form_name = pos[0]
     xl, wb = get_workbook(None)
@@ -4385,7 +4790,7 @@ def cmd_turbo_from_userform(args):
         module_name, open_macro, dispatch_macro, html_file, comp.Name, info, controls, code,
         resident=resident, child_forms=child_forms, as_child=as_child
     )
-    html_doc, w_px, h_px = build_turbo_html(str(info.get('caption') or base), info, controls, event_meta)
+    html_doc, w_px, h_px = build_turbo_html(str(info.get('caption') or base), info, controls, event_meta, theme=theme)
 
     # 実際に呼ばれる子フォームがあれば先に再帰変換する
     converted_children = []
@@ -4397,7 +4802,7 @@ def cmd_turbo_from_userform(args):
             converted_children.append(f"{cfn}（変換済みを利用）")
             continue
         sub_ns = SimpleNamespace(
-            posargs=[cfn], name=None, resident=False,
+            posargs=[cfn], name=None, theme=theme, resident=False,
             with_modules=bool(getattr(args, 'with_modules', False)),
             overwrite=True, png=False, test_flag=False,
             _active=active_set, _as_child=True, _skip_compile=True,
@@ -4425,7 +4830,8 @@ def cmd_turbo_from_userform(args):
 
     dt = time.time() - t0
     print(f'===== turbo-from-userform: {comp.Name}（{owner_name}）→ VBA ターボ（{dt:.2f} 秒）=====')
-    print(f'HTML: {html_path}（{w_px}×{h_px}px / 背景 {info.get("back_color", "#f0f0f0")} / コントロール {len(controls)} 個）')
+    bg_disp = info.get("back_color", "#f0f0f0") if theme == 'standard' else _TURBO_THEMES[theme]['meta'].get('bg', info.get("back_color", "#f0f0f0"))
+    print(f'HTML: {html_path}（{w_px}×{h_px}px / テーマ {theme} / 背景 {bg_disp} / コントロール {len(controls)} 個）')
     print(f'マクロ: {module_name}.{open_macro}（モード: {"常駐" if resident else "モーダル"}）')
     print(f'ランタイム: {TURBO_RUNTIME_NAME} {TURBO_RUNTIME_VERSION}（{st}）')
     if converted_children:
@@ -4596,15 +5002,20 @@ def cmd_turbo_test(args):
 
 
 def cmd_turbo_check(args):
-    """UserForm の変換 → 全体コンパイル → 実窓撮影＆はみ出し監査 → 実機テスト＆2回目再利用計測を一括実行"""
+    """UserForm の変換 → 全体コンパイル → 実窓撮影＆form-lint相当監査 → 実機テスト＆2回目再利用計測＆セル復元を一括実行"""
+    from vbam_htmlform import diff, restore, snapshot
     pos = list(args.posargs or [])
     if not pos:
-        print('使い方: turbo-check <フォーム名> [--name 名前] [--resident] [--with-modules] [--out 画像.png] [--child ボタン]')
+        print('使い方: turbo-check <フォーム名> [--name 名前] [--theme 名前] [--resident] [--with-modules] [--out 画像.png] [--child ボタン] [--strict] [--keep]')
         return False
     xl, wb = get_workbook(None)
+    theme = getattr(args, 'theme', None)
+    keep = bool(getattr(args, 'keep', False))
+    strict = bool(getattr(args, 'strict', False))
     ns_conv = SimpleNamespace(
         posargs=[pos[0]],
         name=getattr(args, 'name', None),
+        theme=theme,
         resident=bool(getattr(args, 'resident', False)),
         with_modules=bool(getattr(args, 'with_modules', False)),
         overwrite=True,
@@ -4621,26 +5032,48 @@ def cmd_turbo_check(args):
     expect_vbe = bool(getattr(args, 'expect_vbe', False))
     measure_reuse = not bool(getattr(args, 'no_reuse', False))
 
+    before = snapshot(wb)
     rep = _drive_live_turbo_session(
         xl, wb, macro_spec, out_png=out_png, actions=actions,
         measure_reuse=measure_reuse, expect_vbe=expect_vbe,
     )
+    after = snapshot(wb)
+    changes = diff(before, after)
+    if changes and not keep:
+        restore(wb, before, changes)
+
     if not rep.get('ok'):
         print(f"✗ turbo-check 実機検証失敗: {rep.get('error') or rep}")
         return False
     aud = rep.get('audit') or {}
+    lint_errs, lint_warns = _collect_turbo_lint_issues(aud)
     clipped = aud.get('clipped') or []
     clip_ok = rep.get('clip_ok', False)
     fg_ok = rep.get('fg_ok', True)
-    child_ok = all(c.get('ok') for c in (rep.get('child_checks') or []))
+    child_checks = rep.get('child_checks') or []
+    child_ok = all(c.get('ok') for c in child_checks)
+    step_list = rep.get('steps') or []
+    steps_ok = all(not str(st_res).startswith('FAIL') and st_res != 'not_found' for _, st_res, _ in step_list)
     scroll_top = aud.get('scrollTop', 0)
     print(f"===== turbo-check 実機検証: {base} =====")
     print(f"実窓画像: {rep.get('png')}（外寸 {rep['win_px'][0]}×{rep['win_px'][1]}px / 内寸 {rep['cli_px'][0]}×{rep['cli_px'][1]}px / DPI {rep['dpi']}）")
     if aud:
         print(f"WebView2 ビューポート: {aud.get('innerW')}×{aud.get('innerH')} CSS px / DPR {aud.get('dpr'):.3f} / スクロールずれ {scroll_top}px")
-    print(f"2回目再利用表示: {rep.get('reuse_sec')} 秒 ／ クリップボード保護: {'PASS' if clip_ok else 'FAIL'} ／ 終了後フォーカス復帰: {'PASS' if fg_ok else 'FAIL'} ／ はみ出し: {len(clipped)} 件")
-    if clipped:
-        print('⚠ はみ出しコントロール: ' + '・'.join(f"{c['name']}{c['rect']}" for c in clipped[:8]))
-    ok = bool(clip_ok and not clipped and abs(scroll_top) <= 1 and fg_ok and child_ok)
+    fg_label = 'SKIP(背面起動)' if rep.get('fg_note') == 'bg_launch' else ('PASS' if fg_ok else 'FAIL')
+    print(f"2回目再利用表示: {rep.get('reuse_sec')} 秒 ／ クリップボード保護: {'PASS' if clip_ok else 'FAIL'} ／ 終了後フォーカス復帰: {fg_label} ／ はみ出し: {len(clipped)} 件")
+    if lint_errs or lint_warns:
+        print(f"見た目監査 (form-lint 相当): エラー {len(lint_errs)} 件 ／ 注意 {len(lint_warns)} 件")
+        for msg in lint_errs:
+            print(f"  [!] {msg}")
+        for msg in lint_warns:
+            print(f"  [△] {msg}")
+    for st_name, st_res, still_open in step_list:
+        print(f"  - 操作 {st_name}: {st_res}（操作後の窓状態: {'開いたまま' if still_open else '閉じた'}）")
+    for ch in child_checks:
+        print(f"  - 子モーダル[{ch['open_btn']}]: {'PASS' if ch['ok'] else 'FAIL'}（起動 {ch.get('open_sec')}s / 親ロック={ch.get('parent_locked')} / 終了={ch.get('closed_by')} / 親へフォーカス復帰={ch.get('fg_is_parent')}）")
+    if changes:
+        print(f"変更されたセル: {len(changes)} 箇所（{'保持' if keep else 'テスト後に自動復元済み'}）")
+    lint_ok = (not lint_errs) and (not strict or not lint_warns)
+    ok = bool(clip_ok and lint_ok and fg_ok and child_ok and steps_ok)
     print('✓ turbo-check 全項目 PASS' if ok else '✗ turbo-check 要確認項目あり')
     return ok
