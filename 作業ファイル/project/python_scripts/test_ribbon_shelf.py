@@ -21,7 +21,9 @@ import vbam_prefire as vp
 HERE = os.path.dirname(os.path.abspath(__file__))
 CATALOG = os.path.join(HERE, '..', 'fixtures', 'ribbon_catalog.tsv')
 EXAM = os.path.join(HERE, '..', 'fixtures', 'shelf_exam', 'entry_phrases_リボン.tsv')
-MODULE = '表の整理_基本操作'
+MODULE = '表の整理'
+SECTION = '表の整理_基本操作'
+SECTION_MARK = "'======== もとのモジュール: %s ========"
 NEW_SHELVES = (
     '頼みの文で指した所の書式を変える',
     '頼みの文で指した列の表示形式を変える',
@@ -36,7 +38,7 @@ KINDS = ('棚にする', 'もう棚にある', '棚にしない')
 def _macro_dir():
     """配っている棚の書き出し（手元は publish\\addin\\macros、公開リポは 作業ファイル\\project\\macros）で、新しい棚のある方。無ければ None"""
     for d in (os.path.join(HERE, '..', 'publish', 'addin', 'macros'), os.path.join(HERE, '..', 'macros')):
-        if os.path.exists(os.path.join(d, MODULE + '.bas')):
+        if os.path.exists(os.path.join(d, MODULE + '.bas')) and _module_text(d):
             return d
     return None
 
@@ -51,8 +53,14 @@ def _shelf_text(d):
 
 
 def _module_text(d):
+    """統合した「表の整理」の中の、もとのモジュール SECTION の区間（2026-12-23 に 1 本へ統合。区切りの行から次の区切りまで）"""
     with open(os.path.join(d, MODULE + '.bas'), encoding='cp932', newline='') as fh:
-        return fh.read()
+        text = fh.read()
+    p = text.find(SECTION_MARK % SECTION)
+    if p < 0:
+        return ''
+    q = text.find(SECTION_MARK.split('%s')[0], p + 1)
+    return text[p:q] if q >= 0 else text[p:]
 
 
 def _catalog_rows():

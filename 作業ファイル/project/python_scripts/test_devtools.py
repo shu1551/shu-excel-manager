@@ -1150,6 +1150,39 @@ def test_py_fix_content_creates_only_new_files(tmp_path, monkeypatch):
     assert out.startswith("[NG]") and (tmp_path / "other.py").read_text(encoding="utf-8") == "x = 1\n"
 
 
+def test_py_fix_without_edits_runs_only_the_tests(tmp_path, monkeypatch):
+    """直す物なしで test を渡すと試験だけ回す。書かない・読み直さない・前の直しの控えも残す（2026-12-24）。"""
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
+    calls, rf, rt = _pyfix_setup(tmp_path)
+    vm.py_fix_core([{"file": "other.py", "old": "x = 1", "new": "x = 5"}], test="none", root=tmp_path, reload_fn=rf, run_tests=rt)
+    calls["reload"] = 0
+    for edits in ("", [], "[]"):
+        out = vm.py_fix_core(edits, test="all", root=tmp_path, reload_fn=rf, run_tests=rt)
+        assert out.startswith("[OK] 試験") and "何も直していません" in out and "undo" not in out, out
+    vm.py_fix_core(test='test_mod_a.py -k "f or g"', root=tmp_path, reload_fn=rf, run_tests=rt)
+    assert calls == {"reload": 0, "tests": [[], [], [], ["test_mod_a.py", "-k", "f or g"]]}
+    assert vm.py_fix_core(test="all", root=tmp_path, run_tests=lambda a: "[NG] 試験").startswith("[NG]")
+    for t in ("", "none"):
+        out = vm.py_fix_core([], test=t, root=tmp_path, reload_fn=rf, run_tests=rt)
+        assert out.startswith("使い方") and 'test="all"' in out, out
+    assert len(calls["tests"]) == 4
+    assert vm.py_fix_core(undo=True, root=tmp_path, reload_fn=rf).startswith("[OK]")
+    assert (tmp_path / "other.py").read_text(encoding="utf-8") == "x = 1\n"
+
+
+def test_py_fix_tool_does_not_say_fixed_when_only_testing(monkeypatch):
+    """窓口の py_fix も、試験だけのときは「直しました」と言わず、公開もしない（2026-12-24）。"""
+    import vba_mcp_server as ms
+    import vbam_pytools
+    monkeypatch.setattr(vbam_pytools, "mark", lambda *a, **k: None)
+    monkeypatch.setattr(vbam_pytools, "publish_note", lambda *a, **k: "")
+    monkeypatch.setattr(vbam_pytools, "publish_now", lambda *a, **k: pytest.fail("公開してはいけない"))
+    for head in ("[OK] 道具の試験\n3 passed", "[NG] 道具の試験\n1 failed"):
+        monkeypatch.setattr(ms.vba_manager, "run_tool_tests", lambda a, h=head: h)
+        out = ms.py_fix(test="all")
+        assert out.startswith(head) and "直しました" not in out and "公開" not in out, out
+
+
 def test_py_inspect_searches_regex_unknown_word_and_module_name(tmp_path):
     import vbam_pytools
     (tmp_path / "mod.py").write_text("def alpha():\n    return 'needle_word'\n", encoding="utf-8")

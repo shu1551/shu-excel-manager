@@ -1263,6 +1263,9 @@ def test_injection_route_ledger():
         # 2026-12-18: html-form-from-userform --with-modules。元のブックにある既存モジュールを書き出して今のブックに
         # 写すだけ（名前は元ブックの VBComponents 由来＝外から任意の名前が流入しない。元は読むだけ）
         ('vbam_htmlform.py', '_copy_modules_from'),
+        # 2026-12-23: ブックを閉じる前に HTML の窓を片付ける 1 行を Workbook_BeforeClose に足す。入れるのは固定の名前
+        # （TURBO_RUNTIME_NAME）と固定の文だけ＝外から名前が流入しない（台帳への登録は 12/24）
+        ('vbam_turbo.py', 'ensure_close_hook'),
     }
     found = set()
     for fname in sorted(os.listdir(base)):
@@ -4807,7 +4810,7 @@ def _shelf_entries_from_exported_bas():
     import vbam_prefire as vp
     here = os.path.dirname(os.path.abspath(__file__))
     for d in (os.path.join(here, '..', 'publish', 'addin', 'macros'), os.path.join(here, '..', 'macros')):
-        if os.path.exists(os.path.join(d, '表の整理_作る.bas')):
+        if os.path.exists(os.path.join(d, '表の整理.bas')):
             text = ''
             for f in sorted(os.listdir(d)):
                 if f.startswith('表の整理') and f.endswith('.bas'):
@@ -7667,9 +7670,16 @@ def test_deferred_save_explicit_registration_and_reload_20261030():
     assert runner_log == [1], "runner が呼ばれたこと"
 
     # 3. vbam_core を reload した後は登録が無いこと（古いサーバーで保存が消える事故の防止）
-    importlib.reload(vc)
-    assert not vc.is_deferred_save_enabled(), "reload 後は登録が無いこと"
-    assert vc._deferred_saver_runner is None
+    # 読み直すとクラスが別物になる。戻さないと、後に走る試験の except vm.ModuleNameCollisionError が効かず、
+    # 並べて回す順次第で落ちた（2026-12-24）
+    before = dict(vars(vc))
+    try:
+        importlib.reload(vc)
+        assert not vc.is_deferred_save_enabled(), "reload 後は登録が無いこと"
+        assert vc._deferred_saver_runner is None
+    finally:
+        vars(vc).update(before)
+        vc.unregister_deferred_saver()
 
 
 

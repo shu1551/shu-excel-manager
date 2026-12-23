@@ -23,6 +23,7 @@ import base64
 import colorsys
 import ctypes
 import ctypes.wintypes as wt
+import hashlib
 import html as _html
 import json
 import os
@@ -146,11 +147,36 @@ def _vb_quote_flat(s):
     return '"' + str(s).replace('"', '""') + '"'
 
 
+def _vb_literal_parts(text):
+    """1 行の文字列を VBA の文字列リテラルと ChrW の並びにする（CP932 に無い字・タブは ChrW で書く）"""
+    out, buf = [], ''
+    for ch in text:
+        try:
+            ok = ch >= ' ' and ch.encode('cp932').decode('cp932') == ch
+        except UnicodeError:
+            ok = False
+        if ok:
+            buf += '""' if ch == '"' else ch
+            continue
+        if buf:
+            out.append(f'"{buf}"')
+            buf = ''
+        u = ch.encode('utf-16-le')
+        out += [f'ChrW(&H{int.from_bytes(u[k:k + 2], "little"):X})' for k in range(0, len(u), 2)]
+    if buf or not out:
+        out.append(f'"{buf}"')
+    return out
+
+
+def _vb_literal(text):
+    return ' & '.join(_vb_literal_parts(text))
+
+
 def _vb_str(text):
     """1行以内の安全な VBA 文字列式（改行を含む場合は vbCrLf で連結）"""
     raw = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
     parts = raw.split('\n')
-    return ' & vbCrLf & '.join(_vb_quote_flat(p) for p in parts)
+    return ' & vbCrLf & '.join(_vb_literal(p) for p in parts)
 
 
 def _vb_assign_lines(lhs, text, indent='    '):
@@ -166,7 +192,7 @@ def _vb_assign_lines(lhs, text, indent='    '):
                 atoms.append('""')
         else:
             for pos in range(0, len(seg), 140):
-                atoms.append(_vb_quote_flat(seg[pos:pos + 140]))
+                atoms.extend(_vb_literal_parts(seg[pos:pos + 140]))
     if not atoms:
         return [f'{indent}{lhs} = ""']
     stmts = []
@@ -822,21 +848,42 @@ def _specialize_control_param_procs(procs, canon):
     return procs
 
 
+_SHIFT_MASKS = {'fmshiftmask': 1, 'fmctrlmask': 2, 'fmaltmask': 4, 'vbshiftmask': 1, 'vbctrlmask': 2, 'vbaltmask': 4}
+_NAV_KEYS = {33, 34, 35, 36, 37, 38, 39, 40}
+
+
 def _detect_keys_in_body(body):
-    """KeyDown / KeyPress 本文から対象キーコードを抽出（特定できなければ '*'）"""
-    text = '\n'.join(body)
-    codes = set()
-    for m in re.finditer(r'\b(vbKey\w+)\b', text, re.I):
-        k = _VB_KEYS.get(m.group(1).lower())
-        if k is not None:
-            codes.add(k)
-    for m in re.finditer(r'\b(?:Case|KeyCode\s*=|KeyAscii\s*=)\s*(\d+)\b', text, re.I):
-        num = int(m.group(1))
-        if num > 0:
-            codes.add(num)
+    """KeyDown / KeyPress 本文から対象キーコードを抽出（特定できなければ '*'）。
+    `KeyCode = 13 And (Shift And 2) = 2` のように修飾キーと組で見ている分は '13+2'（Ctrl なしの Enter は普段の動きのまま）"""
+    codes = {}
+    for ln in body:
+        s = _split_code_comment(_mask_strings(ln)[0])[0]
+        found = [_VB_KEYS.get(m.group(1).lower()) for m in re.finditer(r'\b(vbKey\w+)\b', s, re.I)]
+        found += [int(m.group(1)) for m in re.finditer(r'\b(?:KeyCode|KeyAscii)\s*(?:=|<>)\s*(\d+)\b', s, re.I)]
+        m = re.match(r'\s*Case\s+(\d+(?:\s*,\s*\d+)*)\b', s, re.I)
+        if m:
+            found += [int(x) for x in m.group(1).split(',')]
+        m = re.search(r'\bShift\s*(?:And|=)\s*(\d+|\w+Mask)\b', s, re.I)
+        mask = (_SHIFT_MASKS.get(m.group(1).lower(), 0) or int(m.group(1) if m.group(1).isdigit() else 0)) if m else 0
+        for k in found:
+            if k:
+                codes[k] = mask if k not in codes or codes[k] == mask else 0
     if not codes:
         return '*'
-    return ','.join(str(x) for x in sorted(codes))
+    return ','.join(f'{k}+{codes[k]}' if codes[k] else str(k) for k in sorted(codes))
+
+
+def _textbox_keydown_keys(body):
+    """TextBox の KeyDown で VBA へ送るキー。上下端の抜け止め（CurLine / LineCount）で見ている移動キーは textarea が自分でさばくので送らない"""
+    keys = _detect_keys_in_body(body)
+    if keys == '*' or not _uses_curline(body):
+        return keys
+    return ','.join(k for k in keys.split(',') if int(k.split('+')[0]) not in _NAV_KEYS)
+
+
+def _uses_curline(body):
+    text = '\n'.join(_split_code_comment(_mask_strings(ln)[0])[0] for ln in body)
+    return bool(re.search(r'\b(?:CurLine|LineCount)\b', text, re.I))
 
 
 def _is_skippable_mousemove(body):
@@ -940,9 +987,12 @@ def _check_turbo_expect_state(actual_state, expected_dict):
 
 def _is_trivial_textarea_keydown(body):
     """MSForms 複数行 TextBox の上下端フォーカス抜け防止用（CurLine / LineCount + KeyCode = 0）だけの KeyDown か判定。
-    HTML の <textarea> は最初から上下矢印・PageUp/Down でフォーカスが抜けず自然にスクロールするため不要。"""
+    HTML の <textarea> は最初から上下矢印・PageUp/Down でフォーカスが抜けず自然にスクロールするため不要。
+    同じ手の中でほかのキー（Esc・Ctrl+Enter など）も見ているなら、それは残す。"""
     text = '\n'.join(_split_code_comment(_mask_strings(ln)[0])[0] for ln in body)
-    if not re.search(r'\b(?:CurLine|LineCount)\b', text, re.I):
+    if not _uses_curline(body):
+        return False
+    if _textbox_keydown_keys(body) not in ('', '*'):
         return False
     if re.search(r'\b(?:Unload|Hide|MsgBox|Application\.Run)\b', text, re.I):
         return False
@@ -1035,11 +1085,12 @@ textarea.tb-txt { resize: none; line-height: 1.3; padding: 3px 5px; }
 .tb-cmb-arrow:hover { background: #e5f1fb; }
 .tb-cmb-pop {
   position: fixed; z-index: 9999; background: #fff; border: 1px solid #707070;
-  box-shadow: 0 3px 8px rgba(0,0,0,0.22); max-height: 180px; overflow-y: auto;
+  box-shadow: 0 3px 8px rgba(0,0,0,0.22); max-height: 260px; overflow-y: auto;
   display: none;
 }
 .tb-cmb-opt {
-  padding: 2px 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  padding: 3px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  min-height: 1.45em; line-height: 1.35; display: flex; align-items: center;
 }
 .tb-cmb-opt:hover, .tb-cmb-opt.sel { background: #0078d7; color: #fff; }
 .tb-chk, .tb-opt {
@@ -1104,49 +1155,49 @@ _TURBO_TINT_CSS = '''
     box-shadow: inset 0 1px 2px rgba(15,23,42,0.04);
     transition: border-color 0.12s ease, box-shadow 0.12s ease;
   }
-  .tb-txt { padding: 2px 6px; }
   .tb-txt:focus, .tb-cmb:focus, .tb-cmb-edit:focus-within { border-color: @ACC@; box-shadow: inset 0 0 0 1px @ACC@; }
   .tb-lb:focus-visible { border-color: @ACC@; outline: 2px solid @ACC@; outline-offset: 1px; }
   .tb-btn:focus-visible, .tb-mp-tab:focus-visible, .tb-ts-tab:focus-visible { outline: 2px solid @ACC@; outline-offset: 1px; }
   .tb-btn {
-    border: 1px solid @LINE@; border-radius: 6px; font-weight: 600; color: #0f172a;
-    background: #ffffff;
-    box-shadow: 0 1px 2px rgba(15,23,42,0.06);
+    border: 1px solid @LINE@; border-radius: 6px; color: #0f172a;
+    background: #e3e6eb;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.18);
     gap: 4px;
     transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
   }
   .tb-btn:hover:not(:disabled) { border-color: @ACC@; background: @HOVER@; box-shadow: 0 1px 3px rgba(15,23,42,0.10); }
   .tb-btn:active:not(:disabled) { background: @TAB@; box-shadow: inset 0 1px 2px rgba(15,23,42,0.14); }
-  .tb-btn.default-btn { border: 1.5px solid @ACC@; background: #ffffff; color: #0f172a; font-weight: 700; }
+  .tb-btn.default-btn { border: 1.5px solid @ACC@; }
   .tb-btn.tb-tgl[aria-pressed="true"]:not([data-dyn-bg="1"]) { background: @ACC@; border-color: @DARK@; color: #fff; box-shadow: inset 0 1px 2px rgba(0,0,0,0.22); }
   .tb-ico { width: 12px; height: 12px; flex: 0 0 auto; display: inline-block; vertical-align: middle; opacity: 0.82; }
   .tb-btn-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tb-lb {
-    border: 1px solid @LINE@; border-radius: 6px; background: #fff; color: #0f172a; padding: 3px;
+    border: 1px solid @LINE@; border-radius: 6px; background: #fff; color: #0f172a;
     box-shadow: inset 0 1px 2px rgba(15,23,42,0.04);
     transition: border-color 0.12s ease, box-shadow 0.12s ease;
   }
-  .tb-lb-row { padding: 2px 6px; border-radius: 4px; margin-bottom: 1px; line-height: 1.32; transition: background-color 0.1s ease; }
+  .tb-lb-row { border-radius: 3px; transition: background-color 0.1s ease; }
   .tb-lb-row:nth-child(even):not(.sel) { background: rgba(15,23,42,0.025); }
   .tb-lb-row:hover:not(.sel) { background: @HOVER@; }
-  .tb-lb-row.sel, .tb-cmb-opt:hover, .tb-cmb-opt.sel { background: @ACC@; color: #fff; font-weight: 600; }
-  .tb-cmb-arrow { border-left-color: @LINE@; background: #f8fafc; color: #0f172a; transition: background-color 0.12s ease; }
+  .tb-lb-row.sel, .tb-cmb-opt:hover, .tb-cmb-opt.sel { background: @ACC@; color: #fff; }
+  .tb-cmb-edit { overflow: hidden; }
+  .tb-cmb-arrow { border-left-color: @LINE@; background: #e3e6eb; color: #0f172a; transition: background-color 0.12s ease; }
   .tb-cmb-arrow:hover { background: @HOVER@; }
-  .tb-cmb-pop { border-color: @LINE@; border-radius: 6px; background: #fff; color: #0f172a; padding: 2px; box-shadow: 0 4px 12px rgba(15,23,42,0.16); }
-  .tb-cmb-opt { border-radius: 4px; padding: 3px 6px; }
+  .tb-cmb-pop { border-color: @LINE@; border-radius: 6px; background: #fff; color: #0f172a; padding: 4px; max-height: 260px; box-shadow: 0 4px 14px rgba(15,23,42,0.18); }
+  .tb-cmb-opt { border-radius: 4px; padding: 5px 10px; line-height: 1.45; min-height: 2em; display: flex; align-items: center; }
   .tb-frm { border-color: @LINE@; border-radius: 8px; }
   .tb-frm-cap { background: @BG@; color: #0f172a; font-weight: 600; }
   .tb-mp, .tb-ts { border-color: @LINE@; border-radius: 6px; background: rgba(255,255,255,0.28); }
   .tb-mp.notabs { border-color: @LINE@; background: rgba(255,255,255,0.55); }
-  .tb-mp-tabs, .tb-ts-bar { border-bottom-color: @LINE@; gap: 3px; padding: 1px 2px 0; }
+  .tb-mp-tabs, .tb-ts-bar { border-bottom-color: @LINE@; }
   .tb-mp-tab, .tb-ts-tab {
-    border-color: @LINE@; border-radius: 6px 6px 0 0; background: @TAB@; color: #0f172a; font-weight: 500;
+    border-color: @LINE@; border-radius: 6px 6px 0 0; background: @TAB@; color: #0f172a;
     transition: background-color 0.12s ease, color 0.12s ease;
   }
   .tb-mp-tab:hover:not(.active), .tb-ts-tab:hover:not(.active) { background: @HOVER@; }
-  .tb-mp-tab.active, .tb-ts-tab.active { background: @ACC@; border-color: @DARK@; color: #fff; font-weight: 700; }
+  .tb-mp-tab.active, .tb-ts-tab.active { background: @ACC@; border-color: @DARK@; color: #fff; }
   .tb-lbl, .tb-chk, .tb-opt { color: #0f172a; }
-  .tb-spin button { border-color: @LINE@; border-radius: 4px; background: #ffffff; color: #0f172a; transition: background-color 0.12s ease; }
+  .tb-spin button { border-color: @LINE@; border-radius: 4px; background: #e3e6eb; color: #0f172a; transition: background-color 0.12s ease; }
   .tb-spin button:hover:not(:disabled) { background: @HOVER@; border-color: @ACC@; }
   ::-webkit-scrollbar { width: 7px; height: 7px; }
   ::-webkit-scrollbar-track { background: transparent; }
@@ -1155,13 +1206,17 @@ _TURBO_TINT_CSS = '''
 '''
 
 
+_TINT_KEYS = ('@BG@', '@LINE@', '@SHADE@', '@TAB@', '@ACC@', '@DARK@', '@HOVER@')
+
+
 def _make_tint_theme(bg, line, shade, tab, acc, dark, hover):
+    colors = (bg, line, shade, tab, acc, dark, hover)
     css = _TURBO_TINT_CSS
-    for k, v in (('@BG@', bg), ('@LINE@', line), ('@SHADE@', shade), ('@TAB@', tab),
-                 ('@ACC@', acc), ('@DARK@', dark), ('@HOVER@', hover)):
+    for k, v in zip(_TINT_KEYS, colors):
         css = css.replace(k, v)
     return {
         'css': css,
+        'tint': colors,
         'meta': {
             'bg': bg, 'acc': acc, 'dark': dark, 'fg': '#fff', 'tab': tab, 'tab_fg': '#0f172a',
             'title_bg': bg, 'title_fg': '#0f172a', 'border': line,
@@ -1191,6 +1246,8 @@ _TURBO_THEMES = {
   .tb-btn.tb-tgl[aria-pressed="true"]:not([data-dyn-bg="1"]) { background: #1d4ed8; border-color: #1e3a8a; color: #fff; }
   .tb-ico { width: 11px; height: 11px; flex: 0 0 auto; display: inline-block; vertical-align: middle; opacity: 0.82; }
   .tb-btn-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .tb-cmb-pop { border-color: #9ca3af; border-radius: 4px; background: #fff; color: #0f172a; padding: 3px; max-height: 260px; }
+  .tb-cmb-opt { border-radius: 3px; padding: 4px 8px; line-height: 1.4; min-height: 1.85em; display: flex; align-items: center; }
   .tb-lb { padding: 2px; }
   .tb-lb-row { padding: 1px 5px; border-radius: 3px; transition: background-color 0.1s ease; }
   .tb-lb-row:hover:not(.sel) { background: #eff6ff; }
@@ -1217,6 +1274,7 @@ _TURBO_THEMES = {
     'purple': _make_tint_theme('#e4daf0', '#6e5a8a', '#a493bf', '#c9bbdf', '#7e22ce', '#4c1285', '#efe4fa'),
     'brown': _make_tint_theme('#e3d3c2', '#7a5c44', '#a88a70', '#c9b09a', '#6f4e37', '#432c1b', '#f3e3d2'),
     'cream': _make_tint_theme('#f1e8cf', '#8a7a4f', '#b8a874', '#dccf9f', '#8f5910', '#5e3807', '#fbefc9'),
+    'orange': _make_tint_theme('#f6e2d3', '#9a5b32', '#cfa07e', '#e8c5aa', '#b54708', '#7a2e0e', '#ffedd5'),
     'dark': {
         'css': '''
   body, .tb-form {
@@ -1234,8 +1292,8 @@ _TURBO_THEMES = {
   .tb-cmb-inp { color: #f8fafc; }
   .tb-cmb-arrow { border-left-color: #475569; background: #2b3648; color: #f8fafc; transition: background-color 0.12s ease; }
   .tb-cmb-arrow:hover { background: #364459; }
-  .tb-cmb-pop { border-color: #475569; border-radius: 6px; background: #0f172a; color: #f8fafc; padding: 2px; box-shadow: 0 6px 16px rgba(0,0,0,0.45); }
-  .tb-cmb-opt { border-radius: 4px; padding: 3px 6px; }
+  .tb-cmb-pop { border-color: #475569; border-radius: 6px; background: #0f172a; color: #f8fafc; padding: 4px; max-height: 260px; box-shadow: 0 6px 16px rgba(0,0,0,0.45); }
+  .tb-cmb-opt { border-radius: 4px; padding: 5px 10px; line-height: 1.45; min-height: 2em; display: flex; align-items: center; }
   .tb-btn {
     border: 1px solid #475569; border-radius: 6px; font-weight: 600; color: #f8fafc;
     background: #2b3648;
@@ -1466,8 +1524,20 @@ _TURBO_JS = r'''<script>
   'use strict';
   const SEP = '\x1f';
   const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
-  const nonce = hash.get('nonce') || '';
+  const nonce = hash.get('nonce') || window.__turboNonce || '';
   const hasWv2 = !!(window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function');
+
+  // Esc の押しっぱなしは 1 回と数える（くり返しの分を送ると、閉じる途中のマクロに Esc が重なる）。
+  // 押したまま閉じた窓を開き直すと、次に押した最初の Esc にも repeat が付いて来るので、この画面で押した時刻から見分ける
+  let escAt = -1e9;
+  window.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    const held = e.repeat && performance.now() - escAt < 1200;
+    escAt = performance.now();
+    if (held) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+  window.addEventListener('keyup', e => { if (e.key === 'Escape') escAt = -1e9; }, true);
+  window.addEventListener('blur', () => { escAt = -1e9; });
 
   function post(msg) {
     if (hasWv2) window.chrome.webview.postMessage(msg);
@@ -1705,13 +1775,18 @@ _TURBO_JS = r'''<script>
     const items = el._items || [];
     if (!items.length) { closeCmbPop(); return; }
     cmbPop.innerHTML = '';
+    const cs = getComputedStyle(el);
+    const baseFs = parseFloat(cs.fontSize) || 12;
+    const isStd = (document.body.dataset.theme || 'standard') === 'standard';
+    cmbPop.style.fontSize = (isStd ? Math.round(baseFs) : Math.max(15, Math.round(baseFs * 1.15))) + 'px';
+    cmbPop.style.fontFamily = cs.fontFamily;
     const inp = el.querySelector('.tb-cmb-inp');
     const curVal = inp ? inp.value : '';
     items.forEach((item, i) => {
       const text = String(item).split('\t')[0];
       const d = document.createElement('div');
       d.className = 'tb-cmb-opt' + (text === curVal ? ' sel' : '');
-      d.textContent = text;
+      d.textContent = text === '' ? '\u00a0' : text;
       d.addEventListener('mousedown', e => {
         e.preventDefault();
         if (inp) inp.value = text;
@@ -1723,17 +1798,19 @@ _TURBO_JS = r'''<script>
       cmbPop.appendChild(d);
     });
     const r = el.getBoundingClientRect();
-    cmbPop.style.left = Math.max(0, r.left) + 'px';
-    cmbPop.style.width = Math.max(60, r.width) + 'px';
+    const popW = Math.min(window.innerWidth - 12, Math.max(r.width, 160));
+    const popLeft = Math.max(6, Math.min(r.left, window.innerWidth - popW - 6));
+    cmbPop.style.left = popLeft + 'px';
+    cmbPop.style.width = popW + 'px';
     const spaceBelow = window.innerHeight - r.bottom;
-    if (spaceBelow >= 90 || spaceBelow >= r.top) {
+    if (spaceBelow >= 120 || spaceBelow >= r.top) {
       cmbPop.style.top = r.bottom + 'px';
       cmbPop.style.bottom = 'auto';
-      cmbPop.style.maxHeight = Math.max(60, Math.min(180, spaceBelow - 4)) + 'px';
+      cmbPop.style.maxHeight = Math.max(80, Math.min(260, spaceBelow - 6)) + 'px';
     } else {
       cmbPop.style.top = 'auto';
       cmbPop.style.bottom = (window.innerHeight - r.top) + 'px';
-      cmbPop.style.maxHeight = Math.max(60, Math.min(180, r.top - 4)) + 'px';
+      cmbPop.style.maxHeight = Math.max(80, Math.min(260, r.top - 6)) + 'px';
     }
     cmbPop.style.display = 'block';
     activeCmb = el;
@@ -1869,15 +1946,18 @@ _TURBO_JS = r'''<script>
       if ('readOnly' in el) el.readOnly = lk;
       const inp = el.querySelector('.tb-cmb-inp'); if (inp) inp.readOnly = lk;
     } else if (p === 'backcolor') {
+      if (s === '#f0f0f0' && (document.body.dataset.theme || 'standard') !== 'standard') s = '';
       el.style.background = s || '';
       el.dataset.dynBg = s ? '1' : '';
+      if (s && el.dataset.dynFg === '1' && el.dataset.fgRaw) el.style.color = el.dataset.fgRaw;
       if (s && (el.dataset.kind === 'CommandButton' || el.dataset.kind === 'ToggleButton' || el.dataset.kind === 'Label')) {
         autoContrast(el, s);
       }
     } else if (p === 'forecolor') {
       el.style.color = s || '';
       el.dataset.dynFg = s ? '1' : '';
-      if (s && (el.dataset.kind === 'Label' || el.dataset.kind === 'CommandButton' || el.dataset.kind === 'ToggleButton' || el.dataset.kind === 'CheckBox' || el.dataset.kind === 'OptionButton')) {
+      el.dataset.fgRaw = s || '';
+      if (s && el.dataset.dynBg !== '1' && (el.dataset.kind === 'Label' || el.dataset.kind === 'CommandButton' || el.dataset.kind === 'ToggleButton' || el.dataset.kind === 'CheckBox' || el.dataset.kind === 'OptionButton')) {
         autoFgContrast(el, s);
       }
     } else if (p === 'font.bold') {
@@ -1994,6 +2074,7 @@ _TURBO_JS = r'''<script>
         f.setSelectionRange(st, st + ln);
       }
     }
+    if (String(patch.__esc ?? '') === '1') pressCancel();
   };
 
   // ライブテーマ切替（CSS 変数＋Win32 タイトルバー/枠線色をリアルタイム連動）
@@ -2193,7 +2274,9 @@ _TURBO_JS = r'''<script>
     // KeyDown / KeyPress
     const keyTarget = (kind === 'ComboBox' && el.tagName !== 'SELECT') ? (el.querySelector('.tb-cmb-inp') || el) : el;
     if (el.dataset.keydown) {
-      const want = el.dataset.keydown === '*' ? null : el.dataset.keydown.split(',').map(Number);
+      // '13,27' のほか、'13+2'（Ctrl と一緒のときだけ）の形がある。修飾キー: 1=Shift 2=Ctrl 4=Alt
+      const keys = el.dataset.keydown === '*' ? null : el.dataset.keydown.split(',').map(s => s.split('+').map(Number));
+      const want = keys && { includes: (code, sh) => keys.some(([k, m]) => k === code && (!m || (sh & m) === m)) };
       keyTarget.addEventListener('keydown', e => {
         if (e.isComposing || e.keyCode === 229) return;
         if (el.disabled || el.getAttribute('aria-disabled') === 'true') return;
@@ -2234,10 +2317,12 @@ _TURBO_JS = r'''<script>
           }
           return;
         }
-        if (want && !want.includes(e.keyCode)) return;
-        e.preventDefault();
-        e.stopPropagation();
         const sh = (e.shiftKey ? 1 : 0) + (e.ctrlKey ? 2 : 0) + (e.altKey ? 4 : 0);
+        if (want && !want.includes(e.keyCode, sh)) return;
+        if (want) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
         sendEvent(el.dataset.keydownev, { __key: e.keyCode, __shift: sh });
       });
     } else if (kind === 'ListBox') {
@@ -2305,14 +2390,20 @@ _TURBO_JS = r'''<script>
     }
   }
 
+  // Esc ＝ Cancel のボタンを押したのと同じ（UserForm と同じで、押せないボタンなら何も起きない）。Cancel のボタンが無い画面は閉じる
+  function pressCancel() {
+    const cancelBtn = document.querySelector('[data-cancel="1"]');
+    if (!cancelBtn || !cancelBtn.dataset.click) { post('TURBO:' + nonce + ':CLOSE'); return; }
+    if (!cancelBtn.disabled && cancelBtn.offsetParent !== null) sendEvent(cancelBtn.dataset.click, { __esc: 1 });
+  }
+  window.__turboEsc = pressCancel;
+
   // Enter（Default ボタンがあれば押す・textarea 以外） / Esc（Cancel ボタンまたは CLOSE）
   document.addEventListener('keydown', e => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
       if (activeCmb) { closeCmbPop(); return; }
-      const cancelBtn = document.querySelector('[data-cancel="1"]');
-      if (cancelBtn && cancelBtn.dataset.click && !cancelBtn.disabled && cancelBtn.offsetParent !== null) sendEvent(cancelBtn.dataset.click);
-      else post('TURBO:' + nonce + ':CLOSE');
+      pressCancel();
     } else if (e.key === 'Enter' && (!e.target || e.target.tagName !== 'TEXTAREA' && e.target.tagName !== 'BUTTON')) {
       const defBtn = document.querySelector('[data-default="1"]');
       if (defBtn && defBtn.dataset.click && !defBtn.disabled && defBtn.offsetParent !== null) {
@@ -2536,7 +2627,7 @@ _TURBO_JS = r'''<script>
 </script>'''
 
 
-def _ctl_style(c, theme_bg=None, offset_px=0):
+def _ctl_style(c, theme_bg=None, offset_px=0, form_bg=None):
     kind = c.get('type') or 'Label'
     st = [
         f"left:{_px(c.get('left')) + offset_px}px",
@@ -2553,6 +2644,8 @@ def _ctl_style(c, theme_bg=None, offset_px=0):
         st.append('font-style:italic')
     bc = c.get('back_color')
     bsys = c.get('back_sys', True)
+    if theme_bg and bc and form_bg and bc.lower() == form_bg.lower():
+        bsys = True     # フォームの地と同じ色で塗った部品は、地に色を当てたら一緒に変わる（四角く残らないように）
     if c.get('fore_color') and kind not in ('MultiPage', 'TabStrip', 'Frame'):
         fc = c['fore_color']
         if theme_bg:
@@ -2606,6 +2699,7 @@ def build_turbo_html(title, info, controls, event_meta, theme=None, clean_text=N
     t_css = t_def['css']
     t_meta = t_def.get('meta') or {}
     eff_theme_bg = t_meta.get('bg') if t_key != 'standard' else None
+    bg = eff_theme_bg or bg
     do_clean = (t_key != 'standard') if clean_text is None else bool(clean_text)
     if align:
         controls = _align_controls_geometry(controls)
@@ -2671,7 +2765,7 @@ def build_turbo_html(title, info, controls, event_meta, theme=None, clean_text=N
     def _render_ctl(c, offset_px=0):
         name = c['name']
         kind = c.get('type') or 'Label'
-        style = _ctl_style(c, theme_bg=eff_theme_bg, offset_px=offset_px)
+        style = _ctl_style(c, theme_bg=eff_theme_bg, offset_px=offset_px, form_bg=info.get('back_color'))
         ev = _ev_attrs(name)
         dis = ' disabled' if c.get('enabled') is False else ''
         ro = ' readonly' if c.get('locked') is True else ''
@@ -2685,7 +2779,7 @@ def build_turbo_html(title, info, controls, event_meta, theme=None, clean_text=N
             cap_raw = _fmt_cap(c.get('caption') or '')
             cap = _esc(cap_raw, quote=False)
             ico = ''
-            if t_key != 'standard':
+            if t_key != 'standard' and clean_text is not False:     # 文字を元のまま（--clean-text off）なら絵も足さない
                 btn_w = max(6, _px(c.get('width')))
                 fs_pt = float(c.get('font_size') or (8.25 if t_key == 'compact' else 9.0))
                 ico = _button_svg_icon(cap_raw, btn_w, max(9.0, fs_pt * PT_TO_PX))
@@ -2834,6 +2928,143 @@ def _replace_msforms_consts(expr):
     return _MSFORMS_CONST_RX.sub(lambda m: _MSFORMS_CONSTS[m.group(0).lower()], expr)
 
 
+def _show_is_modeless(arg):
+    """Show の引数（vbModeless / 0 / 名前付き Modal:=）→ 'True' / 'False'"""
+    a = re.sub(r'(?i)^\(?\s*(?:Modal\s*:=\s*)?', '', (arg or '').strip()).rstrip(') ')
+    return 'True' if a.lower() in ('vbmodeless', '0', 'false') else 'False'
+
+
+_FORM_WORD = r'[^\W\d]\w*'
+_OTHER_READ_RX = rf'(ListCount|ListIndex|List|Value|Text|{_PROP_RX})'
+
+
+def _translate_other_form_stmt(s, lead, cinfo, ctx):
+    """別のフォームへの代入・メソッド（名前入力フォーム.lblMsg.Caption = … 等）を、そのフォームのモジュールの公開の手へ渡す文にする。
+    元の UserForm の部品に書いても、開くのは HTML の窓なので届かない（2026-12-23）。当たらなければ None。"""
+    m = re.match(rf'(?i)^(?:Call\s+)?{re.escape(cinfo["name"])}\s*\.\s*(.+)$', s)
+    m_set = re.match(rf'(?i)^Set\s+{re.escape(cinfo["name"])}\s*\.\s*({_FORM_WORD})\s*=\s*(.+)$', s)
+    mod = cinfo['module']
+    pubs = {p.lower(): p for p in (cinfo.get('pubs') or ())}
+    procs = {p.lower(): p for p in (cinfo.get('pub_procs') or ())}
+    if m_set and m_set.group(1).lower() in pubs:
+        ctx['used_children'].add(cinfo['name'])
+        return lead + f'{mod}.TB_準備: Set {mod}.{pubs[m_set.group(1).lower()]} = {_translate_expr(m_set.group(2), ctx)}'
+    if not m:
+        return None
+    rest = m.group(1).strip()
+
+    def write(name_lit, prop, val, *pos):
+        ctx['used_children'].add(cinfo['name'])
+        extra = ''.join(', ' + p for p in pos)
+        return lead + f'{mod}.TB_部品へ書く {name_lit}, "{prop}", {val}{extra}'
+
+    # フォーム自身の性質
+    m_f = re.match(r'(?i)^(StartUpPosition|Left|Top|Caption|Width|Height|InsideWidth|InsideHeight)\s*=\s*(.+)$', rest)
+    if m_f:
+        if m_f.group(1).lower() == 'startupposition':
+            return lead + f"' [Turbo] {cinfo['name']} の位置 ({m_f.group(1)}) は自動配置"
+        return write('""', m_f.group(1), _translate_expr(m_f.group(2), ctx))
+
+    # 公開の変数・手続き
+    m_p = re.match(rf'^({_FORM_WORD})\b\s*(.*)$', rest)
+    if not m_p:
+        return None
+    word, tail = m_p.group(1), m_p.group(2).strip()
+    if word.lower() in pubs:
+        m_eq = re.match(r'^=\s*(.+)$', tail)
+        if m_eq:
+            ctx['used_children'].add(cinfo['name'])
+            return lead + f'{mod}.TB_準備: {mod}.{pubs[word.lower()]} = {_translate_expr(m_eq.group(1), ctx)}'
+        return None
+    if word.lower() in procs:
+        ctx['used_children'].add(cinfo['name'])
+        call = 'Call ' if re.match(r'(?i)^Call\s', s) else ''
+        return lead + f'{call}{mod}.{procs[word.lower()]}' + (f' {_translate_expr(tail, ctx)}' if tail else '') + f': {mod}.TB_届ける'
+
+    # 部品（.Controls("名") も同じ扱い）
+    if word.lower() == 'controls' and tail.startswith('('):
+        cp = _paren_end(tail, 0)
+        if cp < 0:
+            return None
+        name_lit, tail = f'CStr({_translate_expr(tail[1:cp].strip(), ctx)})', tail[cp + 1:].strip()
+    else:
+        known = cinfo.get('controls')
+        if known is not None and word.lower() not in known:
+            return None
+        name_lit = f'"{(known or {}).get(word.lower(), word)}"'
+    m_eq = re.match(r'^=\s*(.+)$', tail)
+    if m_eq:
+        return write(name_lit, 'Value', _translate_expr(m_eq.group(1), ctx))
+    if not tail.startswith('.'):
+        return None
+    tail = tail[1:].strip()
+    m_m = re.fullmatch(r'(?i)(SetFocus|Clear)', tail)
+    if m_m:
+        return write(name_lit, 'SetFocus' if m_m.group(1).lower() == 'setfocus' else 'Clear', '""')
+    m_a = re.match(r'(?i)^(AddItem|RemoveItem)\b\s*(.+)$', tail)
+    if m_a:
+        raw = m_a.group(2).strip()
+        if raw.startswith('(') and _paren_end(raw, 0) == len(raw) - 1:
+            raw = raw[1:-1]
+        a = [_translate_expr(x.strip(), ctx) for x in _split_top_sep(raw, ',') if x.strip()]
+        return write(name_lit, 'AddItem' if m_a.group(1).lower() == 'additem' else 'RemoveItem', *a)
+    m_l = re.match(r'(?i)^(List|Selected)\s*\(', tail)
+    if m_l:
+        cp = _paren_end(tail, m_l.end() - 1)
+        m_v = re.match(r'^\s*=\s*(.+)$', tail[cp + 1:]) if cp > 0 else None
+        if not m_v:
+            return None
+        pos = [_translate_expr(x.strip(), ctx) for x in _split_top_sep(tail[m_l.end():cp], ',')]
+        return write(name_lit, m_l.group(1).capitalize(), _translate_expr(m_v.group(1), ctx), *pos)
+    m_v = re.match(rf'(?i)^(ListIndex|List|Value|Text|IMEMode|{_PROP_RX})\s*=\s*(.+)$', tail)
+    if m_v:
+        return write(name_lit, _norm_prop(m_v.group(1)), _translate_expr(m_v.group(m_v.lastindex), ctx))
+    if re.match(r'(?i)^(SelStart|SelLength|IntegralHeight|ScrollBars|ListRows|ListWidth|ColumnCount|ColumnWidths|TextAlign|MultiLine|WordWrap)\s*=', tail):
+        return lead + "' [Turbo省略] " + s
+    return None
+
+
+def _translate_other_form_reads(expr, cinfo, ctx):
+    """別のフォームの部品・題・大きさの読み取りを、そのフォームのモジュールの公開の手へ替える"""
+    nm, mod = re.escape(cinfo['name']), cinfo['module']
+    known = cinfo.get('controls')
+
+    def lit(word):
+        if known is not None and word.lower() not in known:
+            return None
+        return f'"{(known or {}).get(word.lower(), word)}"'
+
+    def used(text):
+        ctx['used_children'].add(cinfo['name'])
+        return text
+
+    def args(a):
+        return ', '.join(_translate_expr(x.strip(), ctx) for x in _split_top_sep(a, ','))
+
+    def _rep_ctl(_m, a, tm):
+        return used(f'{mod}.TB_部品から読む(CStr({_translate_expr(a.strip(), ctx)}), "{_norm_prop(tm.group(1))}")')
+    expr = _replace_paren_call(expr, rf'(?<![\w.]){nm}\s*\.\s*Controls\s*\(', _rep_ctl, tail_rx=rf'\s*\.\s*{_OTHER_READ_RX}\b')
+
+    def _rep_list(m, a, _tm):
+        n = lit(m.group(1))
+        return None if n is None else used(f'{mod}.TB_部品から読む({n}, "{m.group(2).capitalize()}", {args(a)})')
+    expr = _replace_paren_call(expr, rf'(?<![\w.]){nm}\s*\.\s*({_FORM_WORD})\s*\.\s*(List|Selected)\s*\(', _rep_list)
+
+    def _rep_prop(m):
+        n = lit(m.group(1))
+        return m.group(0) if n is None else used(f'{mod}.TB_部品から読む({n}, "{_norm_prop(m.group(2))}")')
+    expr = re.sub(rf'(?i)(?<![\w.]){nm}\s*\.\s*({_FORM_WORD})\s*\.\s*{_OTHER_READ_RX}\b', _rep_prop, expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){nm}\s*\.\s*(?:Left|Top)\b', '0', expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){nm}\s*\.\s*(Caption|InsideWidth|InsideHeight|Width|Height)\b',
+                  lambda m: used(f'{mod}.TB_部品から読む("", "{m.group(1)}")'), expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){nm}\s*\.\s*Visible\b', lambda m: used(f'TurboWV2.開いているか({mod}.TB_窓口名())'), expr)
+    if known:
+        alt = '|'.join(re.escape(k) for k in sorted(known, key=len, reverse=True))
+        expr = re.sub(rf'(?i)(?<![\w.]){nm}\s*\.\s*({alt})(?![\w.])',
+                      lambda m: used(f'{mod}.TB_部品から読む({lit(m.group(1))}, "Value")'), expr)
+    return expr
+
+
 def _translate_stmt(stmt, ctx):
     """単一 VBA ステートメント（文字列・コメント退避済み）を VBA ターボ形式へ変換"""
     lead = stmt[:len(stmt) - len(stmt.lstrip())]
@@ -2866,22 +3097,49 @@ def _translate_stmt(stmt, ctx):
 
     # 1. Unload Me / Me.Hide / Me.Repaint / Me.Show / 他フォーム.Show
     if re.fullmatch(rf'(?i)Unload\s+{form_pre}', s):
-        return lead + 'TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す'
+        return lead + 'TB_隠すのみ = False: TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す TB_窓口名()'
     if re.fullmatch(rf'(?i){form_pre}\s*\.\s*Hide', s):
-        return lead + 'TB_隠すのみ = True: TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す'
+        return lead + 'TB_隠すのみ = True: TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す TB_窓口名()'
     if re.fullmatch(rf'(?i){form_pre}\s*\.\s*Repaint', s):
         return lead + 'DoEvents'
-    if re.match(rf'(?i)^{form_pre}\s*\.\s*Show\b', s):
-        return lead + "' [Turbo] 入口マクロで表示"
+    m_show = re.match(rf'(?i)^{form_pre}\s*\.\s*Show\b\s*(.*)$', s)
+    if m_show:
+        if ctx.get('proc') in ('userform_initialize', 'userform_activate'):
+            return lead + "' [Turbo] 入口マクロで表示"
+        return lead + f'TB_開く {_show_is_modeless(m_show.group(1))}'
 
     # 子フォームの .Show / Unload 呼び出し置換
     if ctx.get('child_forms'):
+        # Set d = ...VBComponents("子フォーム名").Designer → TB_<子フォーム>.TB_部品値読む エイリアス登録
+        m_des = re.match(r'(?i)^Set\s+(\w+)\s*=\s*.+?VBComponents\s*\(\s*(__TBSTR\d+__)\s*\)\s*\.\s*Designer\s*$', s)
+        if m_des:
+            vname = m_des.group(1)
+            tok = m_des.group(2)
+            idx_m = re.fullmatch(r'__TBSTR(\d+)__', tok)
+            strs_now = ctx.get('strs') or []
+            if idx_m and int(idx_m.group(1)) < len(strs_now):
+                lit = strs_now[int(idx_m.group(1))]
+                if len(lit) >= 2 and lit[0] == '"' and lit[-1] == '"':
+                    fname = lit[1:-1].replace('""', '"')
+                    cinfo = next((v for v in ctx['child_forms'].values() if v['name'].lower() == fname.lower()), None)
+                    if cinfo is not None:
+                        ctx.setdefault('designer_aliases', {})[vname.lower()] = cinfo
+                        ctx['used_children'].add(cinfo['name'])
+                        return lead + f"' [Turbo] Designer 参照を {cinfo['module']}.TB_部品値読む へ変換"
         for cfn_low, cinfo in ctx['child_forms'].items():
-            if re.match(rf'(?i)^{re.escape(cinfo["name"])}\s*\.\s*Show\b', s):
+            m_cs = re.match(rf'(?i)^{re.escape(cinfo["name"])}\s*\.\s*Show\b\s*(.*)$', s)
+            if m_cs:
                 ctx['used_children'].add(cinfo['name'])
+                if ctx.get('outside'):
+                    return lead + f'{cinfo["module"]}.TB_開く {_show_is_modeless(m_cs.group(1))}'
                 return lead + f'{cinfo["module"]}.{cinfo["macro"]}'
-            if re.fullmatch(rf'(?i)Unload\s+{re.escape(cinfo["name"])}', s):
-                return lead + f"' [Turbo] {cinfo['name']} は閉じた時点で解放済み"
+            m_ul = re.fullmatch(rf'(?i)(Unload|Load)\s+{re.escape(cinfo["name"])}', s)
+            if m_ul:
+                ctx['used_children'].add(cinfo['name'])
+                return lead + f'{cinfo["module"]}.' + ('TB_解放' if m_ul.group(1).lower() == 'unload' else 'TB_準備')
+            res_c = _translate_other_form_stmt(s, lead, cinfo, ctx)
+            if res_c is not None:
+                return res_c
 
     # 2. Me.Caption / Me.Width / Me.Height / Me.InsideWidth / Me.InsideHeight / Me.Left / Me.Top 代入
     m_fprop = re.match(rf'(?i)^{form_pre}\s*\.\s*(Caption|Width|Height|InsideWidth|InsideHeight|Left|Top|StartUpPosition)\s*=\s*(.+)$', s)
@@ -2900,6 +3158,8 @@ def _translate_stmt(stmt, ctx):
             if fp == 'height':
                 return lead + f'TB_窓高設定 CDbl({rhs}), {dh}'
             return lead + f'TB_窓高設定 CDbl({rhs}) + {dh}, {dh}'
+        if fp in ('left', 'top'):
+            return lead + f'TB_位置書く "{fp.capitalize()}", CDbl({rhs})'
         return lead + f"' [Turbo] フォーム位置 ({m_fprop.group(1)}) は親 Excel 中央に自動配置"
 
     # 3. Set var = Me.Controls(expr) （コントロール変数エイリアス: F_Calendar の Set btn = Me.Controls("btnDate" & i) 等）
@@ -2995,7 +3255,7 @@ def _translate_stmt(stmt, ctx):
             # ListBox / ComboBox 専用メソッド
             if kind in ('ListBox', 'ComboBox'):
                 if re.fullmatch(r'(?i)\.\s*Clear', rest):
-                    return lead + f'{name}_並び = Array(): {name}_選び = -1: TB_差分("{name}.__list") = Array(): TB_差分("{name}.__idx") = "-1"'
+                    return lead + f'{name}_並び = Array(): {name}_選び = -1: TB_差分("{name}.__list") = Array(): TB_差分("{name}.__idx") = "-1": TB_欄を空に "{name}"'
                 m_add = re.match(r'(?i)^\.\s*AddItem\s+(.+)$', rest)
                 if m_add:
                     raw_arg = m_add.group(1).strip()
@@ -3055,19 +3315,23 @@ def _translate_stmt(stmt, ctx):
                 rhs = _translate_expr(m_val.group(1), ctx)
                 if kind == 'ListBox':
                     return lead + f'TB_選択設定 "{name}", {name}_選び, TB_位置({name}_並び, CStr({rhs}))'
+                has_ev = name in ctx.get('event_ctls', ())
                 if kind == 'ComboBox':
+                    if has_ev:
+                        return lead + f'TB_欄選ぶ "{name}", {name}_選び, {name}_並び, CStr({rhs})'
                     return lead + f'TB_値書く "{name}", CStr({rhs}): {name}_選び = TB_位置({name}_並び, CStr({rhs}))'
+                w_ev = 'TB_欄書く' if has_ev else 'TB_値書く'
                 if kind == 'TextBox':
-                    return lead + f'TB_値書く "{name}", CStr({rhs})'
+                    return lead + f'{w_ev} "{name}", CStr({rhs})'
                 if kind in ('CheckBox', 'ToggleButton'):
-                    return lead + f'TB_値書く "{name}", IIf({rhs}, "1", "0")'
+                    return lead + f'{w_ev} "{name}", IIf({rhs}, "1", "0")'
                 if kind == 'OptionButton':
                     grp = ctx['groups'][name]
                     return lead + f'TB_択一書く "{grp}", "{name}", CBool({rhs})'
                 if kind in ('MultiPage', 'TabStrip', 'SpinButton'):
                     if kind in ('MultiPage', 'TabStrip') and name in ctx.get('page_change_procs', ()):
                         return lead + f'TB_頁切替 "{name}", CStr({rhs})'
-                    return lead + f'TB_値書く "{name}", CStr({rhs})'
+                    return lead + f'{w_ev} "{name}", CStr({rhs})'
                 if kind == 'Label':
                     return lead + f'TB_性質書く "{name}.Caption", CStr({rhs})'
 
@@ -3102,15 +3366,51 @@ def _translate_expr(expr, ctx):
     form_pre = rf'(?:Me|{re.escape(ctx["form"])})'
     names_alt = ctx['names_alt']
 
-    # 子フォームの Public 変数参照（ChildForm.VarName → TB_ChildForm.VarName）
+    # 子フォームの Public 変数参照（ChildForm.VarName → TB_ChildForm.VarName）および Designer.Controls(...).Text/Value 変換
     if ctx.get('child_forms'):
+        des_aliases = ctx.get('designer_aliases') or {}
+        if des_aliases:
+            for dv_low, cinfo in list(des_aliases.items()):
+                def _rep_des_ctl(_m, arg_str, _tm, mod=cinfo['module'], cname=cinfo['name']):
+                    ctx['used_children'].add(cname)
+                    return f'{mod}.TB_部品値読む(CStr({_translate_expr(arg_str.strip(), ctx)}))'
+                expr = _replace_paren_call(
+                    expr,
+                    rf'(?i)(?<![\w.]){re.escape(dv_low)}\s*\.\s*Controls\s*\(',
+                    _rep_des_ctl,
+                    tail_rx=r'\s*\.\s*(?:Text|Value)\b',
+                )
+        # 1行直書き VBComponents("子フォーム名").Designer.Controls(arg).Text/Value
+        strs_now = ctx.get('strs') or []
+        def _rep_inline_des(m, arg_str, _tm):
+            tok = m.group(1)
+            idx_m = re.fullmatch(r'__TBSTR(\d+)__', tok)
+            if not idx_m or int(idx_m.group(1)) >= len(strs_now):
+                return None
+            lit = strs_now[int(idx_m.group(1))]
+            if not (len(lit) >= 2 and lit[0] == '"' and lit[-1] == '"'):
+                return None
+            fname = lit[1:-1].replace('""', '"')
+            cinfo = next((v for v in ctx['child_forms'].values() if v['name'].lower() == fname.lower()), None)
+            if cinfo is None:
+                return None
+            ctx['used_children'].add(cinfo['name'])
+            return f'{cinfo["module"]}.TB_部品値読む(CStr({_translate_expr(arg_str.strip(), ctx)}))'
+        expr = _replace_paren_call(
+            expr,
+            r'(?i)(?:[\w.]+\s*\.\s*)?VBComponents\s*\(\s*(__TBSTR\d+__)\s*\)\s*\.\s*Designer\s*\.\s*Controls\s*\(',
+            _rep_inline_des,
+            tail_rx=r'\s*\.\s*(?:Text|Value)\b',
+        )
         for cinfo in ctx['child_forms'].values():
-            if cinfo.get('pubs'):
-                pubs_alt = '|'.join(re.escape(p) for p in sorted(cinfo['pubs'], key=len, reverse=True))
+            open_names = set(cinfo.get('pubs') or ()) | set(cinfo.get('pub_procs') or ())
+            if open_names:
+                pubs_alt = '|'.join(re.escape(p) for p in sorted(open_names, key=len, reverse=True))
                 def _rep_cpub(m, mod=cinfo['module'], cname=cinfo['name']):
                     ctx['used_children'].add(cname)
                     return f'{mod}.{m.group(1)}'
                 expr = re.sub(rf'(?i)(?<![\w.]){re.escape(cinfo["name"])}\s*\.\s*({pubs_alt})\b', _rep_cpub, expr)
+            expr = _translate_other_form_reads(expr, cinfo, ctx)
 
     if names_alt:
         # 1. List(r, c) / List(r) / Selected(i)（ネスト括弧対応）
@@ -3169,8 +3469,8 @@ def _translate_expr(expr, ctx):
 
     # 3. Me.Caption / Me.Width / Me.Height / Me.InsideWidth / Me.InsideHeight / Me.Left / Me.Top
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Caption\b', 'TB_性質読む("__caption")', expr)
-    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Left\b', '0', expr)
-    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Top\b', '0', expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Left\b', 'TB_位置読む("Left")', expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Top\b', 'TB_位置読む("Top")', expr)
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*InsideWidth\b', 'CDbl(Val(TB_性質読む("_form.InsideWidth")))', expr)
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*InsideHeight\b', 'CDbl(Val(TB_性質読む("_form.InsideHeight")))', expr)
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Width\b', 'CDbl(Val(TB_性質読む("_form.Width")))', expr)
@@ -3318,6 +3618,7 @@ def _translate_inline_if(indent, cond_raw, then_kw, rest_raw, ctx):
 def _translate_line(raw_line, ctx):
     """論理行 1 本を文字列保護のうえで文単位に変換"""
     masked, strs = _mask_strings(raw_line)
+    ctx['strs'] = strs
     code, cmt = _split_code_comment(masked)
     if not code.strip():
         return raw_line
@@ -3427,6 +3728,10 @@ def _expand_with_control(body, ctx):
                 cinfo = child_forms[m_wc.group(1).lower()]
                 stack.append(cinfo['name'])
                 continue
+            m_wcc = re.fullmatch(rf'(?i)With\s+({child_alt})\s*\.\s*({_FORM_WORD})', s)
+            if m_wcc:
+                stack.append(f'{child_forms[m_wcc.group(1).lower()]["name"]}.{m_wcc.group(2)}')
+                continue
         m_wf = re.match(rf'(?i)^With\s+(?:{form_pre}\s*\.\s*)?({names_alt})\s*\.\s*Font\s*$', s) if names_alt else None
         if m_wf:
             stack.append(ctx['canon'][m_wf.group(1).lower()] + '.Font')
@@ -3466,21 +3771,171 @@ def _sanitize_params(params):
     return p
 
 
-def _sanitize_decl(line, as_child=False):
+def _sanitize_decl(line, as_child=False, exposed=()):
     masked, _ = _mask_strings(line)
     cd, _ = _split_code_comment(masked)
     if re.search(r'(?i)\bWithEvents\b|^\s*(?:Public\s+)?Event\b|^\s*Implements\b', cd):
         return f"' [Turbo省略] {line.strip()}"
     s = re.sub(r'(?i)\bAs\s+MSForms\.\w+', 'As Variant', line)
-    if not as_child:
+    if not as_child and not any(re.search(rf'(?i)(?<!\w){re.escape(n)}(?!\w)', cd) for n in exposed):
         # 複数フォームを同一ブックに変換した際の Public 変数衝突を防ぐ
         s = re.sub(r'^(\s*)(?:Public|Global)\b(?!\s+(?:Const|Type|Enum|Declare)\b)', r'\1Private', s, flags=re.I)
     return _replace_msforms_consts(s)
 
 
+def _outside_access_lines(controls, kinds, groups, lists, page_ctls, page_chg_map, dw, dh):
+    """外から部品へ書く・読む公開の手と、隠したフォームを開き直すときの差分作り直し"""
+    q = _vb_quote_flat
+    by = {}
+    for c in controls:
+        if c.get('name'):
+            by.setdefault(kinds[c['name']], []).append(c['name'])
+
+    def cases(names):
+        """1 行が長くなり過ぎないよう Case の並びを分ける"""
+        return [', '.join(q(n.lower()) for n in names[i:i + 12]) for i in range(0, len(names), 12)]
+
+    out = [
+        '',
+        "' --- 外（標準モジュール・別のフォーム）から部品へ書く・読む（元の「フォーム.部品.性質」に当たる） ---",
+        'Public Sub TB_部品へ書く(ByVal 名 As String, ByVal 性質 As String, ByVal 値 As Variant, Optional ByVal 行 As Long = -1, Optional ByVal 列 As Long = 0)',
+        '    TB_準備',
+        '    If Len(名) = 0 Then',
+        '        Select Case LCase$(性質)',
+        '            Case "caption": TB_性質書く "__caption", CStr(値)',
+        f'            Case "width": TB_窓幅設定 CDbl(値), {dw}',
+        f'            Case "insidewidth": TB_窓幅設定 CDbl(値) + {dw}, {dw}',
+        f'            Case "height": TB_窓高設定 CDbl(値), {dh}',
+        f'            Case "insideheight": TB_窓高設定 CDbl(値) + {dh}, {dh}',
+        '            Case "left", "top": TB_位置書く 性質, CDbl(値)',
+        '        End Select',
+        '        TB_届ける',
+        '        Exit Sub',
+        '    End If',
+        '    Select Case LCase$(性質)',
+        '        Case "setfocus": TB_差分("__focus") = 名',
+        '        Case "imemode": TB_差分("__ime") = TB_IME文字(CLng(値))',
+        '        Case "backcolor", "forecolor": TB_性質書く 名 & "." & 性質, TB_色文字(CLng(値))',
+        '        Case "enabled", "visible", "locked", "font.bold", "font.italic": TB_性質書く 名 & "." & 性質, IIf(CBool(値), "1", "0")',
+        '        Case "caption", "tag", "left", "top", "width", "height", "font.size", "font.name": TB_性質書く 名 & "." & 性質, CStr(値)',
+        '        Case Else',
+        '            Select Case LCase$(名)',
+    ]
+    for n in lists:
+        out.append(f'                Case {q(n.lower())}: TB_一覧へ書く {q(n)}, {"True" if kinds[n] == "ListBox" else "False"}, {n}_並び, {n}_選び, 性質, 値, 行, 列')
+    for cs in cases(by.get('CheckBox', []) + by.get('ToggleButton', [])):
+        out.append(f'                Case {cs}: TB_欄書く 名, IIf(CBool(値), "1", "0")')
+    for n in by.get('OptionButton', []):
+        out.append(f'                Case {q(n.lower())}: TB_択一書く {q(groups[n])}, {q(n)}, CBool(値)')
+    for cs in cases(by.get('Label', [])):
+        out.append(f'                Case {cs}: TB_性質書く 名 & ".Caption", CStr(値)')
+    for n in page_chg_map:
+        out.append(f'                Case {q(n.lower())}: TB_頁切替 {q(n)}, CStr(値)')
+    out += [
+        '                Case Else: TB_欄書く 名, CStr(値)',
+        '            End Select',
+        '    End Select',
+        '    TB_届ける',
+        'End Sub',
+        '',
+        'Public Function TB_部品から読む(ByVal 名 As String, Optional ByVal 性質 As String = "Value", Optional ByVal 行 As Long = -1, Optional ByVal 列 As Long = 0) As Variant',
+        '    TB_準備',
+        '    If Len(名) = 0 Then',
+        '        Select Case LCase$(性質)',
+        '            Case "caption": TB_部品から読む = TB_性質読む("__caption")',
+        '            Case "left", "top": TB_部品から読む = TB_位置読む(性質)',
+        '            Case Else: TB_部品から読む = CDbl(Val(TB_性質読む("_form." & 性質)))',
+        '        End Select',
+        '        Exit Function',
+        '    End If',
+        '    Select Case LCase$(性質)',
+        '        Case "enabled", "visible", "locked", "font.bold", "font.italic": TB_部品から読む = (TB_性質読む(名 & "." & 性質) = "1")',
+        '        Case "left", "top", "width", "height", "font.size": TB_部品から読む = CDbl(Val(TB_性質読む(名 & "." & 性質)))',
+        '        Case "caption", "tag", "backcolor", "forecolor", "font.name": TB_部品から読む = TB_性質読む(名 & "." & 性質)',
+        '        Case Else',
+        '            Select Case LCase$(名)',
+    ]
+    for n in lists:
+        out.append(f'                Case {q(n.lower())}: TB_部品から読む = TB_一覧から読む({q(n)}, {"True" if kinds[n] == "ListBox" else "False"}, {n}_並び, {n}_選び, 性質, 行, 列)')
+    for cs in cases(by.get('CheckBox', []) + by.get('ToggleButton', [])):
+        out.append(f'                Case {cs}: TB_部品から読む = (TB_文字(名) = "1")')
+    for n in by.get('OptionButton', []):
+        out.append(f'                Case {q(n.lower())}: TB_部品から読む = (TB_文字({q(groups[n])}) = {q(n)})')
+    for cs in cases(by.get('Label', [])):
+        out.append(f'                Case {cs}: TB_部品から読む = TB_性質読む(名 & ".Caption")')
+    for cs in cases(by.get('MultiPage', []) + by.get('TabStrip', []) + by.get('SpinButton', [])):
+        out.append(f'                Case {cs}: TB_部品から読む = CLng(Val(TB_文字(名)))')
+    out += [
+        '                Case Else: TB_部品から読む = TB_文字(名)',
+        '            End Select',
+        '    End Select',
+        'End Function',
+    ]
+    if lists:
+        out += [
+            '',
+            'Private Sub TB_一覧へ書く(ByVal 名 As String, ByVal 箱か As Boolean, ByRef 並び As Variant, ByRef 選び As Long, ByVal 性質 As String, ByVal 値 As Variant, ByVal 行 As Long, ByVal 列 As Long)',
+            '    Select Case LCase$(性質)',
+            '        Case "additem": 並び = TB_足す(並び, 値, 行): TB_差分(名 & ".__list") = 並び',
+            '        Case "removeitem": TB_行を外す 並び, 選び, CLng(値), 名',
+            '        Case "clear": 並び = Array(): 選び = -1: TB_差分(名 & ".__list") = Array(): TB_差分(名 & ".__idx") = "-1": TB_欄を空に 名',
+            '        Case "list"',
+            '            If 行 < 0 Then 並び = TB_配列化(値) Else TB_列を置く 並び, 行, 列, 値',
+            '            TB_差分(名 & ".__list") = 並び',
+            '        Case "listindex": TB_選択設定 名, 選び, CLng(値)',
+            '        Case "selected": If CBool(値) Then TB_選択設定 名, 選び, 行',
+            '        Case Else',
+            '            If 箱か Then',
+            '                TB_選択設定 名, 選び, TB_位置(並び, CStr(値))',
+            '            Else',
+            '                TB_欄選ぶ 名, 選び, 並び, CStr(値)',
+            '            End If',
+            '    End Select',
+            'End Sub',
+            '',
+            'Private Function TB_一覧から読む(ByVal 名 As String, ByVal 箱か As Boolean, ByVal 並び As Variant, ByVal 選び As Long, ByVal 性質 As String, ByVal 行 As Long, ByVal 列 As Long) As Variant',
+            '    Select Case LCase$(性質)',
+            '        Case "listcount": TB_一覧から読む = TB_件数(並び)',
+            '        Case "listindex": TB_一覧から読む = 選び',
+            '        Case "list": If 行 < 0 Then TB_一覧から読む = 並び Else TB_一覧から読む = TB_列を読む(並び, 行, 列)',
+            '        Case "selected": TB_一覧から読む = (選び = 行)',
+            '        Case Else: If 箱か Then TB_一覧から読む = TB_列を読む(並び, 選び, 0) Else TB_一覧から読む = TB_文字(名)',
+            '    End Select',
+            'End Function',
+        ]
+    out += [
+        '',
+        "' Hide したフォームをもう一度開くとき、今の中身を画面へ出し直すための差分",
+        'Private Sub TB_差分を作り直す()',
+        '    Dim 鍵 As Variant, 後 As Object, 点 As Double',
+        '    Set 後 = TB_差分: Set TB_差分 = TB_辞書()',
+        '    For Each 鍵 In TB_変えた.Keys: TB_差分(鍵) = TB_変えた(鍵): Next 鍵',
+        '    If TurboWV2.窓の位置を読む(TB_窓口名(), False, 点) Then TB_差分("__left") = CStr(点)',
+        '    If TurboWV2.窓の位置を読む(TB_窓口名(), True, 点) Then TB_差分("__top") = CStr(点)',
+        '    For Each 鍵 In TB_値.Keys: TB_差分(鍵) = TB_値(鍵): Next 鍵',
+    ]
+    for n in lists:
+        drop = f'If TB_差分.Exists({q(n)}) Then TB_差分.Remove {q(n)}'
+        out.append(f'    TB_差分({q(n + ".__list")}) = {n}_並び')
+        if kinds[n] == 'ComboBox':
+            out.append(f'    If {n}_選び >= 0 Then TB_差分({q(n + ".__idx")}) = CStr({n}_選び): {drop}')
+        else:
+            out.append(f'    TB_差分({q(n + ".__idx")}) = CStr({n}_選び): {drop}')
+    for c in page_ctls:
+        if kinds[c['name']] == 'TabStrip':
+            out.append(f'    TB_差分({q(c["name"] + ".__tabs")}) = {c["name"]}_頁題')
+    out += [
+        '    For Each 鍵 In 後.Keys: TB_差分(鍵) = 後(鍵): Next 鍵',
+        'End Sub',
+    ]
+    return out
+
+
 def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_name, info, controls, code,
-                       resident=False, child_forms=None, as_child=False, pad=0):
-    """VBA ターボ標準モジュール（.bas 中身・CRLF）と HTML イベントメタ情報・変換後 controls を生成"""
+                       resident=False, child_forms=None, as_child=False, pad=0, exposed=(), settings=None):
+    """VBA ターボ標準モジュール（.bas 中身・CRLF）と HTML イベントメタ情報・変換後 controls を生成。
+    exposed: 元のフォームの Public のうち、外（標準モジュール・別のフォーム）から呼ばれている名前（Public のまま残す）"""
+    exposed = {str(n).lower() for n in (exposed or ())}
     decls, procs, has_oe = parse_form_code(code)
     opt_compare = _extract_option_compare(code)
     procs, controls = _absorb_dynamic_controls(procs, controls)
@@ -3560,10 +4015,10 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
                     dispatch_cases[pname.lower()] = (pname, 'dbl')
                 elif ev == 'keydown':
                     em['keydown'] = pname
-                    em['keydown_keys'] = _detect_keys_in_body(pinfo['body'])
+                    em['keydown_keys'] = _textbox_keydown_keys(pinfo['body']) if kinds.get(cname) == 'TextBox' else _detect_keys_in_body(pinfo['body'])
                     if kinds.get(cname) == 'ListBox':
                         em['keydown_arrow'] = _classify_listbox_arrow_keydown(pinfo['body'])
-                    dispatch_cases[pname.lower()] = (pname, 'keydown')
+                    dispatch_cases[pname.lower()] = (pname, 'keydown_esc' if '27' in em['keydown_keys'].split(',') else 'keydown')
                 elif ev == 'keypress':
                     em['keypress'] = pname
                     dispatch_cases[pname.lower()] = (pname, 'keypress')
@@ -3611,8 +4066,19 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
                     mod_vars.add(mi.group(1).lower())
 
     converted_procs = {}
+    # 値がコードから変わったときに _Change / _Click を動かす部品（MSForms と同じ。2026-12-23 に本物の UserForm で実測）
+    event_procs = {}
+    for c in controls:
+        nm = c.get('name')
+        if nm and kinds.get(nm) in ('ListBox', 'ComboBox', 'TextBox', 'CheckBox', 'ToggleButton', 'OptionButton', 'SpinButton'):
+            pair = (change_procs.get(nm), click_procs.get(nm))
+            if pair != (None, None):
+                event_procs[nm] = pair
+
     for pname, pinfo in kept_procs.items():
         ctx['aliases'] = set()
+        ctx['designer_aliases'] = {}
+        ctx['proc'] = pname.lower()
         lvars = set(mod_vars) | {pname.lower()}
         if pinfo['params']:
             for prm in _split_top_sep(pinfo['params'], ','):
@@ -3631,9 +4097,12 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
                             lvars.add(mi.group(1).lower())
         ctx['local_vars'] = lvars
         ctx['page_change_procs'] = {nm: p for nm, p in change_procs.items() if kinds.get(nm) in ('MultiPage', 'TabStrip')}
+        ctx['event_ctls'] = set(event_procs)
         expanded = _expand_with_control(pinfo['body'], ctx)
         new_body = [_translate_line(ln, ctx) for ln in expanded]
         ret_clean = re.sub(r'(?i)\bAs\s+MSForms\.\w+', 'As Variant', pinfo['ret'])
+        if pname.lower() in exposed:
+            new_body.insert(0, '    TB_準備')      # 外から呼ばれたら、フォームを読み込んだ形（Initialize 済み）にしてから
         converted_procs[pname] = (pinfo['kind'], _sanitize_params(pinfo['params']), ret_clean, new_body)
 
     init_ime = ''
@@ -3664,6 +4133,8 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         'Private TB_値 As Object',
         'Private TB_差分 As Object',
         'Private TB_性質 As Object',
+        'Private TB_変えた As Object',
+        'Private TB_準備済 As Boolean',
         'Private TB_閉じる As Boolean',
         'Private TB_隠すのみ As Boolean',
         'Private TB_初期化中 As Boolean',
@@ -3678,35 +4149,105 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         lines.append('')
         lines.append("' --- 元のフォームのモジュール宣言 ---")
         for d in decls:
-            lines.append(_sanitize_decl(d, as_child=as_child))
+            lines.append(_sanitize_decl(d, as_child=as_child, exposed=exposed))
 
     # 公開入口 Sub
     lines += [
         '',
         f'Public Sub {open_macro}()',
-        '    TB_初期化',
-        '    TB_初期化中 = True',
+        f'    TB_開く {"True" if resident else "False"}',
+        'End Sub',
+        '',
+        "' Show に当たる（常駐 = True なら vbModeless）。先に TB_準備・TB_部品へ書く で入れた値はそのまま出る",
+        'Public Sub TB_開く(ByVal 常駐 As Boolean)',
+        '    Dim 初め As Object',
+        '    If TurboWV2.前に出す(TB_窓口名()) Then Exit Sub',
+        # 自分の出来事の中で Unload した後に開き直された（マクロ一覧から、もう一度マクロ一覧を開く）＝読み込み直す
+        "    If TB_閉じる And Not TB_隠すのみ Then TB_準備済 = False    ' Unload した後は読み込み直す",
+        '    If TB_準備済 Then',
+        '        If TB_隠すのみ Then TB_差分を作り直す',
+        '        TB_閉じる = False: TB_隠すのみ = False',
+        '    Else',
+        '        TB_準備',
+        '    End If',
+        '    If Not TB_準備済 Then Exit Sub',
     ]
-    if has_init:
-        lines.append('    UserForm_Initialize')
-        if has_act:
-            lines.append('    If TB_閉じる Then TB_初期化中 = False: Exit Sub')
     if has_act:
-        lines.append('    UserForm_Activate')
+        lines += [
+            '    TB_初期化中 = True',
+            '    UserForm_Activate',
+            '    TB_初期化中 = False',
+            '    If TB_閉じる Then TB_準備済 = TB_隠すのみ: Exit Sub',
+        ]
     lines += [
-        '    TB_初期化中 = False',
-        '    If TB_閉じる Then Exit Sub',
+        '    Set 初め = TB_差分: Set TB_差分 = TB_辞書()',
         f'    TurboWV2.フォームを実行 ThisWorkbook.Path & {_vb_quote_flat(chr(92) + html_file)}, _',
         f'        {_vb_str(title)}, {w_px}, {h_px}, _',
-        f'        "\'" & ThisWorkbook.Name & "\'!{module_name}.{dispatch_macro}", _',
-        f'        TB_差分, {"True" if resident else "False"}, {_vb_quote_flat(init_ime)}',
+        f'        TB_窓口名(), 初め, 常駐, {_vb_quote_flat(init_ime)}',
+        '    If Len(TurboWV2.最後の誤り) > 0 Then',
+        '        TB_準備済 = False',
+        '        MsgBox TurboWV2.最後の誤り, vbExclamation, ' + _vb_str(title),
+        '    ElseIf Not 常駐 And Not TB_隠すのみ Then',
+        '        TB_準備済 = False',
+        '    End If',
         'End Sub',
+        '',
+        "' Load に当たる（もう読み込んであれば何もしない）。マクロの一覧に並ばないよう Function にしてある",
+        'Public Function TB_準備() As Boolean',
+        '    If TB_閉じる And Not TB_隠すのみ Then TB_準備済 = False',
+        '    If TB_準備済 Then Exit Function',
+        '    TB_準備済 = True',
+        '    TB_初期化',
+    ]
+    if has_init:
+        lines += [
+            '    TB_初期化中 = True',
+            '    UserForm_Initialize',
+            '    TB_初期化中 = False',
+            '    If TB_閉じる Then TB_準備済 = False',
+        ]
+    lines += [
+        'End Function',
+        '',
+        "' Unload に当たる",
+        'Public Function TB_解放() As Boolean',
+        '    If Not TB_準備済 Then Exit Function',
+    ]
+    if has_qclose:
+        lines += [
+            '    Dim 閉じ止め As Integer',
+            '    TB_初期化中 = True',
+            '    UserForm_QueryClose 閉じ止め, 1',
+            '    TB_初期化中 = False',
+            '    If 閉じ止め <> 0 Then Exit Function',
+        ]
+    if has_term:
+        lines.append('    UserForm_Terminate')
+    lines += [
+        '    TurboWV2.外から閉じる TB_窓口名()',
+        '    TB_準備済 = False',
+        'End Function',
+        '',
+        'Public Function TB_窓口名() As String',
+        f'    TB_窓口名 = "\'" & ThisWorkbook.Name & "\'!{module_name}.{dispatch_macro}"',
+        'End Function',
+        '',
+        'Private Function TB_辞書() As Object',
+        '    Set TB_辞書 = CreateObject("Scripting.Dictionary"): TB_辞書.CompareMode = vbTextCompare',
+        'End Function',
+        '',
+        "' 開いているあいだに外から書いた分を、出来事を待たずに画面へ出す",
+        'Public Function TB_届ける() As Boolean',
+        '    If TB_初期化中 Or Len(TB_実行中) > 0 Or TB_差分 Is Nothing Then Exit Function',
+        '    If TB_差分.Count = 0 Then Exit Function',
+        '    If TurboWV2.差分を送る(TB_窓口名(), TB_差分) Then Set TB_差分 = TB_辞書()',
+        'End Function',
     ]
 
     # 統一イベント窓口 Function
     lines += [
         '',
-        f'Public Function {dispatch_macro}(ByVal イベント名 As String, ByVal 状態 As Object, ByVal 補足 As Object) As Object',
+        f'Public Function {dispatch_macro}(ByVal イベント名 As String, ByVal 状態 As Object, ByVal 補足 As Object) As Variant',   # As Object だと、中で止めてリセットしたとき Excel が黙って終わる
         '    Dim キー As Integer, シフト As Integer, 止め As Boolean, 閉じ止め As Integer, ボタン As Integer, X値 As Single, Y値 As Single',
         '    TB_状態を同期 状態',
         '    Set TB_差分 = CreateObject("Scripting.Dictionary"): TB_差分.CompareMode = vbTextCompare',
@@ -3724,16 +4265,19 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
             lines.append('            If 閉じ止め = 0 Then UserForm_Terminate')
         else:
             lines.append('            UserForm_Terminate')
+    lines.append('            If 閉じ止め = 0 Then TB_準備済 = False')
     for low_ev, (pname, ev_kind) in dispatch_cases.items():
         lines.append(f'        Case {_vb_quote_flat(low_ev)}')
         if ev_kind == 'simple':
             lines.append(f'            {pname}')
         elif ev_kind == 'dbl':
             lines.append(f'            {pname} 止め')
-        elif ev_kind == 'keydown':
+        elif ev_kind in ('keydown', 'keydown_esc'):
             lines.append('            キー = CInt(Val(TB_補足(補足, "__key")))')
             lines.append('            シフト = CInt(Val(TB_補足(補足, "__shift")))')
             lines.append(f'            {pname} キー, シフト')
+            if ev_kind == 'keydown_esc':     # KeyCode を消さなかった Esc は、UserForm と同じで Cancel のボタンを押したことになる
+                lines.append('            If キー = 27 Then TB_差分("__esc") = "1"')
         elif ev_kind == 'keypress':
             lines.append('            キー = CInt(Val(TB_補足(補足, "__key")))')
             lines.append(f'            {pname} キー')
@@ -3757,8 +4301,10 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         lines.append('        End If')
     lines += [
         '        TB_差分("__close") = "1"',
+        '        TB_準備済 = TB_隠すのみ',
         '    End If',
         f'    Set {dispatch_macro} = TB_差分',
+        '    Set TB_差分 = TB_辞書()',
         'End Function',
     ]
 
@@ -3766,9 +4312,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     lines += [
         '',
         'Private Sub TB_初期化()',
-        '    Set TB_値 = CreateObject("Scripting.Dictionary"): TB_値.CompareMode = vbTextCompare',
-        '    Set TB_差分 = CreateObject("Scripting.Dictionary"): TB_差分.CompareMode = vbTextCompare',
-        '    Set TB_性質 = CreateObject("Scripting.Dictionary"): TB_性質.CompareMode = vbTextCompare',
+        '    Set TB_値 = TB_辞書(): Set TB_差分 = TB_辞書(): Set TB_性質 = TB_辞書(): Set TB_変えた = TB_辞書()',
     ]
     lines += _vb_assign_lines('TB_性質("__caption")', title, '    ')
     lines += [
@@ -3791,6 +4335,13 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         lines.append(f'    {nm}_頁名 = Array({p_names})')
         lines.append(f'    {nm}_頁題 = Array({p_caps})')
 
+    storage_ctls = [
+        c['name'] for c in controls
+        if kinds.get(c['name']) == 'TextBox' and c.get('visible') is False
+        and (settings is None or c['name'] in settings)
+    ]
+    # 設定の欄（元のフォームが Designer に焼いて残す TextBox）は、開くたびにブックの「フォームの設定」から読む
+    kept_ctls = set(storage_ctls) | {c['name'] for c in controls if c['name'] in (settings or ()) and kinds.get(c['name']) == 'TextBox'}
     for c in controls:
         nm = c['name']
         k = kinds[nm]
@@ -3820,6 +4371,8 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
                 lines.append(f'    TB_値({_vb_quote_flat(groups[nm])}) = {_vb_quote_flat(nm)}')
         elif k in ('TextBox', 'ComboBox'):
             lines += _vb_assign_lines(f'TB_値({_vb_quote_flat(nm)})', c.get('value') or '', '    ')
+            if nm in kept_ctls:
+                lines.append(f'    TB_保存値復元 {_vb_quote_flat(nm)}')
         if k in ('ListBox', 'ComboBox') and c.get('row_source'):
             rs = str(c['row_source'])
             lines.append(f'    On Error Resume Next: {nm}_並び = TB_配列化(Range({_vb_quote_flat(rs)}).Value): TB_差分({_vb_quote_flat(nm + ".__list")}) = {nm}_並び: On Error GoTo 0')
@@ -3843,8 +4396,8 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     lines += [
         '',
         'Private Sub TB_選択設定(ByVal 名 As String, ByRef 選び変数 As Long, ByVal 新位置 As Long)',
-        '    Dim 印 As String',
-        '    印 = "|" & LCase$(名) & "|"',
+        '    Dim 旧位置 As Long, 旧 As String',
+        '    旧位置 = 選び変数: 旧 = TB_文字(名)',
         '    選び変数 = 新位置',
         '    If TB_差分.Exists(名) Then TB_差分.Remove 名',
         '    TB_差分(名 & ".__idx") = CStr(新位置)',
@@ -3856,25 +4409,52 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
             lines.append(f'            If 新位置 >= 0 Then TB_値(名) = TB_列を読む({n}_並び, 新位置, 0) Else TB_値(名) = ""')
         lines.append('    End Select')
     lines += [
-        '    If TB_初期化中 Or 新位置 < 0 Then Exit Sub',
+        '    If 旧位置 = 新位置 And 旧 = TB_文字(名) Then Exit Sub',
+        '    TB_変わった 名, (新位置 >= 0)',
+        'End Sub',
+        '',
+        "' 値がコードから変わったとき、UserForm と同じに _Change → _Click を動かす（読み込み中も動く。部品ごとに再入しない）",
+        'Private Sub TB_変わった(ByVal 名 As String, ByVal 押しも As Boolean)',
+        '    Dim 印 As String',
+        '    印 = "|" & LCase$(名) & "|"',
         '    If InStr(1, TB_選択中, 印, vbBinaryCompare) > 0 Then Exit Sub',
         '    TB_選択中 = TB_選択中 & 印',
         '    On Error GoTo TB_選択抜',
         '    Select Case LCase$(名)',
     ]
-    for cname in lists:
-        p_clk = click_procs.get(cname)
-        p_chg = change_procs.get(cname) if kinds.get(cname) == 'ComboBox' else None
-        if p_clk or p_chg:
-            lines.append(f'        Case {_vb_quote_flat(cname.lower())}')
-            if p_clk:
-                lines.append(f'            If TB_実行中 <> {_vb_quote_flat(p_clk.lower())} Then {p_clk}')
-            if p_chg and p_chg != p_clk:
-                lines.append(f'            If TB_実行中 <> {_vb_quote_flat(p_chg.lower())} Then {p_chg}')
+    for cname, (p_chg, p_clk) in event_procs.items():
+        lines.append(f'        Case {_vb_quote_flat(cname.lower())}')
+        if p_chg:
+            lines.append(f'            If TB_実行中 <> {_vb_quote_flat(p_chg.lower())} Then {p_chg}')
+        if p_clk:
+            lines.append(f'            If 押しも And TB_実行中 <> {_vb_quote_flat(p_clk.lower())} Then {p_clk}')
     lines += [
         '    End Select',
         'TB_選択抜:',
         '    TB_選択中 = Replace(TB_選択中, 印, "")',
+        'End Sub',
+        '',
+        'Private Sub TB_欄書く(ByVal 名 As String, ByVal 値 As String)',
+        '    Dim 旧 As String',
+        '    旧 = TB_文字(名)',
+        '    TB_値書く 名, 値',
+        '    If 旧 <> 値 Then TB_変わった 名, True',
+        'End Sub',
+        '',
+        'Private Sub TB_欄選ぶ(ByVal 名 As String, ByRef 選び変数 As Long, ByVal 並び As Variant, ByVal 値 As String)',
+        '    Dim 旧 As String, 旧位置 As Long',
+        '    旧 = TB_文字(名): 旧位置 = 選び変数',
+        '    TB_値書く 名, 値',
+        '    選び変数 = TB_位置(並び, 値)',
+        '    If 旧 <> 値 Or 旧位置 <> 選び変数 Then TB_変わった 名, (選び変数 >= 0)',
+        'End Sub',
+        '',
+        "' 一覧の Clear で、選んでいた字も消える",
+        'Private Sub TB_欄を空に(ByVal 名 As String)',
+        '    If TB_差分.Exists(名) Then TB_差分.Remove 名',
+        '    If Len(TB_文字(名)) = 0 Then Exit Sub',
+        '    TB_値(名) = ""',
+        '    TB_変わった 名, False',
         'End Sub',
     ]
 
@@ -3885,7 +4465,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
             '    Dim 旧頁 As String, 印 As String',
             '    旧頁 = TB_文字(名)',
             '    TB_値書く 名, 新頁',
-            '    If TB_初期化中 Or 旧頁 = 新頁 Then Exit Sub',
+            '    If 旧頁 = 新頁 Then Exit Sub',
             '    印 = "|" & LCase$(名) & "|"',
             '    If InStr(1, TB_選択中, 印, vbBinaryCompare) > 0 Then Exit Sub',
             '    TB_選択中 = TB_選択中 & 印',
@@ -3905,6 +4485,11 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     # 共通ランタイムヘルパー
     lines += [
         '',
+        'Public Function TB_部品値読む(ByVal 名 As String) As String',
+        '    If TB_値 Is Nothing Then TB_初期化',
+        '    If TB_値.Exists(名) Then TB_部品値読む = CStr(TB_値(名))',
+        'End Function',
+        '',
         'Private Function TB_文字(ByVal 名 As String) As String',
         '    If TB_値.Exists(名) Then TB_文字 = CStr(TB_値(名))',
         'End Function',
@@ -3913,24 +4498,48 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '    TB_値(名) = 値',
         '    If TB_差分.Exists(名 & ".__idx") Then TB_差分.Remove 名 & ".__idx"',
         '    TB_差分(名) = 値',
+    ]
+    if storage_ctls:
+        cases = ', '.join(_vb_quote_flat(sn.lower()) for sn in storage_ctls)
+        lines += [
+            '    Select Case LCase$(名)',
+            f'        Case {cases}',
+            f'            TurboWV2.設定を書く ThisWorkbook, {_vb_quote_flat(form_name)}, 名, 値',
+            '    End Select',
+        ]
+    lines += [
         'End Sub',
+    ]
+    if kept_ctls:
+        lines += [
+            '',
+            "' ブックに残してある設定を読み、画面にも出す（画面の初めの値で上書きされないように差分へも入れる）",
+            'Private Sub TB_保存値復元(ByVal 名 As String)',
+            '    Dim 保存値 As String',
+            f'    If Not TurboWV2.設定を読む(ThisWorkbook, {_vb_quote_flat(form_name)}, 名, 保存値) Then Exit Sub',
+            '    TB_値(名) = 保存値',
+            '    TB_差分(名) = 保存値',
+            'End Sub',
+        ]
+    lines += [
         '',
         'Private Sub TB_動的値書く(ByVal 名 As String, ByVal 値 As Variant)',
         '    If VarType(値) = vbBoolean Then',
-        '        TB_値書く 名, IIf(CBool(値), "1", "0")',
+        '        TB_欄書く 名, IIf(CBool(値), "1", "0")',
         '    ElseIf IsNull(値) Or IsEmpty(値) Then',
-        '        TB_値書く 名, ""',
+        '        TB_欄書く 名, ""',
         '    Else',
-        '        TB_値書く 名, CStr(値)',
+        '        TB_欄書く 名, CStr(値)',
         '    End If',
         'End Sub',
         '',
         'Private Sub TB_択一書く(ByVal 群 As String, ByVal 名 As String, ByVal 状態 As Boolean)',
-        '    If 状態 Then',
-        '        TB_値書く 群, 名',
-        '    ElseIf TB_文字(群) = 名 Then',
-        '        TB_値書く 群, ""',
-        '    End If',
+        '    Dim 旧 As String',
+        '    旧 = TB_文字(群)',
+        '    If 状態 = (旧 = 名) Then Exit Sub',
+        '    TB_値書く 群, IIf(状態, 名, "")',
+        '    If Len(旧) > 0 And 旧 <> 名 Then TB_変わった 旧, False',
+        '    TB_変わった 名, True',
         'End Sub',
         '',
         'Private Function TB_性質読む(ByVal 鍵 As String) As String',
@@ -3940,6 +4549,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         'Private Sub TB_性質書く(ByVal 鍵 As String, ByVal 値 As String)',
         '    TB_性質(鍵) = 値',
         '    TB_差分(鍵) = 値',
+        '    TB_変えた(鍵) = 値',
         'End Sub',
         '',
         'Private Sub TB_窓幅設定(ByVal 外幅pt As Double, ByVal 枠差pt As Double)',
@@ -3948,6 +4558,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '    TB_性質("_form.Width") = CStr(外幅pt)',
         '    TB_性質("_form.InsideWidth") = CStr(内pt)',
         f'    TB_差分("__resize_w") = CStr(CLng(内pt * 4# / 3#) + {pad_px * 2})',
+        '    TB_変えた("__resize_w") = TB_差分("__resize_w")',
         'End Sub',
         '',
         'Private Sub TB_窓高設定(ByVal 外高pt As Double, ByVal 枠差pt As Double)',
@@ -3956,7 +4567,24 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '    TB_性質("_form.Height") = CStr(外高pt)',
         '    TB_性質("_form.InsideHeight") = CStr(内pt)',
         f'    TB_差分("__resize_h") = CStr(CLng(内pt * 4# / 3#) + {pad_px * 2})',
+        '    TB_変えた("__resize_h") = TB_差分("__resize_h")',
         'End Sub',
+        '',
+        "' フォームの Left / Top（ポイント）。書けばそこに出し、読めば窓が今ある所を答える",
+        'Private Sub TB_位置書く(ByVal 辺 As String, ByVal 点 As Double)',
+        '    辺 = LCase$(辺)',
+        '    TB_性質("_form." & 辺) = CStr(点)',
+        '    TB_差分("__" & 辺) = CStr(点)',
+        '    TB_変えた("__" & 辺) = CStr(点)',
+        'End Sub',
+        '',
+        'Private Function TB_位置読む(ByVal 辺 As String) As Double',
+        '    Dim 点 As Double',
+        '    辺 = LCase$(辺)',
+        '    点 = CDbl(Val(TB_性質読む("_form." & 辺)))',
+        '    If Not TB_差分.Exists("__" & 辺) Then TurboWV2.窓の位置を読む TB_窓口名(), (辺 = "top"), 点',
+        '    TB_位置読む = 点',
+        'End Function',
         '',
         'Private Function TB_補足(ByVal 補足 As Object, ByVal 鍵 As String) As String',
         '    If 補足 Is Nothing Then Exit Function',
@@ -4035,6 +4663,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '    End If',
         '    TB_差分(名 & ".__list") = 配列',
         '    TB_差分(名 & ".__idx") = CStr(選び)',
+        '    If 選び < 0 Then TB_欄を空に 名',
         'End Sub',
         '',
         'Private Sub TB_列を置く(ByRef 配列 As Variant, ByVal 行 As Long, ByVal 列 As Long, ByVal 値 As Variant)',
@@ -4065,6 +4694,9 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '    Next 添',
         'End Function',
     ]
+
+    lines += _outside_access_lines(controls, kinds, groups, lists, page_ctls, page_chg_map,
+                                   round(w_pt - iw_pt, 2), round(h_pt - ih_pt, 2))
 
     if page_ctls:
         lines += [
@@ -4143,7 +4775,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     for pname, (kind, params, ret, body) in converted_procs.items():
         tail = (' ' + ret) if ret else ''
         end_kw = kind.split()[0]
-        lines.append(f'Private {kind} {pname}({params}){tail}')
+        lines.append(f'{"Public" if pname.lower() in exposed else "Private"} {kind} {pname}({params}){tail}')
         lines.extend(body)
         lines.append(f'End {end_kw}')
         lines.append('')
@@ -4169,15 +4801,16 @@ def _import_vba_module(wb, source_crlf, name):
         old = next((c for c in vbcomps if c.Name.lower() == name.lower()), None)
         if old is not None:
             try:
-                old.Name = f'_tb_del_{int(time.time() * 1000) % 100000}'[:31]
+                old.Name = f'TBdel_{int(time.time() * 1000) % 100000}'   # 名前は _ で始められない
             except Exception:
                 pass
             vbcomps.Remove(old)
+            old = None
+        # 入れた物そのものを数える（消したばかりの部品が並びに残り、並びを読むと止まることがある）
         imported = vbcomps.Import(bas)
-        if imported is not None and imported.Name.lower() != name.lower():
+        if imported.Name.lower() != name.lower():
             imported.Name = name
-        comp = next((c for c in vbcomps if c.Name.lower() == name.lower()), None)
-        if comp is not None and abs(int(comp.CodeModule.CountOfLines) - want) <= 2:
+        if abs(int(imported.CodeModule.CountOfLines) - want) <= 2:
             return True
     except Exception:
         pass
@@ -4191,25 +4824,341 @@ def _import_vba_module(wb, source_crlf, name):
         return False
 
 
+def _text_to_vba_functions(name, text, max_bytes=600, max_lines=250):
+    """長い文字列を返す Private Function の組（1 本の大きさは VBA の 64KB に収まるように分ける）"""
+    stmts = []
+    lines = text.split('\n')
+    for i, ln in enumerate(lines):
+        tail = ' & vbLf' if i < len(lines) - 1 else ''
+        if not ln:
+            if tail:
+                stmts.append('vbLf')
+            continue
+        piece, size = '', 0
+        for ch in ln:
+            n = 14 if ord(ch) > 0xFFFF else (2 if ord(ch) > 0x7E or ch == '"' else 1)
+            if size + n > max_bytes:
+                stmts.append(_vb_literal(piece))
+                piece, size = '', 0
+            piece += ch
+            size += n
+        stmts.append(_vb_literal(piece) + tail)
+    groups = [stmts[i:i + max_lines] for i in range(0, len(stmts), max_lines)] or [['""']]
+    out = []
+    for n, g in enumerate(groups, 1):
+        out += ['', f'Private Function {name}{n}() As String', '    Dim 文 As String']
+        out += [f'    文 = 文 & {x}' for x in g]
+        out += [f'    {name}{n} = 文', 'End Function']
+    return out, ' & '.join(f'{name}{n}()' for n in range(1, len(groups) + 1))
+
+
+# どの画面の頭にも入れる物: 題の帯と ×・便りを受け皿（辞書）へ足す手・常駐のとき Excel を起こす手。
+# 窓や画面から VBA を直に呼ばせると、VBA が止まった・消えた瞬間に Excel ごと落ちる。だから画面の側で持つ（2026-12-24d）
+_TURBO_BAND = r'''<style>
+html:root { padding-top: 32px !important; }
+#tbband { position: fixed; left: 0; top: 0; right: 0; height: 32px; display: flex; align-items: center; background: #f3f3f3; color: #000;
+  font: @F@px "Yu Gothic UI", "Segoe UI", sans-serif; user-select: none; z-index: 99999; app-region: drag; }
+#tbband.wide { app-region: no-drag; }
+#tbband.off { color: #8a8a8a; } #tbband.off > div:not(:hover) { color: #8a8a8a; }
+#tbband > span { flex: 1; padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#tbband > div { width: 34px; height: 100%; display: flex; align-items: center; justify-content: center; app-region: no-drag;
+  font: 10px "Segoe Fluent Icons", "Segoe MDL2 Assets"; }
+#tbband > div:hover { background: rgba(0,0,0,.08); } #tbband > div:last-child:hover { background: #c42b1c; color: #fff; }
+.tbedge { position: fixed; right: 0; bottom: 0; z-index: 99998; touch-action: none; }
+.tbedge.r { top: 32px; width: 4px; cursor: ew-resize; } .tbedge.b { left: 0; height: 4px; cursor: ns-resize; }
+.tbedge.c { width: 14px; height: 14px; cursor: nwse-resize; }
+</style><script>(() => {
+const N = window.__turboNonce, W = window.__turboWake, modal = window.__turboModal;
+const T = window.__turboT;   // 予約の時刻（過ぎた時刻・窓ごとに 1 つ）
+const wv = window.chrome.webview, H = wv.hostObjects, raw = wv.postMessage.bind(wv);
+const zz = t => new Promise(r => setTimeout(r, t));
+// 予約の期限（今から 2 秒）。過ぎたら Excel が捨てる＝ブックを閉じた後に予約が残って開き直すことが無い
+const limit = () => { const d = new Date(); return 25569 + (Math.floor(d.getTime() / 1000) + 2 - d.getTimezoneOffset() * 60) / 86400; };
+let nl = 0, esc = 0, calm = 0, c = 0, q = Promise.resolve(), busy = false;
+// Esc の覚えは Excel の本線にも残り、次に始まるマクロが中断される。空の便りを送ると、受け手（VBA を通らない）が本線の上で消す
+const wipe = () => { try { raw(''); } catch (e) { } };
+window.addEventListener('keydown', e => { if (e.key === 'Escape') { esc = performance.now(); wipe(); } }, true);
+const left = k => H.tbsara.Exists(k);
+async function quiet() { if (esc <= calm) return; calm = esc; wipe(); await left(''); wipe(); await zz(10); }
+let last = '', done = '';   // 足し終わった最後の便り・VBA が読み終わった最後の便り
+// Excel に「読みに来て」と頼む。モーダルは VBA が自分で読んでいるので、3 秒読まれないとき（VBA が消えた）だけ
+async function ring() {
+  if (busy) return;
+  busy = true;
+  try {
+    while (last !== done) {
+      const k = last;
+      if (modal) for (let t = 0; t < 12 && await left(k); t++) await zz(250);
+      if (await left(k)) {
+        const l = limit();
+        try { await H.tbsara.Add(N + '_L' + (++nl), l); await quiet(); await H.tbxl.OnTime(T, W, l); }
+        catch (e) { await zz(200); continue; }   // セルの編集中は断られる
+        const t0 = performance.now(); let gone = false;   // 問い合わせで Excel を回す。期限が切れたら頼み直す
+        for (let t = 0; !(gone = !(await left(k))) && performance.now() - t0 < 3200; t++) if (t > 300) await zz(250);
+        if (!gone) continue;
+      }
+      done = k;
+    }
+  } catch (e) { done = last; } finally { busy = false; }
+}
+// ブックが閉じられた後の画面は、もう便りを出さない。seen: 0 = まだ聞いていない / 1 = 開いていた / -1 = 聞く手が通らないので確かめない
+let seen = 0;
+async function send(m) {
+  await quiet();
+  if (!modal && seen >= 0 && !m.endsWith(':CLOSEX')) try { await H.tbwb.Name; seen = 1; } catch (e) { if (seen === 1) return; seen = -1; }
+  const k = N + '_' + (++c); await H.tbsara.Add(k, m); last = k; ring();
+}
+const post = m => (q = q.then(() => send(m)).catch(() => { }));
+wv.postMessage = post;   // 画面の動き（前に作った HTML も）は postMessage のまま、行き先だけ受け皿に替わる
+const say = s => post('TURBO:' + N + ':' + s);
+const band = document.createElement('div'); band.id = 'tbband';
+const name = document.createElement('span'); name.textContent = window.__turboTitle0 || '';
+const key = (mark, act) => { const b = document.createElement('div'); b.textContent = mark; b.addEventListener('mousedown', e => e.preventDefault()); b.addEventListener('click', act); return b; };
+const x = key('\uE8BB', () => say('CLOSEX')); window.__turboClose = () => say('CLOSEX');
+band.append(name, x); document.documentElement.appendChild(band);
+window.__turboTitle = t => { name.textContent = t; };
+window.__turboBand = (b, f) => { if (b) band.style.background = b; if (f) band.style.color = f; };
+let ime = window.__turboIme, bt = 0;
+window.addEventListener('focus', () => { band.classList.remove('off'); clearTimeout(bt); say('FOCUS'); if (ime) { ime = 0; setTimeout(() => say('IME'), 100); setTimeout(() => say('IME'), 600); } });
+window.addEventListener('blur', () => { band.classList.add('off'); clearTimeout(bt); bt = setTimeout(() => say('BLUR'), 300); });
+// 帯をつかんで動かしている間、画面には何も届かない。画面に戻った（か、そのまま打ち始めた）ときに 1 回だけ知らせる
+let away = false; const root = document.documentElement, back = () => { if (away) { away = false; say('POS'); } };
+root.addEventListener('mouseleave', () => { away = true; }); root.addEventListener('mouseenter', back); window.addEventListener('keydown', back, true);
+window.addEventListener('keydown', e => { if (e.altKey && e.key === 'F4') { e.preventDefault(); say('CLOSEX'); } }, true);
+// 大きさを変えられるフォームは、最大にするボタンと、つかんで広げる縁（右・下・角）も画面の側で持つ
+document.addEventListener('DOMContentLoaded', () => {
+  if (document.body.dataset.resizable !== '1') return;
+  const big = key('\uE922', () => say('MAX')); band.insertBefore(big, x);
+  let max = false, want = '', run = false;
+  window.__turboMax = on => { max = !!on; big.textContent = max ? '\uE923' : '\uE922'; band.classList.toggle('wide', max); };
+  const push = async () => {   // 行き先だけを送る。前の分が読まれるまでに動いた途中の大きさは飛ばす
+    if (run) return;
+    run = true;
+    while (want) { const m = want; want = ''; await say(m); for (let t = 0; t < 60 && await left(last); t++) await zz(4); }
+    run = false;
+  };
+  for (const k of ['r', 'b', 'c']) {
+    const g = document.createElement('div'); g.className = 'tbedge ' + k; root.appendChild(g); let from = null;
+    g.addEventListener('pointerdown', e => { if (e.button || max) return; e.preventDefault(); g.setPointerCapture(e.pointerId); from = [e.clientX, e.clientY, innerWidth, innerHeight]; });   // 左上は動かないので窓の中の位置で測る（screenX は文字の拡大の分だけ縮んで数えられる）
+    g.addEventListener('pointermove', e => { if (!from) return; want = 'SIZE\t' + Math.round(from[2] + (k === 'b' ? 0 : e.clientX - from[0])) + '\t' + Math.round(from[3] + (k === 'r' ? 0 : e.clientY - from[1])); push(); });
+    for (const s of ['pointerup', 'pointercancel']) g.addEventListener(s, () => { from = null; });
+  }
+});
+})();</script>'''
+
+
+def _screen_css_common():
+    return _TURBO_CSS[:_TURBO_CSS.index('</style>')]
+
+
+def turbo_screen_mark():
+    """どの画面にも共通の様式と動きの版（中身が変わったらランタイムを入れ直すための印）"""
+    return hashlib.md5((_TURBO_CSS + _TURBO_TINT_CSS + _TURBO_JS + _TURBO_BAND).encode('utf-8')).hexdigest()[:8]
+
+
+def turbo_full_runtime_source():
+    """ランタイム＋どの画面にも共通の様式（CSS）と動き（JavaScript）"""
+    css, css_expr = _text_to_vba_functions('様式の文', _screen_css_common())
+    tint, tint_expr = _text_to_vba_functions('色の文', _TURBO_TINT_CSS)
+    js, js_expr = _text_to_vba_functions('動きの文', _TURBO_JS)
+    band, band_expr = _text_to_vba_functions('帯の文', _TURBO_BAND)
+    src = turbo_runtime_source()
+    ver = f'版: {TURBO_RUNTIME_VERSION}'
+    src = src.replace(ver, f'{ver}  画面: {turbo_screen_mark()}', 1)
+    body = [
+        '',
+        "' ---- モジュールに持たせた画面（HTML）のうち、どのフォームにも共通の所 ----",
+        'Public Function 画面の様式(ByVal 背景 As String, ByVal 幅 As Long, ByVal 高さ As Long) As String',
+        '    画面の様式 = Replace(Replace(Replace(' + css_expr + ', "@BG@", 背景), "@W@", CStr(幅)), "@H@", CStr(高さ))',
+        'End Function',
+        '',
+        "' フォームに当てる色（ブルーなど）。地・線・淡い線・タブ・選んだ所・濃い線・指した所 の順",
+        'Public Function 画面の色(ParamArray 色() As Variant) As String',
+        '    Dim 鍵 As Variant, i As Long',
+        '    鍵 = Array(' + ', '.join(_vb_quote_flat(k) for k in _TINT_KEYS) + ')',
+        '    画面の色 = ' + tint_expr,
+        '    For i = 0 To UBound(鍵): 画面の色 = Replace(画面の色, 鍵(i), CStr(色(i))): Next i',
+        'End Function',
+        '',
+        'Public Function 画面の動き() As String',
+        '    画面の動き = ' + js_expr,
+        'End Function',
+        '',
+        "' 題の帯と、便りを受け皿へ足す手（フォームを実行 が、どの画面の頭にも入れる）",
+        'Private Function 画面の帯() As String',
+        '    画面の帯 = ' + band_expr,
+        'End Function',
+    ] + css + tint + js + band
+    return src.rstrip('\r\n') + '\r\n' + '\r\n'.join(body) + '\r\n'
+
+
+def embed_turbo_screen(vba_src, html_file, html_doc, bg=None, w=0, h=0, theme=None):
+    """生成モジュールに画面（HTML）そのものを持たせる＝外の HTML ファイルが要らなくなる"""
+    path_expr = f'ThisWorkbook.Path & {_vb_quote_flat(chr(92) + html_file)}'
+    if vba_src.count(path_expr) != 1:
+        raise ValueError(f'HTML を開く行が見つかりません: {html_file}')
+    parts = [html_doc]
+    css = _screen_css_common().replace('@BG@', bg or '').replace('@W@', str(w)).replace('@H@', str(h))
+    shared = [(css, f'TurboWV2.画面の様式({_vb_quote_flat(bg or "")}, {w}, {h})'), (_TURBO_JS, 'TurboWV2.画面の動き()')]
+    t_def = _TURBO_THEMES.get(theme or '') or {}
+    if t_def.get('tint'):
+        shared.insert(1, (t_def['css'], 'TurboWV2.画面の色(' + ', '.join(_vb_quote_flat(c) for c in t_def['tint']) + ')'))
+    for text, expr in shared:
+        if html_doc.count(text) == 1:
+            a, b = parts[-1].split(text, 1)
+            parts[-1:] = [a, (expr,), b]
+    funcs, exprs = [], []
+    for n, p in enumerate(parts):
+        if isinstance(p, tuple):
+            exprs.append(p[0])
+        elif p:
+            f, e = _text_to_vba_functions('TB_画面の文' + chr(ord('A') + n) , p)
+            funcs += f
+            exprs.append(e)
+    body = ['', "' --- 画面（HTML）。共通の様式と動きは TurboWV2 が持つ ---", 'Private Function TB_画面() As String',
+            '    TB_画面 = ' + ' & '.join(exprs), 'End Function'] + funcs
+    return vba_src.replace(path_expr, 'TB_画面()').rstrip('\r\n') + '\r\n' + '\r\n'.join(body) + '\r\n'
+
+
+SETTINGS_SHEET = 'フォームの設定'
+
+
+def find_settings_controls(codes, controls):
+    """フォームが自分の Designer に焼いて残している TextBox の名前。
+    「d = ….Designer」の d.Controls(式) に渡る部品名を、式の中の変数をさかのぼって集める"""
+    boxes = {c['name'].lower(): c['name'] for c in controls if c.get('type') == 'TextBox'}
+    if not boxes or not any(re.search(r'(?i)\.\s*Designer\b', x) for x in codes):
+        return set()
+    ident = re.compile(r'(?<![\w.])[^\W\d]\w*')
+    texts, shared = set(), set()
+
+    def take(expr, strs):
+        texts.update(strs[int(m.group(1))].strip('"').lower() for m in re.finditer(r'__TBSTR(\d+)__', expr))
+        return {m.group(0).lower() for m in ident.finditer(re.sub(r'__TBSTR\d+__', '', expr))}
+
+    def assigned(rows, names):
+        """names のどれかへ入れている行の右辺から文字列を拾い、右辺の変数の名前を返す"""
+        rx = re.compile(r'(?i)^\s*(?:For\s+Each\s+|Set\s+|Let\s+)?(?:\w+\s*\.\s*)?(' + '|'.join(map(re.escape, names)) + r')\s*(?:\([^)]*\)\s*)?(?:=|\bIn\b)(.+)$')
+        more = set()
+        for c0, strs in rows:
+            for part in _split_top_colons(c0):
+                m = rx.match(part)
+                if m:
+                    more |= take(m.group(2), strs)
+        return more
+
+    for code in codes:
+        if not re.search(r'(?i)\.\s*Designer\b', code):
+            continue
+        for proc in re.split(r'(?im)^[ \t]*End[ \t]+(?:Sub|Function|Property)\b.*$', code):
+            if not re.search(r'(?i)\.\s*Designer\b', proc) or not re.search(r'(?i)\.\s*Controls\s*\(', proc):
+                continue
+            rows = []
+            for ln in _join_logical_lines(proc.splitlines()):
+                masked, strs = _mask_strings(ln)
+                rows.append((_split_code_comment(masked)[0], strs))
+            alias = {m.group(1).lower() for c0, _ in rows for m in [re.match(r'(?i)^\s*Set\s+(\w+)\s*=.*\.\s*Designer\s*$', c0.rstrip())] if m}
+            head = re.compile(r'(?i)(?:\.\s*Designer' + ''.join('|(?<![\\w.])' + re.escape(a) for a in alias) + r')\s*\.\s*Controls\s*\(')
+            names = set()
+            for c0, strs in rows:
+                for m in head.finditer(c0):
+                    end = _paren_end(c0, m.end() - 1)
+                    names |= take(c0[m.end():end] if end > 0 else '', strs)
+            local = {x.lower() for c0, _ in rows if re.match(r'(?i)^\s*(?:Dim|Static)\s', c0)
+                     for x in re.findall(r'(?:^\s*(?:Dim|Static)\s+|,\s*)(\w+)', re.sub(r'\([^)]*\)', '', c0), re.I)}
+            seen = set()
+            while names - seen:
+                now = names - seen
+                seen |= now
+                names |= assigned(rows, now)
+            shared |= {x for x in seen if x not in local}
+    shared -= {'split', 'array', 'vbtab', 'vbcrlf', 'vblf', 'cstr', 'trim', 'join', 'replace'}
+    if shared:
+        near = re.compile(r'(?i)(?<!\w)(?:' + '|'.join(map(re.escape, shared)) + r')\s*=')
+        for code in codes:
+            rows = []
+            for ln in (code.splitlines() if near.search(code) else ()):
+                if near.search(ln):
+                    masked, strs = _mask_strings(ln)
+                    rows.append((_split_code_comment(masked)[0], strs))
+            assigned(rows, shared)
+    return {boxes[n] for n in texts if n in boxes}
+
+
+def store_form_settings(wb, form_name, values):
+    """設定の値をブックの「フォームの設定」シートへ移す（もう入っている物は触らない）。足した名前を返す"""
+    if not values:
+        return []
+    ws = next((x for x in wb.Worksheets if x.Name == SETTINGS_SHEET), None)
+    if ws is None:
+        cur = wb.ActiveSheet
+        ws = wb.Worksheets.Add(None, wb.Worksheets(wb.Worksheets.Count))
+        ws.Name = SETTINGS_SHEET
+        ws.Range('A:C').NumberFormat = '@'
+        ws.Range('A1:C1').Value = (('フォーム', '部品', '値'),)
+        cur.Activate()
+        ws.Visible = 2
+    last = ws.Cells(ws.Rows.Count, 1).End(-4162).Row
+    have = {(str(ws.Cells(r, 1).Value or '').lower(), str(ws.Cells(r, 2).Value or '').lower()) for r in range(2, last + 1)}
+    added = []
+    for nm, val in values.items():
+        if (form_name.lower(), nm.lower()) in have:
+            continue
+        last += 1
+        text = str(val or '').replace('\r\n', '\n').replace('\r', '\n')
+        ws.Cells(last, 1).Value = form_name
+        ws.Cells(last, 2).Value = nm
+        ws.Cells(last, 3).Value = ("'" + text) if text.startswith("'") else text
+        added.append(nm)
+    return added
+
+
+def ensure_close_hook(wb):
+    """ブックを閉じる前に TurboWV2 を片付ける 1 行を ThisWorkbook の Workbook_BeforeClose に入れる（あれば何もしない）。
+
+    2026-12-23: 開いたままの常駐の窓は、ブックが閉じて VBA が消えた後も呼び戻してくる＝Excel ごと落ちた。
+    → 'same' / 'added' / 'none'（ThisWorkbook が取れない）"""
+    call = f'{TURBO_RUNTIME_NAME}.完全に片付ける'
+    try:
+        cm = wb.VBProject.VBComponents(wb.CodeName or 'ThisWorkbook').CodeModule
+        lines = cm.Lines(1, cm.CountOfLines).split('\r\n') if cm.CountOfLines else []
+    except Exception:
+        return 'none'
+    if any(call in ln and not ln.lstrip().startswith("'") for ln in lines):
+        return 'same'
+    line = f"    {call}   ' HTML の窓を先に片付ける（開いたまま閉じると Excel ごと落ちる）"
+    for k, ln in enumerate(lines):
+        if re.match(r'(?i)\s*(?:Private |Public )?Sub\s+Workbook_BeforeClose\b', ln):
+            while lines[k].rstrip().endswith(' _'):
+                k += 1
+            cm.InsertLines(k + 2, line)
+            return 'added'
+    cm.InsertLines(cm.CountOfLines + 1, f'Private Sub Workbook_BeforeClose(Cancel As Boolean)\r\n{line}\r\nEnd Sub')
+    return 'added'
+
+
 def ensure_turbo_runtime(wb):
-    """TurboWV2 ランタイムをブックに入れる／更新する（更新前に必ず 完全に片付ける でクラッシュ防止）"""
+    """TurboWV2 ランタイムをブックに入れる／更新する（温存窓・AddressOf コールバック残存による VBE7 クラッシュを防ぐため、同版でも必ず先に完全に片付ける）"""
     found, have = False, ''
     for c in wb.VBProject.VBComponents:
         if c.Name.lower() == TURBO_RUNTIME_NAME.lower():
             found = True
             cm = c.CodeModule
             n = cm.CountOfLines
-            have = turbo_runtime_version(cm.Lines(1, min(n, 30)) if n else '')
+            head = cm.Lines(1, min(n, 30)) if n else ''
+            have = turbo_runtime_version(head) if f'画面: {turbo_screen_mark()}' in head else ''
             break
-    if have == TURBO_RUNTIME_VERSION:
-        return 'same'
     if found:
         try:
             wb.Application.Run(f"'{wb.Name}'!{TURBO_RUNTIME_NAME}.完全に片付ける")
         except Exception:
             pass
-    if not _import_vba_module(wb, turbo_runtime_source(), TURBO_RUNTIME_NAME):
+    if have == TURBO_RUNTIME_VERSION:
+        ensure_close_hook(wb)
+        return 'same'
+    if not _import_vba_module(wb, turbo_full_runtime_source(), TURBO_RUNTIME_NAME):
         return 'failed'
+    ensure_close_hook(wb)
     return 'updated' if found else 'added'
 
 
@@ -4230,44 +5179,212 @@ def _find_userform(xl, wb, form_name):
     return None, None
 
 
-def _collect_child_forms(wb, owner, comp, code, active_set):
-    """同一ブックまたは別ブックの UserForm を .Show などで参照している場合に、子フォーム情報を収集する"""
+def _public_names(fcode):
+    """フォームのコード → (Public 変数の名前, Public の手続きの名前)"""
+    decls, procs, _ = parse_form_code(fcode)
+    pubs = set()
+    for ln in decls:
+        m = re.match(r'(?i)^\s*(?:Public|Global)\s+(?!Const\b|Enum\b|Type\b|Declare\b|Event\b)(?:WithEvents\s+)?(.+)$',
+                     _split_code_comment(_mask_strings(ln)[0])[0])
+        if m:
+            for part in _split_top_sep(m.group(1), ','):
+                mt = re.match(rf'\s*({_FORM_WORD})', part)
+                if mt:
+                    pubs.add(mt.group(1))
+    return pubs, {n for n, p in procs.items() if p['vis'].lower() != 'private'}
+
+
+def _comp_code(comp):
+    try:
+        cm = comp.CodeModule
+        return cm.Lines(1, cm.CountOfLines) if cm.CountOfLines else ''
+    except Exception:
+        return ''
+
+
+def _collect_child_forms(wb, owner, comp, code, active_set, active_mods=None):
+    """このフォームが触っている別のフォーム（同じブックか元のブック）の情報を集める。
+    active_set は変換の途中のフォーム（親）。呼び合う形でも名前は要るので情報には入れ、変換し直しはしない"""
     if owner is None:
         return {}, {}
     child_info = {}
     child_comps = {}
     same_book = (owner.Name == wb.Name)
     here = {c.Name.lower() for c in wb.VBProject.VBComponents}
-    pub_rx = re.compile(r'^\s*(?:Public|Global)\s+(?!Const\b|Enum\b|Type\b|Declare\b)(.+)$', re.I)
     for f in owner.VBProject.VBComponents:
-        if f.Type != 3 or f.Name == comp.Name or f.Name in active_set:
+        if f.Type != 3 or f.Name == comp.Name:
             continue
         if (not same_book) and f.Name.lower() in here:
             continue
         if not re.search(r'(?<![\w.])' + re.escape(f.Name) + r'(?!\w)', code, re.I):
             continue
-        try:
-            cm = f.CodeModule
-            fcode = cm.Lines(1, cm.CountOfLines) if cm.CountOfLines else ''
-        except Exception:
-            continue
-        pubs = set()
-        for ln in fcode.splitlines():
-            m = pub_rx.match(_split_code_comment(_mask_strings(ln)[0])[0])
-            if m:
-                for part in _split_top_sep(m.group(1), ','):
-                    mt = re.match(r'\s*([A-Za-z_ぁ-ゖァ-ヺー一-鿿々][0-9A-Za-z_ぁ-ゖァ-ヺー一-鿿々]*)', part)
-                    if mt:
-                        pubs.add(mt.group(1))
-        ident = turbo_ident(f.Name, 'フォーム')
-        child_info[f.Name] = {
-            'name': f.Name,
-            'module': f'TB_{ident}'[:31],
-            'macro': f'{ident}をターボで開く',
-            'pubs': pubs,
-        }
-        child_comps[f.Name] = f
+        child_info[f.Name] = form_ref_info(f, (active_mods or {}).get(f.Name))
+        if f.Name not in active_set:
+            child_comps[f.Name] = f
     return child_info, child_comps
+
+
+def form_ref_info(f, mod_macro=None):
+    """別のフォーム・標準モジュールから名指しされるフォームの情報（モジュール名・開くマクロ・公開の名前・部品の名前）"""
+    ident = turbo_ident(f.Name, 'フォーム')
+    pubs, pub_procs = _public_names(_comp_code(f))
+    try:
+        ctls = {c.Name.lower(): c.Name for c in f.Designer.Controls}
+    except Exception:
+        ctls = None
+    module, macro = mod_macro or (f'TB_{ident}'[:31], f'{ident}をターボで開く')
+    return {'name': f.Name, 'module': module, 'macro': macro, 'pubs': pubs, 'pub_procs': pub_procs, 'controls': ctls}
+
+
+def _names_used_outside(owner, comp, code):
+    """元のフォームの Public のうち、ほかのモジュールから呼ばれている名前"""
+    pubs, pub_procs = _public_names(code)
+    names = pubs | pub_procs
+    found = set()
+    if owner is None or not names:
+        return found
+    form_rx = re.compile(r'(?<![\w.])' + re.escape(comp.Name) + r'(?!\w)', re.I)
+    for c in owner.VBProject.VBComponents:
+        if c.Name == comp.Name or len(found) == len(names):
+            continue
+        other = _comp_code(c)
+        if not form_rx.search(other):
+            continue
+        found |= {n for n in names if re.search(r'(?<=\.)' + re.escape(n) + r'(?!\w)', other, re.I)}
+    return found
+
+
+def _translate_designer_settings(body):
+    """「Set d = ブック.VBProject.VBComponents(フォーム名).Designer」＋「d.Controls(部品名).Text」の組を、
+    TurboWV2 の設定の置き場の手へ替える。(新しい行, 替えた [(前, 後)]) を返す（組になっていなければ触らない）"""
+    set_rx = re.compile(r'(?i)^(\s*)Set\s+(\w+)\s*=\s*(.+?)\s*\.\s*VBProject\s*\.\s*VBComponents\s*\((.+)\)\s*\.\s*Designer\s*$')
+    found = {}
+    codes = []
+    for ln in body:
+        masked, strs = _mask_strings(ln)
+        c0, cmt = _split_code_comment(masked)
+        codes.append((c0, cmt, strs))
+        m = set_rx.match(c0.rstrip())
+        if m:
+            found.setdefault(m.group(2).lower(), set()).add(_unmask_strings(m.group(4).strip(), strs))
+    names = {v: next(iter(x)) for v, x in found.items() if len(x) == 1}
+    names = {v: x for v, x in names.items()
+             if any(re.search(r'(?i)(?<![\w.])' + re.escape(v) + r'\s*\.\s*Controls\s*\(', c) for c, _, _ in codes)}
+    if not names:
+        return body, []
+    alt = '|'.join(map(re.escape, names))
+    head = re.compile(r'(?i)(?<![\w.])(' + alt + r')\s*\.\s*Controls\s*\(')
+    out, changed = [], []
+    for ln, (c0, cmt, strs) in zip(body, codes):
+        new = c0
+        m = set_rx.match(c0.rstrip())
+        if m and m.group(2).lower() in names:
+            new = f'{m.group(1)}Set {m.group(2)} = TurboWV2.設定の置き場({m.group(3)}, {m.group(4).strip()})'
+        else:
+            pos = 0
+            while True:
+                m = head.search(new, pos)
+                if not m:
+                    break
+                close = _paren_end(new, m.end() - 1)
+                tail = re.match(r'(?i)\s*\.\s*(?:Text|Value)(?!\w)', new[close + 1:]) if close > 0 else None
+                if not tail:
+                    pos = m.end()
+                    continue
+                var, form = m.group(1), names[m.group(1).lower()]
+                ctl = new[m.end():close].strip()
+                rest = new[close + 1 + tail.end():]
+                asg = re.match(r'\s*=\s*(.+)$', rest.rstrip())
+                if asg and not new[:m.start()].strip():
+                    new = f'{new[:m.start()]}TurboWV2.設定を書く {var}, \x01{form}\x01, {ctl}, {asg.group(1)}'
+                    break
+                call = f'TurboWV2.設定の値({var}, \x01{form}\x01, {ctl})'
+                new = new[:m.start()] + call + rest
+                pos = m.start() + len(call)
+        if new != c0:
+            r = _unmask_strings(new, strs).replace('\x01', '') + (_unmask_strings(cmt, strs) if cmt else '')
+            changed.append((ln.strip(), r.strip()))
+            out.append(r)
+        else:
+            out.append(ln)
+    return out, changed
+
+
+def translate_outside_callers(code, forms):
+    """標準モジュールのコードの中の「フォーム名.～」を、変換済みフォームの公開の手へ替える。
+    forms: {フォーム名: form_ref_info の形}。(新しいコード, 替えた [(手続き, 前, 後)], まだフォームを名指ししている行) を返す"""
+    info = {k.lower(): v for k, v in forms.items()}
+    if not info:
+        return code, [], []
+    name_rx = re.compile(r'(?i)(?<!\w)(' + '|'.join(re.escape(v['name']) for v in sorted(info.values(), key=lambda x: -len(x['name']))) + r')(?!\w)')
+    ctx = {'form': '\x00', 'canon': {}, 'kinds': {}, 'groups': {}, 'names_alt': '', 'width': 0, 'height': 0,
+           'inside_width': 0, 'inside_height': 0, 'aliases': set(), 'use_pages': set(), 'child_forms': info,
+           'used_children': set(), 'local_vars': set(), 'outside': True}
+    nl = '\r\n' if '\r\n' in code else '\n'
+    out, changed, left = [], [], []
+    body, proc = [], None
+
+    def flush():
+        moved, swaps = _translate_designer_settings(body)
+        if swaps:
+            body[:] = moved
+            changed.extend((proc, a, b) for a, b in swaps)
+        for ln in body:
+            c0 = _split_code_comment(_mask_strings(ln)[0])[0]
+            if re.search(r'(?i)=\s*\w+\s*\.\s*Designer\s*$', c0.rstrip()):
+                left.append((proc, ln.strip()))       # 部品を変数に受けてから焼く形は、手で直す所として返す
+        joined = _join_logical_lines(body)
+        text = '\n'.join(_split_code_comment(_mask_strings(x)[0])[0] for x in joined)
+        if not name_rx.search(text):
+            out.extend(body)
+            return
+        ctx['aliases'], ctx['designer_aliases'], ctx['proc'] = set(), {}, (proc or '').lower()
+        raw = _expand_with_control(joined, ctx)
+        new = []
+        for ln in raw:
+            c0 = _split_code_comment(_mask_strings(ln)[0])[0]
+            if name_rx.search(c0):
+                r = _translate_line(ln, ctx)
+                changed.append((proc, ln.strip(), r.strip()))
+                new.extend(r.split('\r\n'))
+                c1 = _split_code_comment(_mask_strings(r)[0])[0]
+                if any(not m.group(0).startswith('TB_') for m in name_rx.finditer(re.sub(r'(?<!\w)TB_\w+', '', c1))):
+                    left.append((proc, r.strip()))
+            else:
+                new.append(ln)
+        # 触っていない行は元の改行（継続行）のまま残す
+        out.extend(_restore_continuations(body, new))
+
+    for ln in code.split(nl):
+        m = _PROC_HEAD.match(ln) if proc is None else None
+        if m:
+            out.append(ln)
+            proc, body = m.group(3), []
+        elif proc is not None and _PROC_END.match(ln):
+            flush()
+            out.append(ln)
+            proc, body = None, []
+        elif proc is not None:
+            body.append(ln)
+        else:
+            out.append(ln)
+    out.extend(body)
+    return nl.join(out), changed, left
+
+
+def _restore_continuations(orig, new):
+    """継続行（ _）をつないだ行のうち、中身が変わっていない物は元の複数行に戻す"""
+    groups, buf = {}, []
+    for ln in orig:
+        buf.append(ln)
+        if not re.search(r'\s_\s*$', ln):
+            if len(buf) > 1:
+                groups[_join_logical_lines(buf)[0]] = buf
+            buf = []
+    out = []
+    for ln in new:
+        out.extend(groups.get(ln, [ln]))
+    return out
 
 
 def _resolve_cross_book_deps(owner, wb, comp, vba_src, with_modules=False):
@@ -4749,6 +5866,37 @@ def _parse_turbo_test_script(script_path_or_dict):
     return target, actions, opts
 
 
+def _pick_turbo_page(targets, skip=()):
+    """CDP の一覧から、ターボの画面が出ているページの口を選ぶ（モジュールから渡した画面は番地が about:blank のまま）"""
+    for t in targets:
+        ws_url = t.get('webSocketDebuggerUrl')
+        if t.get('type') != 'page' or not ws_url or ws_url in skip:
+            continue
+        if 'about:blank' not in t.get('url', ''):
+            return ws_url
+        try:
+            probe = _MiniWs(ws_url, timeout=2.0)
+            try:
+                if probe.eval_js('Boolean(window.__turboState)') is True:
+                    return ws_url
+            finally:
+                probe.close()
+        except Exception:
+            continue
+    return None
+
+
+def _press_turbo_x(ws_url):
+    """題の帯の × を押す（窓の受け手は Windows の物なので、WM_CLOSE を送っても閉じない）"""
+    if not ws_url:
+        return False
+    ws = _MiniWs(ws_url, timeout=3.0)
+    try:
+        return ws.eval_js('Boolean(window.__turboClose) && (window.__turboClose(), true)') is True
+    finally:
+        ws.close()
+
+
 def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), measure_reuse=False, expect_vbe=False):
     """本物の Excel + TurboWV2 窓を起動し、CDP 監査・撮影・対話操作・子モーダル＆フォーカス復帰検証・2回目速度計測を行う"""
     user32 = ctypes.windll.user32
@@ -4846,10 +5994,7 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
             t_cdp = time.time()
             ws_url = None
             while time.time() - t_cdp < 6.0:
-                for t in _list_cdp_targets():
-                    if t.get('type') == 'page' and 'about:blank' not in t.get('url', ''):
-                        ws_url = t.get('webSocketDebuggerUrl')
-                        break
+                ws_url = _pick_turbo_page(_list_cdp_targets())
                 if ws_url:
                     break
                 time.sleep(0.05)
@@ -4961,7 +6106,7 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
                         step_results.append((f'expect_msg', 'PASS' if ok_m else f'FAIL({msg_m})', bool(user32.IsWindowVisible(hwnd))))
                     elif act_kind == 'close':
                         if user32.IsWindowVisible(hwnd):
-                            user32.PostMessageW(hwnd, 0x0010, 0, 0)
+                            _press_turbo_x(ws_url)
                             time.sleep(0.15)
                         step_results.append((f'close:{act_arg}', 'PASS' if not user32.IsWindowVisible(hwnd) else 'FAIL(still_open)', bool(user32.IsWindowVisible(hwnd))))
                     elif act_kind == 'child':
@@ -4999,10 +6144,7 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
                             ch_ws_url = None
                             t_c2 = time.time()
                             while time.time() - t_c2 < 4.0:
-                                for t in _list_cdp_targets():
-                                    if t.get('type') == 'page' and t.get('webSocketDebuggerUrl') != ws_url and 'about:blank' not in t.get('url', ''):
-                                        ch_ws_url = t.get('webSocketDebuggerUrl')
-                                        break
+                                ch_ws_url = _pick_turbo_page(_list_cdp_targets(), skip=(ws_url,))
                                 if ch_ws_url:
                                     break
                                 time.sleep(0.03)
@@ -5036,7 +6178,7 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
                                 finally:
                                     ch_ws.close()
                             if not str(closed_by).startswith('clicked:'):
-                                user32.PostMessageW(ch_hwnd, 0x0010, 0, 0)
+                                _press_turbo_x(ch_ws_url)
                             t_wc = time.time()
                             while time.time() - t_wc < 3.0 and user32.IsWindowVisible(ch_hwnd):
                                 time.sleep(0.02)
@@ -5072,8 +6214,10 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
             report['png'] = out_png if ok_png else None
             report['png_size'] = sz
 
-        if user32.IsWindowVisible(hwnd):
-            user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        for _ in range(20):
+            if not user32.IsWindowVisible(hwnd) or _press_turbo_x(_pick_turbo_page(_list_cdp_targets())):
+                break
+            time.sleep(0.1)
         report['ok'] = True
 
     try:
@@ -5124,10 +6268,10 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
                         try:
                             v = int(Path(hwnd_file).read_text(encoding='ascii').strip())
                             if v and user32.IsWindowVisible(v):
-                                reuse_box['shown_at'] = time.perf_counter()
+                                reuse_box.setdefault('shown_at', time.perf_counter())
                                 time.sleep(0.03)
-                                user32.PostMessageW(v, 0x0010, 0, 0)
-                                return
+                                if _press_turbo_x(_pick_turbo_page(_list_cdp_targets())):
+                                    return
                         except Exception:
                             pass
                     time.sleep(0.005)
@@ -5211,9 +6355,10 @@ def cmd_turbo_from_userform(args):
             print(f'エラー: {why}（--name で名前を変えてください）')
             return False
 
+    embed = bool(getattr(args, 'embed', False))
     html_file = _html_filename(base + '_turbo')
     html_path = os.path.join(wb.Path, html_file)
-    if os.path.exists(html_path):
+    if not embed and os.path.exists(html_path):
         if not getattr(args, 'overwrite', False):
             print(f'エラー: {html_path} が既にあります（上書きするなら --overwrite）')
             return False
@@ -5231,12 +6376,22 @@ def cmd_turbo_from_userform(args):
     active_set = set(getattr(args, '_active', ()) or ()) | {comp.Name}
     as_child = bool(getattr(args, '_as_child', False))
 
-    child_forms, child_comps = _collect_child_forms(wb, owner, comp, code, active_set)
+    active_mods = dict(getattr(args, '_active_mods', None) or {})
+    active_mods[comp.Name] = (module_name, open_macro)
+    child_forms, child_comps = _collect_child_forms(wb, owner, comp, code, active_set, active_mods)
+
+    # 設定の欄の値はブックのシートへ移し、コードにも画面にも書かない（合言葉などが写らないように）
+    settings = find_settings_controls([_comp_code(c) for c in (owner or wb).VBProject.VBComponents], controls)
+    moved = store_form_settings(wb, comp.Name, {c['name']: c.get('value') for c in controls if c['name'] in settings})
+    for c in controls:
+        if c['name'] in settings:
+            c['value'] = ''
 
     pad_px = max(0, int(getattr(args, 'pad', 0) or 0))
     vba_src, event_meta, controls, used_children = build_turbo_module(
         module_name, open_macro, dispatch_macro, html_file, comp.Name, info, controls, code,
-        resident=resident, child_forms=child_forms, as_child=as_child, pad=pad_px
+        resident=resident, child_forms=child_forms, as_child=as_child, pad=pad_px,
+        exposed=_names_used_outside(owner, comp, code), settings=settings,
     )
     clean_text = getattr(args, 'clean_text', None)
     align_flag = bool(getattr(args, 'align', False))
@@ -5248,18 +6403,20 @@ def cmd_turbo_from_userform(args):
     # 実際に呼ばれる子フォームがあれば先に再帰変換する
     converted_children = []
     for cfn in sorted(used_children):
+        if cfn not in child_comps:      # いま変換している途中の親（呼び合う形）
+            continue
         cinfo = child_forms[cfn]
         have_mod = any(x.Name.lower() == cinfo['module'].lower() for x in wb.VBProject.VBComponents)
         c_html = os.path.join(wb.Path, _html_filename(cfn + '_turbo'))
-        if have_mod and os.path.exists(c_html) and not getattr(args, 'overwrite', False):
+        if have_mod and (embed or os.path.exists(c_html)) and not getattr(args, 'overwrite', False):
             converted_children.append(f"{cfn}（変換済みを利用）")
             continue
         sub_ns = SimpleNamespace(
             posargs=[cfn], name=None, theme=theme, resident=False,
             with_modules=bool(getattr(args, 'with_modules', False)),
             clean_text=clean_text, align=align_flag, pad=pad_px,
-            overwrite=True, png=False, test_flag=False,
-            _active=active_set, _as_child=True, _skip_compile=True,
+            overwrite=True, png=False, test_flag=False, embed=embed,
+            _active=active_set, _active_mods=active_mods, _as_child=True, _skip_compile=True,
         )
         if cmd_turbo_from_userform(sub_ns):
             converted_children.append(f"{cfn} → {cinfo['module']}.{cinfo['macro']}")
@@ -5272,7 +6429,12 @@ def cmd_turbo_from_userform(args):
         print(f'エラー: {TURBO_RUNTIME_NAME} の導入に失敗しました')
         return False
 
-    Path(html_path).write_text(html_doc, encoding='utf-8')
+    if embed:
+        vba_src = embed_turbo_screen(
+            vba_src, html_file, html_doc,
+            _TURBO_THEMES[theme]['meta'].get('bg') or info.get('back_color') or '#f0f0f0', w_px, h_px, theme=theme)
+    else:
+        Path(html_path).write_text(html_doc, encoding='utf-8')
     if not _import_vba_module(wb, vba_src, module_name):
         print(f'エラー: 生成モジュール {module_name} の取り込みに失敗しました')
         return False
@@ -5285,9 +6447,11 @@ def cmd_turbo_from_userform(args):
     dt = time.time() - t0
     print(f'===== turbo-from-userform: {comp.Name}（{owner_name}）→ VBA ターボ（{dt:.2f} 秒）=====')
     bg_disp = info.get("back_color", "#f0f0f0") if theme == 'standard' else _TURBO_THEMES[theme]['meta'].get('bg', info.get("back_color", "#f0f0f0"))
-    print(f'HTML: {html_path}（{w_px}×{h_px}px / テーマ {theme} / 背景 {bg_disp} / コントロール {len(controls)} 個）')
+    print(f'HTML: {"モジュールの中" if embed else html_path}（{w_px}×{h_px}px / テーマ {theme} / 背景 {bg_disp} / コントロール {len(controls)} 個）')
     print(f'マクロ: {module_name}.{open_macro}（モード: {"常駐" if resident else "モーダル"}）')
     print(f'ランタイム: {TURBO_RUNTIME_NAME} {TURBO_RUNTIME_VERSION}（{st}）')
+    if moved:
+        print(f'設定の置き場: シート「{SETTINGS_SHEET}」（見えない状態）へ {"・".join(moved)} を移しました')
     if converted_children:
         print('一緒に変換した子フォーム: ' + '・'.join(converted_children))
     if copied:
@@ -5727,6 +6891,14 @@ _TURBO_MODERN_TOKENS = {
         'pill_info_bg': '#dbeafe', 'pill_info_fg': '#1e3a8a',
         'radius': '6px',
     },
+    'orange': {
+        'bg': '#fae8db', 'surface': '#ffffff', 'surface2': '#f2d5be', 'border': '#c48a62',
+        'text': '#23140b', 'muted': '#5c3720', 'accent': '#b54708', 'accent_dark': '#7a2e0e',
+        'accent_fg': '#ffffff', 'hover': '#ffedd5', 'danger': '#b91c1c', 'danger_bg': '#fef2f2',
+        'pill_ok_bg': '#dcfce7', 'pill_ok_fg': '#14532d', 'pill_warn_bg': '#fef3c7', 'pill_warn_fg': '#78350f',
+        'pill_info_bg': '#dbeafe', 'pill_info_fg': '#1e3a8a',
+        'radius': '6px',
+    },
     'dark': {
         'bg': '#1b2433', 'surface': '#0f172a', 'surface2': '#243044', 'border': '#475569',
         'text': '#f1f5f9', 'muted': '#cbd5e1', 'accent': '#38bdf8', 'accent_dark': '#0ea5e9',
@@ -6068,8 +7240,20 @@ _TURBO_MODERN_JS = r'''<script>
   'use strict';
   const SEP = '\x1f';
   const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
-  const nonce = hash.get('nonce') || '';
+  const nonce = hash.get('nonce') || window.__turboNonce || '';
   const hasWv2 = !!(window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function');
+
+  // Esc の押しっぱなしは 1 回と数える（くり返しの分を送ると、閉じる途中のマクロに Esc が重なる）。
+  // 押したまま閉じた窓を開き直すと、次に押した最初の Esc にも repeat が付いて来るので、この画面で押した時刻から見分ける
+  let escAt = -1e9;
+  window.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    const held = e.repeat && performance.now() - escAt < 1200;
+    escAt = performance.now();
+    if (held) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+  window.addEventListener('keyup', e => { if (e.key === 'Escape') escAt = -1e9; }, true);
+  window.addEventListener('blur', () => { escAt = -1e9; });
 
   function post(msg) {
     if (hasWv2) window.chrome.webview.postMessage(msg);
@@ -6577,12 +7761,18 @@ _TURBO_MODERN_JS = r'''<script>
     }
   }
 
+  // Esc ＝ Cancel のボタンを押したのと同じ（UserForm と同じで、押せないボタンなら何も起きない）。Cancel のボタンが無い画面は閉じる
+  function pressCancel() {
+    const cancelBtn = document.querySelector('[data-cancel="1"]');
+    if (!cancelBtn || !cancelBtn.dataset.click) { post('TURBO:' + nonce + ':CLOSE'); return; }
+    if (!cancelBtn.disabled && cancelBtn.offsetParent !== null) sendEvent(cancelBtn.dataset.click, { __esc: 1 });
+  }
+  window.__turboEsc = pressCancel;
+
   document.addEventListener('keydown', e => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
-      const cancelBtn = document.querySelector('[data-cancel="1"]');
-      if (cancelBtn && cancelBtn.dataset.click && !cancelBtn.disabled && cancelBtn.offsetParent !== null) sendEvent(cancelBtn.dataset.click);
-      else post('TURBO:' + nonce + ':CLOSE');
+      pressCancel();
     } else if (e.key === 'Enter' && (!e.target || (e.target.tagName !== 'TEXTAREA' && e.target.tagName !== 'BUTTON'))) {
       const defBtn = document.querySelector('[data-default="1"]');
       if (defBtn && defBtn.dataset.click && !defBtn.disabled && defBtn.offsetParent !== null) {
@@ -7286,7 +8476,7 @@ def build_turbo_modern_module(module_name, open_macro, dispatch_macro, html_file
         f'        TB_差分, {"True" if resident else "False"}, ""',
         'End Sub',
         '',
-        f'Public Function {dispatch_macro}(ByVal イベント名 As String, ByVal 状態 As Object, ByVal 補足 As Object) As Object',
+        f'Public Function {dispatch_macro}(ByVal イベント名 As String, ByVal 状態 As Object, ByVal 補足 As Object) As Variant',   # As Object だと、中で止めてリセットしたとき Excel が黙って終わる
         '    Dim 鍵 As Variant',
         '    If Not 状態 Is Nothing Then',
         '        For Each 鍵 In 状態.Keys: TB_値(CStr(鍵)) = CStr(状態(鍵)): Next 鍵',
@@ -7397,9 +8587,10 @@ def cmd_turbo_build(args):
             print(f'エラー: {why}（--name で名前を変えてください）')
             return False
 
+    embed = bool(getattr(args, 'embed', False))
     html_file = _html_filename(base + '_turbo')
     html_path = os.path.join(wb.Path, html_file)
-    if os.path.exists(html_path):
+    if not embed and os.path.exists(html_path):
         if not getattr(args, 'overwrite', False):
             print(f'エラー: {html_path} が既にあります（上書きするなら --overwrite）')
             return False
@@ -7417,7 +8608,10 @@ def cmd_turbo_build(args):
         print(f'エラー: {TURBO_RUNTIME_NAME} の導入に失敗しました')
         return False
 
-    Path(html_path).write_text(html_doc, encoding='utf-8')
+    if embed:
+        vba_src = embed_turbo_screen(vba_src, html_file, html_doc)
+    else:
+        Path(html_path).write_text(html_doc, encoding='utf-8')
     if not _import_vba_module(wb, vba_src, module_name):
         print(f'エラー: 生成モジュール {module_name} の取り込みに失敗しました')
         return False
@@ -7425,7 +8619,7 @@ def cmd_turbo_build(args):
     dropped, compile_err = _compile_turbo_until_clean(xl, wb, module_name, vba_src)
     dt = time.time() - t0
     print(f'===== turbo-build: {base} → モダン HTML フォーム（{dt:.2f} 秒）=====')
-    print(f'HTML: {html_path}（{w_px}×{h_px}px / テーマ {theme} / レイアウト {(spec.get("main") or {}).get("layout", "stack")}）')
+    print(f'HTML: {"モジュールの中" if embed else html_path}（{w_px}×{h_px}px / テーマ {theme} / レイアウト {(spec.get("main") or {}).get("layout", "stack")}）')
     print(f'マクロ: {module_name}.{open_macro}（モード: {"常駐" if resident else "モーダル"}）')
     print(f'ランタイム: {TURBO_RUNTIME_NAME} {TURBO_RUNTIME_VERSION}（{st}）')
     if compile_err:

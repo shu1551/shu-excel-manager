@@ -787,7 +787,7 @@ _INSTRUCTIONS = """秀エクセルマネージャー（excel-manager）。道具
 今開いているブック・シートを聞かれたら vba("sheet-info")（軽い・1 回で答える）。表の中身を見るのは vba("materials")
 （返事が長い。read-range を重ねない）。表について答えるときは番地を添える。
 
-表を直す・整える・点検する依頼は、自分で書く前に「棚」を使う。棚＝秀コンボのモジュール「表の整理」「表の整理_〜」
+表を直す・整える・点検する依頼は、自分で書く前に「棚」を使う。棚＝秀コンボのモジュール「表の整理」
 （作る・調べる・書式・基本操作）の、言葉で頼んで撃つマクロ（表の書き方と罫線と列幅をそろえる・全列が同じ重複行を削除する・空行を詰める・番号の列を連番に振り直す・表の下に合計行を足す・
 集計表やグラフを作る・点検の一覧・見出しの文字を大きく赤に・列の幅・絞り込み・印刷の向き など）:
  1. vba("seiri 頼みの文") を 1 回（先撃ち）。使う人の頼みの文をそのまま渡すと、表を整えるマクロ・頼みに当たる棚のマクロ・tidy の仕上げまで
@@ -1145,6 +1145,7 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
     新しいファイルは {"file": "x.py", "content": "全文"} で作る。
     引数を変えた・消した関数の呼び元が合わなくなるなら書かない（呼び元も同じ回で直す。わかって進めるなら "force": true）。
     test: 省略=直したモジュールを読み込む試験だけ / "all"=全部 / "none"=回さない / "test_x.py -k 語" 等はそのまま pytest へ。
+    試験だけ回すなら edits を省いて test="all" 等だけで撃つ（何も書かない）。
     返事の [見直し] に直した関数の呼び元が出る。呼び元が困らないか確かめてから公開する。
     publish="題" で、当たる試験と公開の試験が通ったときだけ公開する（止まったら公開しない。push は裏で送る。2 行目からは本文）。
     見直してから公開するときは edits を空にして publish="題" だけで撃つ。undo=True で直前の py_fix を戻す。
@@ -1158,11 +1159,14 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
     except OSError:
         pass
     note = vbam_pytools.publish_note() + vbam_pytools.ci_note()
-    if publish.strip() and not undo and not (edits.strip() if isinstance(edits, str) else edits):
+    no_edits = not undo and (edits.strip() in ("", "[]") if isinstance(edits, str) else not edits)
+    if publish.strip() and no_edits:
         # 見直した後の公開だけ（直しは前の py_fix で書いてある）
         return note + vbam_pytools.publish_now(publish.replace('"', ""), [])
     res = vba_manager.py_fix_core(edits, test=test, undo=undo, root=os.path.dirname(os.path.abspath(__file__)),
                                   reload_fn=reload_tools, run_tests=vba_manager.run_tool_tests)
+    if no_edits:
+        return res + note  # 試験だけ（直していないので [見直し]・「直しました」は付けない）
     if not res.startswith("[OK]") or "[NG]" in res or _re.search(r"\b\d+ failed\b|\b\d+ errors?\b", res):
         return res + note + ("\n[公開せず] 直しか試験が通っていないので止めました。" if publish.strip() else "")
     if undo:

@@ -1,4 +1,5 @@
 """test_turbo.py - VBA ターボ・エンジン（vbam_turbo_wv2.py / vbam_turbo.py）単体テスト"""
+import re
 import sys
 from pathlib import Path
 
@@ -187,7 +188,7 @@ End Sub
     assert 'Case "lstitems_mouseup"' in vba
     assert 'lstItems_MouseUp ボタン, シフト, X値, Y値' in vba
     assert 'TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す' in vba
-    assert 'Public Sub 窓を即隠す()' in wv2.turbo_runtime_source()
+    assert 'Public Sub 窓を即隠す(Optional ByVal 窓口 As String = "")' in wv2.turbo_runtime_source()
     assert 'GetForegroundWindow' in wv2.turbo_runtime_source()
     assert 'SetCursor LoadCursorW(0, TB_IDC_ARROW)' in wv2.turbo_runtime_source()
     assert 'Private Type TB_窓枠' in wv2.turbo_runtime_source()
@@ -381,7 +382,8 @@ End Sub
     html, _, _ = tb.build_turbo_html('R', info, ctls_out, meta)
     assert 'TB_列を置く lst_並び, CLng(0), GetCol(1), "A"' in vba
     assert 'TB_列を置く lst_並び, CLng(0), 0, "B"' in vba
-    assert 'If TB_閉じる Then TB_初期化中 = False: Exit Sub' in vba
+    assert 'If TB_閉じる Then TB_準備済 = TB_隠すのみ: Exit Sub' in vba
+    assert vba.index('    UserForm_Initialize\r\n') < vba.index('If TB_閉じる Then TB_準備済 = False')
     assert 'TB_隠すのみ = True: TB_閉じる = True: If Not TB_初期化中 Then TurboWV2.窓を即隠す' in vba
     assert 'If 閉じ止め <> 0 Then TB_差分("__cancel_close") = "1"' in vba
     assert 'If Not TB_隠すのみ Then' in vba
@@ -390,9 +392,9 @@ End Sub
 
     # 4) ランタイム: イベント解除・マルチモニタ・NOTIFY_POS・2D配列・__cancel_close・タブ復元
     src = wv2.turbo_runtime_source()
-    assert 'TB_VT_WV2_REM_MSG' in src and 'TB_VT_WV2_REM_CLOSE' in src
+    assert 'TB_VT_WV2_REM_MSG' in src and 'TB_VT_WV2_REM_HOST' in src
     assert 'MonitorFromWindow' in src and 'GetMonitorInfoW' in src
-    assert 'If 引1 <> 1 And m枠(槽).操作 <> 0 Then' in src
+    assert '残り = "POS" Then' in src and '呼ぶ0 m枠(槽).操作, TB_VT_CTRL_NOTIFY_POS' in src
     assert '__cancel_close' in src
     assert 'Chr$(30)' in src
     assert 'LBound(配列, 2)' in src
@@ -490,9 +492,9 @@ End Sub
     assert 'i = 1: If i = 0 Then Exit Sub' in vba
     # 6) If ... Then Unload Me Else ... がブロック If に展開されダングリング Else にならないこと
     assert 'If i = 99 Then\r\n' in vba and '\r\n    Else\r\n' in vba and '\r\n    End If' in vba
-    # 7) MultiPage の動的タブ増減が JS 側 renderTabs に実装され、ランタイムが閉じ要求を即時処理すること
+    # 7) MultiPage の動的タブ増減が JS 側 renderTabs に実装され、題の帯の × が閉じる便りになること
     assert 'btns.length === caps.length' in html
-    assert '閉じ要求を受ける' in wv2.turbo_runtime_source()
+    assert '残り = "CLOSE" Or 残り = "CLOSEX" Then' in wv2.turbo_runtime_source() and "say('CLOSEX')" in tb._TURBO_BAND
 
 
 def _wcag_ratio(hex_fg, hex_bg):
@@ -508,16 +510,16 @@ def _wcag_ratio(hex_fg, hex_bg):
 
 
 def test_runtime_v2_improvements_caption_ime_owner_visible_resident_and_no_dir():
-    """TurboWV2 2026-12-22d: Dir$撤廃・作成オーナー・__caption/__ime・vbCrLf・常駐即処理・基準高・DWM全色/枠色/角丸・ライブテーマ切替・リサイズ枠"""
+    """TurboWV2 2026-12-23a: Dir$撤廃・作成オーナー・__caption/__ime・vbCrLf・常駐即処理・基準高・DWM全色/枠色/角丸・ライブテーマ切替・リサイズ枠"""
     src = wv2.turbo_runtime_source()
-    assert wv2.TURBO_RUNTIME_VERSION == '2026-12-22d'
-    assert wv2.turbo_runtime_version(src) == '2026-12-22d'
+    assert wv2.TURBO_RUNTIME_VERSION == '2026-12-24d'
+    assert wv2.turbo_runtime_version(src) == '2026-12-24d'
     assert 'DwmSetWindowAttribute' in src
     assert 'Private Sub タイトルバー色を合わせる(' in src
     assert 'Private Function HEXを色番に(' in src
-    assert 'Private Sub 窓スタイルを合わせる(' in src
-    assert 'TB_WM_GETMINMAXINFO' in src
-    assert 'TB_WS_THICKFRAME' in src
+    # 大きさを変える縁と最大のボタンは画面の側にあり、下限は VBA が守る
+    assert 'Private Sub 下限を決める(' in src and 'If 幅 < m枠(槽).最小幅 Then 幅 = m枠(槽).最小幅' in src
+    assert "'SIZE\\t'" in tb._TURBO_BAND and "say('MAX')" in tb._TURBO_BAND and 'dataset.resizable' in tb._TURBO_BAND
     assert 'DwmSetWindowAttribute 窓, 33,' in src
     assert 'DwmSetWindowAttribute 窓, 34,' in src
     assert 'DwmSetWindowAttribute 窓, 35,' in src
@@ -538,9 +540,7 @@ def test_runtime_v2_improvements_caption_ime_owner_visible_resident_and_no_dir()
     assert 'SetWindowTextW m枠(槽).窓' in src
     assert 'Chr$(31), vbCrLf' in src
     assert 'Public Sub 常駐を即さばく(' in src
-    assert 'm即予約' in src
     assert '外寸を計算 幅, 高さ, dpi, 外幅, 外高, 基準高' in src
-    assert 'If Not m枠(槽).実行中 And m枠(槽).再利用 Then' in src
 
 
 def test_transpiler_nested_parens_with_font_additem_removeitem_named_arg_and_reentry():
@@ -597,8 +597,8 @@ End Sub
 
 
 def test_themes_wcag_contrast_whiteout_prevention_and_audit_coverage():
-    """11テーマ生成・WCAG AA(>=4.5)コントラスト保証・白飛び防止・CSS 100%追従・監査拡張・JSバグ修正を検証"""
-    expected_themes = {'standard', 'compact', 'calm', 'dark', 'modern', 'blue', 'wine', 'green', 'purple', 'brown', 'cream'}
+    """12テーマ生成・WCAG AA(>=4.5)コントラスト保証・白飛び防止・CSS 100%追従・監査拡張・JSバグ修正を検証"""
+    expected_themes = {'standard', 'compact', 'calm', 'dark', 'modern', 'blue', 'wine', 'green', 'purple', 'brown', 'cream', 'orange'}
     assert set(tb._TURBO_THEMES.keys()) == expected_themes
 
     info = {'caption': '色見本', 'inside_width': 260, 'inside_height': 180}
@@ -664,7 +664,7 @@ def test_themes_wcag_contrast_whiteout_prevention_and_audit_coverage():
     assert '<svg class="tb-ico"' not in narrow_seg
     # ボタンの役割別色分け（default-btn 塗りつぶしや赤色等）が無いこと
     assert 'background: #dc2626' not in tb._TURBO_TINT_CSS
-    assert '.tb-btn.default-btn { border: 1.5px solid @ACC@; background: #ffffff; color: #0f172a; font-weight: 700; }' in tb._TURBO_TINT_CSS
+    assert '.tb-btn.default-btn { border: 1.5px solid @ACC@; }' in tb._TURBO_TINT_CSS
     assert '.tb-btn.default-btn { border: 1.5px solid #38bdf8; background: #2b3648; color: #f8fafc; font-weight: 700; }' in tb._TURBO_THEMES['dark']['css']
 
 
@@ -932,8 +932,607 @@ def test_8_design_enhancements_pad_focus_border_pill_sort_autoheight_switcher_te
     assert parser.parse_args(['turbo-build', '--sample', '--template', 'wizard']).template == 'wizard'
 
 
+def test_designer_storage_and_runtime_cleanup_before_import():
+    """子フォーム隠しTextBoxのDesigner参照変換・ブック自身への保存・同版時の完全に片付ける呼び出しを検証"""
+    # 1) 子フォーム側: 隠し TextBox に TB_部品値読む / TB_保存値復元 / 設定を書く（レジストリには書かない）
+    child_info = {'caption': 'リスト管理', 'inside_width': 260, 'inside_height': 240}
+    child_ctls = [
+        {'name': 'txt分類', 'type': 'TextBox', 'visible': False, 'left': 6, 'top': 6, 'width': 60, 'height': 18, 'value': 'AI\r\n範囲'},
+        {'name': 'btnSave', 'type': 'CommandButton', 'caption': '保存', 'left': 10, 'top': 40, 'width': 60, 'height': 24},
+    ]
+    child_code = '''
+Private Sub btnSave_Click()
+    txt分類.Value = "AI" & vbCrLf & "表示"
+End Sub
+'''
+    child_vba, _, _, _ = tb.build_turbo_module(
+        'TB_リスト管理フォーム', 'リスト管理フォームをターボで開く', 'リスト管理フォームのターボ窓口',
+        'list.html', 'リスト管理フォーム', child_info, child_ctls, child_code, as_child=True
+    )
+    assert 'Public Function TB_部品値読む(ByVal 名 As String) As String' in child_vba
+    assert 'Private Sub TB_保存値復元(ByVal 名 As String)' in child_vba
+    assert 'TB_保存値復元 "txt分類"' in child_vba
+    assert 'TurboWV2.設定を書く ThisWorkbook, "リスト管理フォーム", 名, 値' in child_vba
+    assert 'TurboWV2.設定を読む(ThisWorkbook, "リスト管理フォーム", 名, 保存値)' in child_vba
+    assert 'SaveSetting' not in child_vba and 'GetSetting' not in child_vba
+
+    # 2) 親フォーム側: Designer 参照変数と 1 行直書きの両方を TB_部品値読む へ変換
+    parent_info = {'caption': '統合', 'inside_width': 320, 'inside_height': 240}
+    parent_ctls = [
+        {'name': 'cmbSearch', 'type': 'ComboBox', 'style': 0, 'left': 10, 'top': 10, 'width': 150, 'height': 22},
+    ]
+    child_forms = {
+        'リスト管理フォーム': {
+            'name': 'リスト管理フォーム',
+            'module': 'TB_リスト管理フォーム',
+            'macro': 'リスト管理フォームをターボで開く',
+            'pubs': set(),
+        }
+    }
+    parent_code = '''
+Private Sub 分類リスト読み込み()
+    Dim d As Object, 文 As String
+    Set d = ThisWorkbook.VBProject.VBComponents("リスト管理フォーム").Designer
+    文 = d.Controls("txt分類").Text
+    文 = ThisWorkbook.VBProject.VBComponents("リスト管理フォーム").Designer.Controls("txt分類").Value
+End Sub
+'''
+    parent_vba, _, _, used = tb.build_turbo_module(
+        'TB_親', '親をターボで開く', '親のターボ窓口', 'parent.html', '親',
+        parent_info, parent_ctls, parent_code, child_forms=child_forms
+    )
+    assert parent_vba.count('TB_リスト管理フォーム.TB_部品値読む(CStr("txt分類"))') == 2
+    assert 'リスト管理フォーム' in used
+
+    # 3) ensure_turbo_runtime が同版時でも必ず「完全に片付ける」を呼ぶこと
+    calls = []
+    class _FakeCM:
+        CountOfLines = 5
+        def Lines(self, _s, _n):
+            return f"' VBA ターボ・エンジン  版: {wv2.TURBO_RUNTIME_VERSION}  画面: {tb.turbo_screen_mark()}"
+    class _FakeComp:
+        Name = wv2.TURBO_RUNTIME_NAME
+        CodeModule = _FakeCM()
+    class _FakeApp:
+        def Run(self, spec):
+            calls.append(spec)
+    class _FakeWB:
+        Name = 'dummy.xlsm'
+        Application = _FakeApp()
+        class _VBP:
+            VBComponents = [_FakeComp()]
+        VBProject = _VBP()
+    st = tb.ensure_turbo_runtime(_FakeWB())
+    assert st == 'same'
+    assert calls == [f"'dummy.xlsm'!{wv2.TURBO_RUNTIME_NAME}.完全に片付ける"]
 
 
+def test_warm_window_keeps_no_callback_into_vba():
+    """隠して温めておく窓に VBA への呼び戻し口を残さない（残すと、ブックを閉じた後に Excel ごと落ちる・2026-12-23）"""
+    src = wv2.turbo_runtime_source().replace('\r\n', '\n')
+    hide = src.split('Private Sub 窓を隠して親へ戻す(')[1].split('End Sub')[0]
+    assert hide.index('ShowWindow m枠(槽).窓, TB_SW_HIDE') < hide.index('受け口を外す 槽')
+    off = src.split('Private Sub 受け口を外す(')[1].split('End Sub')[0]
+    assert '便りの口を外す 槽' in off
+    # 使い回すときは、画面を移す前に付け直す（付けないと READY が届かず窓が出ない）
+    reuse = src.split('And m枠(槽).作成オーナー = オーナー Then')[1].split('End If')[0]
+    assert '受け口をつなぐ 槽' in reuse
+    assert src.count('TB_VT_WV2_ADD_MSG, ') == 1 and src.count('TB_VT_WV2_REM_MSG, ') == 1
+    # 枠を作り直すとき、片付けで消えた親の窓を控え直す（無いと、子を閉じた後に前面が Excel へ飛ぶ）
+    prep = src.split('Private Function 窓を用意する(')[1].split('End Function')[0]
+    tail = prep[prep.rindex('    枠を片付ける 槽\n    m枠'):]
+    assert tail.split('\n')[1].strip().startswith('m枠(槽).親窓 = オーナー')
 
 
+class _CodeMod:
+    def __init__(self, text=''):
+        self.rows = text.split('\n') if text else []
 
+    @property
+    def CountOfLines(self):
+        return len(self.rows)
+
+    def Lines(self, start, count):
+        return '\r\n'.join(self.rows[start - 1:start - 1 + count])
+
+    def InsertLines(self, at, text):
+        self.rows[at - 1:at - 1] = text.split('\r\n')
+
+
+def _book_with_code(text):
+    from types import SimpleNamespace as NS
+    cm = _CodeMod(text)
+    return NS(CodeName='ThisWorkbook', VBProject=NS(VBComponents=lambda name: NS(CodeModule=cm))), cm
+
+
+def test_ensure_close_hook_adds_once_and_keeps_existing_code():
+    call = '    TurboWV2.完全に片付ける'
+    wb, cm = _book_with_code('')
+    assert tb.ensure_close_hook(wb) == 'added'
+    assert cm.rows[0] == 'Private Sub Workbook_BeforeClose(Cancel As Boolean)'
+    assert cm.rows[1].startswith(call) and cm.rows[2] == 'End Sub'
+    assert tb.ensure_close_hook(wb) == 'same' and len(cm.rows) == 3
+    # もとから Workbook_BeforeClose があれば、その頭に 1 行だけ足す
+    wb, cm = _book_with_code('Option Explicit\nPrivate Sub Workbook_BeforeClose(Cancel As Boolean)\n    前からの仕事\nEnd Sub')
+    assert tb.ensure_close_hook(wb) == 'added'
+    assert cm.rows[2].startswith(call) and cm.rows[3] == '    前からの仕事' and len(cm.rows) == 5
+    # 注記に名前があるだけなら、入っているとは数えない
+    wb, cm = _book_with_code("' TurboWV2.完全に片付ける は使わない")
+    assert tb.ensure_close_hook(wb) == 'added'
+
+
+def test_combobox_popup_font_size_and_empty_row_guard():
+    """ComboBoxドロップダウンの文字サイズ継承・最小15px確保・空文字行潰れ防止・幅確保を検証"""
+    info = {'caption': 'C', 'inside_width': 260, 'inside_height': 180}
+    ctls = [
+        {'name': 'cmbSearch', 'type': 'ComboBox', 'style': 0, 'left': 10, 'top': 10, 'width': 120, 'height': 22},
+    ]
+    html, _, _ = tb.build_turbo_html('C', info, ctls, {}, theme='wine')
+    assert 'cmbPop.style.fontSize' in html
+    assert 'Math.max(15, Math.round(baseFs * 1.15))' in html
+    assert 'cmbPop.style.fontFamily = cs.fontFamily;' in html
+    assert "text === '' ? '\\u00a0' : text" in html
+    assert 'min-height: 2em;' in html
+    assert 'max-height: 260px;' in html
+
+
+def _child_info(**kw):
+    d = {'name': '名前入力フォーム', 'module': 'TB_名前入力フォーム', 'macro': '名前入力フォームをターボで開く',
+         'pubs': {'決定', '入力値'}, 'pub_procs': {'選択', '作り直す'},
+         'controls': {'lblmsg': 'lblMsg', 'txtname': 'txtName', 'lst': 'lst', 'chk': 'chk'}}
+    d.update(kw)
+    return {'名前入力フォーム': d}
+
+
+def test_values_written_to_child_form_before_show_reach_the_html_window():
+    """親から「子フォーム.部品.Caption = 値」と書いてから開く形が、元の UserForm でなく子のモジュールへ届く（2026-12-23）"""
+    info = {'caption': '親', 'inside_width': 260, 'inside_height': 180}
+    ctls = [{'name': 'btnNew', 'type': 'CommandButton', 'caption': '新規', 'left': 10, 'top': 10, 'width': 60, 'height': 22},
+            {'name': 'txt自分', 'type': 'TextBox', 'left': 10, 'top': 40, 'width': 60, 'height': 22}]
+    code = '''Option Explicit
+Private Function 名前を聞く(ByVal 説明 As String, ByVal 初期値 As String) As String
+    With 名前入力フォーム
+        .lblMsg.Caption = 説明
+        .txtName.Text = 初期値
+        .StartUpPosition = 0
+        .Top = Me.Top + 10
+        .lst.AddItem txt自分.Text
+        .lst.List(0, 1) = "二列目"
+        .lst.ListIndex = 0
+        .chk = True
+        .txtName.SetFocus
+        .Caption = "題: " & 説明
+        .Show
+        If .決定 And .lst.ListCount > 0 Then 名前を聞く = .入力値 & .lst.List(0, 1) & .txtName
+    End With
+    With 名前入力フォーム.txtName
+        .Enabled = False
+    End With
+    Unload 名前入力フォーム
+End Function
+'''
+    vba, _, _, used = tb.build_turbo_module('TB_親', '親をターボで開く', '親のターボ窓口', 'p.html', '親', info, ctls, code,
+                                            child_forms=_child_info())
+    body = vba[vba.index('Private Function 名前を聞く('):]
+    m = 'TB_名前入力フォーム.'
+    for want in (f'{m}TB_部品へ書く "lblMsg", "Caption", 説明',
+                 f'{m}TB_部品へ書く "txtName", "Text", 初期値',
+                 f'{m}TB_部品へ書く "lst", "AddItem", TB_文字("txt自分")',
+                 f'{m}TB_部品へ書く "lst", "List", "二列目", 0, 1',
+                 f'{m}TB_部品へ書く "lst", "ListIndex", 0',
+                 f'{m}TB_部品へ書く "chk", "Value", True',
+                 f'{m}TB_部品へ書く "txtName", "SetFocus", ""',
+                 f'{m}TB_部品へ書く "", "Caption", "題: " & 説明',
+                 f'{m}TB_部品へ書く "txtName", "Enabled", False',
+                 f'{m}名前入力フォームをターボで開く',
+                 f'If {m}決定 And {m}TB_部品から読む("lst", "ListCount") > 0 Then 名前を聞く = {m}入力値 & {m}TB_部品から読む("lst", "List", 0, 1) & {m}TB_部品から読む("txtName", "Value")',
+                 f'{m}TB_解放'):
+        assert want in body, want
+    code_only = '\n'.join(ln.split("'", 1)[0] for ln in body.splitlines())
+    assert not re.search(r'(?<!TB_)名前入力フォーム\s*\.', code_only)
+    assert '名前入力フォーム' in used
+
+
+def test_open_is_load_then_show_so_prepared_values_survive():
+    """開くマクロは Load（TB_準備）と Show（TB_開く）に分かれ、先に入れた値を消さない。Hide は中身を残し、Unload で作り直す"""
+    info = {'caption': '名前', 'inside_width': 200, 'inside_height': 90}
+    ctls = [{'name': 'txtName', 'type': 'TextBox', 'left': 10, 'top': 10, 'width': 100, 'height': 20},
+            {'name': 'lst', 'type': 'ListBox', 'left': 10, 'top': 40, 'width': 100, 'height': 40},
+            {'name': 'opt甲', 'type': 'OptionButton', 'parent': '枠', 'left': 120, 'top': 40, 'width': 40, 'height': 20}]
+    code = '''Option Explicit
+Public 決定 As Boolean
+Private 内 As Long
+Private Sub UserForm_Initialize()
+    決定 = False
+End Sub
+Public Function 選択(ByVal 案内 As String) As String
+    Me.Caption = 案内
+    Me.Show vbModal
+    選択 = txtName.Text
+End Function
+Public Sub 使わない()
+End Sub
+Private Sub btn_Click()
+    Me.Show vbModeless
+End Sub
+'''
+    vba, _, _, _ = tb.build_turbo_module('TB_名', '名をターボで開く', '名のターボ窓口', 'n.html', '名', info, ctls, code,
+                                         exposed={'選択', '決定'})
+    entry = vba[vba.index('Public Sub 名をターボで開く()'):vba.index('Public Function 名のターボ窓口(')]
+    assert entry.startswith('Public Sub 名をターボで開く()\r\n    TB_開く False\r\nEnd Sub')
+    assert 'If TB_準備済 Then Exit Function\r\n    TB_準備済 = True\r\n    TB_初期化' in entry
+    # 自分の出来事の中で閉じた（Unload）後に開き直されたら、読み込み直す（中身が空の窓にしない）
+    assert 'If TB_閉じる And Not TB_隠すのみ Then TB_準備済 = False' in entry[entry.index('Public Sub TB_開く('):entry.index('Public Function TB_準備(')]
+    assert 'If TB_閉じる And Not TB_隠すのみ Then TB_準備済 = False\r\n    If TB_準備済 Then Exit Function' in entry
+    # 開けなかったら黙らず知らせる
+    assert 'If Len(TurboWV2.最後の誤り) > 0 Then' in entry and 'MsgBox TurboWV2.最後の誤り' in entry
+    assert 'TB_窓口名(), 初め, 常駐,' in entry
+    # マクロの一覧（Alt+F8・マクロのフォーム）に並ぶのは「〜をターボで開く」だけ
+    assert re.findall(r'(?m)^Public Sub (\w+)\(\)', vba.replace('\r', '')) == ['名をターボで開く']
+    assert 'Public Sub TB_準備' not in vba and 'Optional ByVal 内向き' not in vba
+    assert 'Public 決定 As Boolean' in vba and 'Private 内 As Long' in vba
+    assert 'Public Function 選択(ByVal 案内 As String) As String\r\n    TB_準備' in vba
+    assert 'Private Sub 使わない()' in vba           # 外から呼ばれていない物は公開にしない（同じ名前のマクロとぶつかる）
+    assert '    TB_開く False' in vba[vba.index('Public Function 選択('):]
+    assert '    TB_開く True' in vba[vba.index('Private Sub btn_Click()'):]
+    assert 'Case "lst": TB_一覧へ書く "lst", True, lst_並び, lst_選び, 性質, 値, 行, 列' in vba
+    assert 'Case "opt甲": TB_択一書く "枠", "opt甲", CBool(値)' in vba
+    # 配った差分をあとからもう一度送らない（常駐中に打った文字を消さない）
+    assert 'Set 名のターボ窓口 = TB_差分\r\n    Set TB_差分 = TB_辞書()' in vba
+    src = wv2.turbo_runtime_source()
+    for want in ('Public Function 前に出す(', 'Public Function 差分を送る(', 'Public Sub 外から閉じる(', 'Public Function 開いているか(', '追送 As String'):
+        assert want in src
+
+
+def test_runtime_many_residents_and_menu_that_closes_then_opens():
+    """メニュー（モーダル）が閉じて常駐フォームを開く・常駐を何枚も並べて開く（2026-12-23d）"""
+    src = wv2.turbo_runtime_source().replace('\r', '')
+    def body(name):
+        i = re.search(r'(?m)^(?:Public|Private) (?:Sub|Function) ' + name + r'\(', src).start()
+        return src[i:re.compile(r'(?m)^End (?:Sub|Function)').search(src, i).end()]
+    run = body('フォームを回す')
+    # 常駐は枠ごと。ほかの常駐が開いていても断らない
+    assert 'm枠(槽).常駐 = True' in run and 'If モードレス And m枠(0).実行中' not in src
+    assert 'If 槽 = 0 And m常駐中' not in src
+    # 閉じたメニューの返事を、同じ枠に開いた次のフォームへ当てない
+    pump = body('届いた便りをさばく')
+    for call in re.findall(r'Set 返事 = 窓口を呼ぶ\([^\n]*', pump):
+        rest = pump[pump.index(call):]
+        assert 0 < rest.index('If m枠(槽).連番 <> 番 Then Exit Sub') < rest.index('m枠(槽).閉じた = True')
+    assert 'Do While m枠(槽).連番 = 自分の番 And Not m枠(槽).閉じた' in run
+    # モーダルの間に止めた窓は、隠す前に戻す
+    hide = body('窓を隠して親へ戻す')
+    assert hide.index('止めた窓を戻す') < hide.index('ShowWindow')
+
+
+def test_writing_a_value_from_code_fires_change_and_click_like_userform():
+    """コードから値を入れたとき、読み込み中（UserForm_Initialize）でも _Change → _Click が動くこと（本物の UserForm で実測した決まり）"""
+    info = {'caption': '候補', 'inside_width': 300, 'inside_height': 220}
+    ctls = [
+        {'name': 'cmbEngine', 'type': 'ComboBox', 'style': 0, 'left': 10, 'top': 10, 'width': 120, 'height': 22},
+        {'name': 'cmbModel', 'type': 'ComboBox', 'style': 0, 'left': 10, 'top': 40, 'width': 120, 'height': 22},
+        {'name': 'cmbFree', 'type': 'ComboBox', 'style': 0, 'left': 10, 'top': 70, 'width': 120, 'height': 22},
+        {'name': 'txtMemo', 'type': 'TextBox', 'left': 10, 'top': 100, 'width': 120, 'height': 22},
+        {'name': 'chkOne', 'type': 'CheckBox', 'left': 10, 'top': 130, 'width': 120, 'height': 22},
+    ]
+    code = '''
+Private Sub UserForm_Initialize()
+    cmbEngine.AddItem "claude"
+    cmbEngine.Text = "claude"
+    cmbFree.Text = "x"
+    txtMemo.Text = "a"
+    chkOne.Value = True
+End Sub
+Private Sub cmbEngine_Change()
+    cmbModel.Clear
+    cmbModel.AddItem "sonnet"
+    cmbModel.Text = "sonnet"
+End Sub
+Private Sub cmbModel_Change()
+End Sub
+Private Sub txtMemo_Change()
+End Sub
+Private Sub chkOne_Click()
+End Sub
+'''
+    vba, _meta, _ctls, _ = tb.build_turbo_module('TB_E', 'EOpen', 'EDisp', 'e.html', 'E', info, ctls, code)
+    # イベントの手がある部品は、値の書き込みがその手を動かす口を通る
+    assert 'TB_欄選ぶ "cmbEngine", cmbEngine_選び, cmbEngine_並び, CStr("claude")' in vba
+    assert 'TB_欄選ぶ "cmbModel", cmbModel_選び, cmbModel_並び, CStr("sonnet")' in vba
+    assert 'TB_欄書く "txtMemo", CStr("a")' in vba and 'TB_欄書く "chkOne", IIf(True, "1", "0")' in vba
+    # 手の無い部品は今までどおり
+    assert 'TB_値書く "cmbFree", CStr("x")' in vba
+    # Clear で選んでいた字も消える
+    assert 'TB_欄を空に "cmbModel"' in vba
+    body = vba[vba.index('Private Sub TB_変わった('):]
+    body = body[:body.index('End Sub')]
+    assert 'If TB_実行中 <> "cmbengine_change" Then cmbEngine_Change' in body
+    assert 'If 押しも And TB_実行中 <> "chkone_click" Then chkOne_Click' in body
+    # 読み込み中だからと止めない（止めるとモデルやシートの候補が空のまま開く）
+    assert 'TB_初期化中' not in body
+    sel = vba[vba.index('Private Sub TB_選択設定('):]
+    assert 'TB_初期化中' not in sel[:sel.index('End Sub')]
+
+
+def test_form_left_top_are_kept_not_forced_to_center():
+    """フォームの Left / Top が元どおり効く（右下に出す・閉じた位置を覚える）。書いた所に出し、読めば窓が今ある所"""
+    info = {'caption': '位置', 'inside_width': 200, 'inside_height': 100}
+    ctls = [{'name': 'btnA', 'type': 'CommandButton', 'caption': 'A', 'left': 10, 'top': 10, 'width': 60, 'height': 22}]
+    code = '''
+Private Sub UserForm_Initialize()
+    Me.StartUpPosition = 0
+    Me.Left = 12
+    Me.Top = Application.Top + 30
+End Sub
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    SaveSetting "a", "b", "Left", CStr(Me.Left)
+End Sub
+'''
+    vba, _meta, _ctls, _ = tb.build_turbo_module('TB_P', 'POpen', 'PDisp', 'p.html', 'P', info, ctls, code)
+    assert 'TB_位置書く "Left", CDbl(12)' in vba and 'TB_位置書く "Top", CDbl(Application.Top + 30)' in vba
+    assert 'CStr(TB_位置読む("Left"))' in vba
+    assert 'Case "left", "top": TB_位置書く 性質, CDbl(値)' in vba
+    src = wv2.turbo_runtime_source()
+    assert 'Public Function 窓の位置を読む(' in src
+    use = src[src.index('Private Function 窓を用意する('):]
+    use = use[:use.index('End Function')]
+    # まん中を決めた後・窓を出す前に、決めた位置へ替える
+    assert use.index('決めた位置にする') < use.index('SetWindowPos')
+
+
+def test_theme_colors_every_part_and_keeps_text_and_rows():
+    """色を当てたとき: 地と同じ色の部品も一緒に変わる・文字と一覧の行の高さは元のまま・色の決まりは土台に 1 つだけ"""
+    info = {'caption': '色', 'inside_width': 200, 'inside_height': 100, 'back_color': '#bed7fa'}
+    ctls = [
+        {'name': 'lbl日', 'type': 'Label', 'caption': '日', 'left': 1, 'top': 1, 'width': 20, 'height': 14,
+         'back_color': '#BED7FA', 'back_sys': False, 'back_style': 1},
+        {'name': 'btn検索', 'type': 'CommandButton', 'caption': '検 索 (K)', 'left': 1, 'top': 20, 'width': 80, 'height': 24},
+    ]
+    html, w, h = tb.build_turbo_html('色', info, ctls, {}, theme='blue', clean_text=False)
+    body = html[html.index('<body'):html.index('<script')]
+    assert '検 索 (K)' in body and '<svg' not in body
+    assert '#bed7fa' not in html.lower() and 'data-title-bg="#d3e2f3"' in body
+    row = tb._TURBO_TINT_CSS[tb._TURBO_TINT_CSS.index('.tb-lb-row {'):].split('}')[0]
+    assert 'line-height' not in row and 'padding' not in row and 'margin' not in row
+    assert 'font-weight' not in tb._TURBO_TINT_CSS.split('.tb-frm-cap')[0]     # 太さは元のフォームのまま
+    assert '.tb-btn {' in tb._TURBO_TINT_CSS and '#e3e6eb' in tb._TURBO_TINT_CSS     # 白い入力欄と見分けのつく灰色
+    vba = 'x = ThisWorkbook.Path & "\\試.html"'
+    src = tb.embed_turbo_screen(vba, '試.html', html, '#d3e2f3', w, h, theme='blue')
+    assert 'TurboWV2.画面の色("#d3e2f3", ' in src and '.tb-lb-row' not in src
+    assert tb.turbo_full_runtime_source().count('Public Function 画面の色(') == 1
+
+
+def test_outside_callers_in_standard_module_are_translated():
+    """標準モジュールの「フォーム.Show」「フォーム.公開の手」「Unload」を、変換済みフォームの公開の手へ替える"""
+    code = ('Attribute VB_Name = "m"\r\nSub 呼ぶ()\r\nAttribute 呼ぶ.VB_ProcData.VB_Invoke_Func = "K\\n14"\r\n'
+            '    Dim s As String, r As Long\r\n'
+            '    Load 名前入力フォーム\r\n'
+            '    名前入力フォーム.StartUpPosition = 0\r\n'
+            '    名前入力フォーム.決定 = True   \' 覚え書き\r\n'
+            '    s = 名前入力フォーム.選択("どれ", _\r\n        r)\r\n'
+            '    r = 足す(1, _\r\n        2)\r\n'
+            '    名前入力フォーム.作り直す\r\n'
+            '    名前入力フォーム.Show vbModeless\r\n'
+            '    If 名前入力フォーム.Visible Then 名前入力フォーム.txtname.SetFocus\r\n'
+            '    Unload 名前入力フォーム\r\nEnd Sub\r\n'
+            'Sub 別()\r\n    s = "名前入力フォーム.決定"\r\n    Set f = 名前入力フォーム\r\nEnd Sub\r\n')
+    new, changed, left = tb.translate_outside_callers(code, _child_info())
+    m = 'TB_名前入力フォーム.'
+    for want in (f'    {m}TB_準備\r\n', f'    {m}TB_準備: {m}決定 = True', "' 覚え書き", f's = {m}選択("どれ", r)',
+                 f'    {m}作り直す: {m}TB_届ける\r\n', f'    {m}TB_開く True\r\n',
+                 f'If TurboWV2.開いているか({m}TB_窓口名()) Then {m}TB_部品へ書く "txtName", "SetFocus", ""',
+                 f'    {m}TB_解放\r\nEnd Sub', 'Attribute 呼ぶ.VB_ProcData.VB_Invoke_Func = "K\\n14"',
+                 '    r = 足す(1, _\r\n        2)\r\n', '    s = "名前入力フォーム.決定"\r\n'):
+        assert want in new, want
+    assert [p for p, _ in left] == ['別']            # 替えられない書き方は黙って通さず知らせる
+    assert {p for p, _, _ in changed} == {'呼ぶ', '別'}
+
+
+def _vba_text_back(src, name):
+    """_text_to_vba_functions が書いた関数の組を読み、元の文字列に戻す"""
+    out = ''
+    for m in re.finditer(r'(?ms)^Private Function ' + name + r'\d+\(\) As String\r?\n(.*?)^End Function', src):
+        for ln in m.group(1).splitlines():
+            if not ln.startswith('    文 = 文 & '):
+                continue
+            for t in re.finditer(r'"((?:[^"]|"")*)"|ChrW\(&H([0-9A-F]+)\)|vbLf', ln[len('    文 = 文 & '):]):
+                if t.group(1) is not None:
+                    out += t.group(1).replace('""', '"')
+                else:
+                    out += chr(int(t.group(2), 16)) if t.group(2) else '\n'
+    return out
+
+
+def test_embedded_screen_needs_no_html_file():
+    """画面（HTML）をモジュールに持たせると外のファイルを開かず、中身は元の HTML と 1 字も変わらない"""
+    info = {'caption': '試し', 'inside_width': 300, 'inside_height': 200, 'back_color': '#bfcddb'}
+    ctls = [
+        {'name': 'txtA', 'type': 'TextBox', 'left': 1, 'top': 1, 'width': 90, 'height': 20, 'value': '〜—"引用"'},
+        {'name': 'lblB', 'type': 'Label', 'caption': '\U0001F600 長い' + '説明' * 900, 'left': 1, 'top': 30, 'width': 90, 'height': 20},
+    ]
+    vba, meta, ctls_out, _ = tb.build_turbo_module('TB_試', '試をターボで開く', '試のターボ窓口', '試_turbo.html', '試', info, ctls, '')
+    html, w, h = tb.build_turbo_html('試し', info, ctls_out, meta)
+    src = tb.embed_turbo_screen(vba, '試_turbo.html', html, '#bfcddb', w, h)
+    assert '_turbo.html' not in src and 'TurboWV2.フォームを実行 TB_画面(), _' in src
+    css = tb._screen_css_common().replace('@BG@', '#bfcddb').replace('@W@', str(w)).replace('@H@', str(h))
+    joined = re.search(r'TB_画面 = (.+)', src).group(1)
+    built = ''
+    for part in joined.strip().split(' & '):
+        if part.startswith('TurboWV2.画面の様式'):
+            built += css
+        elif part.startswith('TurboWV2.画面の動き'):
+            built += tb._TURBO_JS
+        else:
+            m = re.match(r'(TB_画面の文[A-Z])(\d+)\(\)$', part)
+            assert m
+            if m.group(2) == '1':
+                built += _vba_text_back(src, m.group(1))
+    surrogate = built.encode('utf-16-le', 'surrogatepass').decode('utf-16-le')
+    assert surrogate == html
+    # 共通の様式と動きはランタイムが持つ
+    full = tb.turbo_full_runtime_source()
+    assert _vba_text_back(full, '様式の文') == tb._screen_css_common()
+    assert _vba_text_back(full, '動きの文') == tb._TURBO_JS
+    for text in (src, full):
+        assert max(len(x.encode('cp932')) for x in text.split('\r\n')) < 1023      # CP932 に無い字が残っていれば落ちる
+        assert max(len(x.encode('cp932')) for x in re.split(r'(?m)^End (?:Function|Sub)', text)) < 60000
+    assert "window.__turboNonce" in tb._TURBO_JS and "window.__turboNonce" in wv2.turbo_runtime_source()
+
+
+def test_settings_live_in_the_workbook_not_in_code():
+    """Designer に焼いて残す欄だけを見分け、値はコードに書かず、焼く手はブックの設定シートの手へ替わる"""
+    std = '''Public 焼き先部品 As String
+Sub 設定を焼く()
+    Dim d As Object, w As Workbook, 名前 As Variant, i As Long
+    Set w = ThisWorkbook
+    名前 = Split(焼き先部品, vbTab)
+    Set d = w.VBProject.VBComponents(焼き先フォーム).Designer
+    If Not d Is Nothing Then
+        d.Controls(名前(i)).Text = 中身(i)
+        控え = d.Controls("txt覚え").Text & "済"
+        w.Save
+    End If
+End Sub
+Sub 数える()
+    n = comp.Designer.Controls.Count
+End Sub
+'''
+    form = '''Private Sub 保存()
+    焼き先部品 = "txtURL" & vbTab & "txt合言葉"
+    Me.Controls("txt検索").Text = ""
+    最後の欄 = "txt検索"
+End Sub
+'''
+    ctls = [{'name': n, 'type': 'TextBox', 'left': 1, 'top': 1, 'width': 50, 'height': 18, 'value': v}
+            for n, v in (('txtURL', 'https://example.test/x'), ('txt合言葉', 'himitsu'), ('txt検索', ''), ('txt覚え', ''))]
+    names = tb.find_settings_controls([std, form], ctls)
+    assert names == {'txtURL', 'txt合言葉', 'txt覚え'}
+    vba, _, _, _ = tb.build_turbo_module('TB_設定', '設定をターボで開く', '設定のターボ窓口', 's.html', '設定',
+                                         {'caption': '設定', 'inside_width': 200, 'inside_height': 100},
+                                         [{**c, 'value': '' if c['name'] in names else c['value']} for c in ctls], form, settings=names)
+    assert 'TB_保存値復元 "txt合言葉"' in vba and 'TB_保存値復元 "txt検索"' not in vba
+    assert 'himitsu' not in vba and 'example.test' not in vba
+    assert '    TB_差分(名) = 保存値' in vba       # 画面の初めの値で上書きされない
+    forms = {'設定': {'name': '設定', 'module': 'TB_設定', 'macro': '設定をターボで開く', 'pubs': set(), 'pub_procs': set(), 'controls': {}}}
+    new, changed, left = tb.translate_outside_callers(std, forms)
+    assert 'Set d = TurboWV2.設定の置き場(w, 焼き先フォーム)' in new
+    assert 'TurboWV2.設定を書く d, 焼き先フォーム, 名前(i), 中身(i)' in new
+    assert '控え = TurboWV2.設定の値(d, 焼き先フォーム, "txt覚え") & "済"' in new
+    assert 'n = comp.Designer.Controls.Count' in new and not left
+
+
+def test_pick_page_accepts_screen_from_module(monkeypatch):
+    """モジュールから渡した画面は番地が about:blank のまま。空の温め窓とは中身で見分ける"""
+    class _Ws:
+        def __init__(self, url, timeout=0):
+            self.url = url
+
+        def eval_js(self, _js):
+            return self.url == 'ws://live'
+
+        def close(self):
+            pass
+    monkeypatch.setattr(tb, '_MiniWs', _Ws)
+    pages = [{'type': 'page', 'url': 'about:blank', 'webSocketDebuggerUrl': 'ws://idle'},
+             {'type': 'page', 'url': 'about:blank', 'webSocketDebuggerUrl': 'ws://live'}]
+    assert tb._pick_turbo_page(pages) == 'ws://live'
+    assert tb._pick_turbo_page(pages, skip=('ws://live',)) is None
+    assert tb._pick_turbo_page([{'type': 'page', 'url': 'file:///a.html', 'webSocketDebuggerUrl': 'ws://f'}]) == 'ws://f'
+
+
+def test_esc_presses_the_cancel_button_like_userform():
+    """Esc ＝ Cancel=True のボタンを押した動き（UserForm と同じ）。入力欄の KeyDown が Esc を見ていても、KeyCode を消さなければボタンまで届く（2026-12-24c）"""
+    # 見ているキーの抜き出し: 「<> 13」も Enter だけの手。修飾キーと組なら '13+2'（Ctrl なしの Enter は改行のまま）
+    assert tb._detect_keys_in_body(['    If KeyCode <> 13 Then Exit Sub', '    KeyCode = 0']) == '13'
+    assert tb._detect_keys_in_body(['        Case 13, 27']) == '13,27'
+    assert tb._detect_keys_in_body(['    If KeyCode = 13 And Shift = 2 Then', "    ' vbKeyEscape は見ない"]) == '13+2'
+    assert tb._detect_keys_in_body(['    If KeyCode = 13 And Shift = 2 Then', '    If KeyCode = 13 Then']) == '13'
+    assert tb._detect_keys_in_body(['    Debug.Print KeyCode']) == '*'
+    guard = ['    Select Case KeyCode', '        Case vbKeyDown, vbKeyPageDown',
+             '            If txt.CurLine >= txt.LineCount - 1 Then KeyCode = 0: Exit Sub', '    End Select']
+    more = ['    If KeyCode = 13 And (Shift And 2) = 2 Then', '        KeyCode = 0', '        btnRun_Click',
+            '    ElseIf KeyCode = 27 Then', '        If 実行中 Then KeyCode = 0: 中断 = True', '    End If']
+    # 上下端の抜け止めだけの手は要らないが、同じ手にある Esc・Ctrl+Enter は落とさない
+    assert tb._is_trivial_textarea_keydown(guard) and not tb._is_trivial_textarea_keydown(guard + more)
+    info = {'caption': '窓', 'inside_width': 300, 'inside_height': 200}
+    ctls = [{'name': 'txt', 'type': 'TextBox', 'multiline': True, 'left': 10, 'top': 10, 'width': 200, 'height': 80},
+            {'name': 'num', 'type': 'TextBox', 'left': 10, 'top': 100, 'width': 60, 'height': 20},
+            {'name': 'btnRun', 'type': 'CommandButton', 'caption': '実行', 'left': 220, 'top': 10, 'width': 60, 'height': 24},
+            {'name': 'btnClose', 'type': 'CommandButton', 'caption': '終了', 'left': 220, 'top': 40, 'width': 60, 'height': 24, 'cancel': True}]
+    code = '\n'.join(['Private 実行中 As Boolean, 中断 As Boolean',
+                      'Private Sub txt_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)', *guard, *more, 'End Sub',
+                      'Private Sub num_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)',
+                      '    If KeyCode <> 13 Then Exit Sub', '    KeyCode = 0', 'End Sub',
+                      'Private Sub btnRun_Click()', 'End Sub', 'Private Sub btnClose_Click()', '    Unload Me', 'End Sub'])
+    vba, meta, out, _ = tb.build_turbo_module('TB_窓', '窓を開く', '窓口', 'w.html', '窓', info, ctls, code)
+    html, _, _ = tb.build_turbo_html('窓', info, out, meta)
+    assert 'data-keydown="13+2,27" data-keydownev="txt_KeyDown"' in html
+    assert 'data-keydown="13" data-keydownev="num_KeyDown"' in html
+    assert re.search(r'data-ctl="btnClose"[^>]*data-click="btnClose_Click"[^>]*data-cancel="1"', html)
+    v = vba.replace('\r', '')
+    assert 'txt_KeyDown キー, シフト\n            If キー = 27 Then TB_差分("__esc") = "1"' in v
+    assert v.count('TB_差分("__esc")') == 1        # Esc を見ていない手には付けない（画面の側がそのままボタンへ届ける）
+    for js in (tb._TURBO_JS, tb._TURBO_MODERN_JS):
+        assert 'window.__turboEsc = pressCancel;' in js and js.count('pressCancel();') >= 1
+        # 開き直した窓の最初の Esc を「押しっぱなし」に数えない
+        assert 'e.repeat && performance.now() - escAt < 1200' in js
+        assert "if (e.key === 'Escape' && e.repeat)" not in js
+    assert "if (String(patch.__esc ?? '') === '1') pressCancel();" in tb._TURBO_JS
+
+
+def test_esc_in_the_window_never_breaks_the_macro():
+    """WebView2 で押した Esc の印が Excel に残ると、次のマクロが「コードの実行が中断されました」で止まる（2026-12-24c・d）"""
+    src = wv2.turbo_runtime_source().replace('\r', '')
+    def body(name):
+        i = re.search(r'(?m)^(?:Public|Private) (?:Sub|Function) ' + name + r'\(', src).start()
+        return src[i:re.compile(r'(?m)^End (?:Sub|Function)').search(src, i).end()]
+    # 印は、フォームが手前にある間だけ、VBA を通さずに 1 ミリ秒ごとに消す
+    on, off, pump = body('Escを片付け始める'), body('Escを片付け終える'), body('届いた便りをさばく')
+    assert '"GetAsyncKeyState"' in on and 'timeBeginPeriod 1' in on and 'CreateTimerQueueTimer 時計, 列, 先, TB_VK_ESCAPE, 0, 1, &H20' in on
+    assert off.index('DeleteTimerQueueEx 列, 0') < off.index('timeEndPeriod 1') < off.index('GetAsyncKeyState TB_VK_ESCAPE')
+    assert '残り = "FOCUS" Then\n            Escを片付け始める' in pump and '残り = "BLUR" Then\n            Escを片付け終える' in pump
+    assert 'Escを片付け始める' in body('窓を見せる')
+    assert 'Escを片付け終える' in body('受け口を外す') and 'Escを片付け終える' in body('枠を片付ける')
+    # 時計だけでは Excel の本線に残った分が消えない。画面が Esc のたびに空の便りを送り、VBA を通らない受け手が本線の上で消す
+    sweep = body('覚えを消す受け手')
+    assert 'AddressOf' not in sweep and '"GetAsyncKeyState"' in sweep and '物 = 所 + TB_VK_ESCAPE' in sweep
+    assert 'TB_VT_WV2_ADD_MSG, m消し手' in body('受け口をつなぐ')
+    assert "if (e.key === 'Escape') { esc = performance.now(); wipe(); }" in tb._TURBO_BAND
+    assert 'await quiet(); await H.tbxl.OnTime(' in tb._TURBO_BAND
+    assert '表(1) = GetProcAddress(GetModuleHandleW(StrPtr("user32.dll")), "GetAsyncKeyState")' in body('取っ手作成')
+    # Excel から VBA に入る口は、どれも最初に中断を止める
+    for name in ('常駐を見張る', '常駐を即さばく', 'フォームを実行'):
+        first = [ln.strip() for ln in body(name).split('\n')[1:] if ln.strip() and not re.match(r'\s*(Dim |ByVal |Optional |\')', ln)]
+        assert any('中断を止める' in ln for ln in first[:2]), name
+    # 用も無いのに毎秒マクロを撃たない（Esc を押した瞬間に当たると中断される）
+    need = body('見張りが要るか')
+    assert 'If m試し中 Or m枠(槽).閉じた Then Exit Function' in need and '見せた' not in need
+    assert 'If Not 見張りが要るか() Then Exit Sub' in body('常駐の見張りを掛ける')
+
+
+def test_window_and_screen_never_call_into_vba():
+    """窓や画面が VBA を直に呼び戻す所を作らない（VBA が止まった・消えた瞬間に呼ばれて Excel ごと落ちていた・2026-12-24d）"""
+    import inspect
+    src = wv2.turbo_runtime_source().replace('\r', '')
+    def body(name):
+        i = re.search(r'(?m)^(?:Public|Private) (?:Sub|Function) ' + name + r'\(', src).start()
+        return src[i:re.compile(r'(?m)^End (?:Sub|Function)').search(src, i).end()]
+    # VBA の番地を渡すのは、窓を作る間に 1 回だけ返ってくる物（環境・操作）だけ
+    assert set(re.findall(r'AddressOf (\w+)', src)) == {'Turbo_InvokeEnv', 'Turbo_InvokeCtrl', 'Turbo_QI', 'Turbo_AddRef', 'Turbo_Release'}
+    assert '"DefDlgProcW"' in src and '類型.lpfnWndProc = 素の受け手()' in src and '類型.cbWndExtra = 48' in src
+    link, cut = body('受け口をつなぐ'), body('便りの口を外す')
+    for name in ('tbsara', 'tbxl', 'tbwb'):
+        assert f'TB_VT_WV2_ADD_HOST, StrPtr("{name}")' in link and f'TB_VT_WV2_REM_HOST, StrPtr("{name}")' in cut
+    # 予約が残ったままブックを閉じると開き直す。期限を付け、外すときに消す
+    assert cut.index('残る予約を消す 槽') < cut.index('Set m枠(槽).皿 = Nothing')
+    assert 'await H.tbxl.OnTime(T, W, l)' in tb._TURBO_BAND
+    assert '迷子の窓を閉じる' in body('完全に片付ける') and '迷子の窓を閉じる' in body('常駐を即さばく')
+    assert tb.turbo_full_runtime_source().count('Private Function 画面の帯(') == 1
+    # 窓口が As Object だと、中で止めてリセットしたとき Excel が黙って終わる
+    info = {'caption': 'A', 'inside_width': 200, 'inside_height': 100}
+    vba = tb.build_turbo_module('TB_A', 'AOpen', 'ADisp', 'a.html', 'A', info, [], '')[0]
+    modern = tb.build_turbo_modern_module('TB_B', 'BOpen', 'BDisp', 'b.html', tb.sample_turbo_modern_spec())
+    assert re.search(r'(?m)^Public Function ADisp\(.*\) As Variant\r?$', vba)
+    assert re.search(r'(?m)^Public Function BDisp\(.*\) As Variant\r?$', modern)
+    # 実射の道具も、WM_CLOSE でなく帯の × で閉じる
+    assert '0x0010' not in inspect.getsource(tb._drive_live_turbo_session)

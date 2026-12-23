@@ -1116,7 +1116,8 @@ def build_parser():
     p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く")
     p.add_argument("--with-modules", dest="with_modules", action="store_true", help="元ブック専用の依存モジュールも一緒に写す")
     p.add_argument("--overwrite", action="store_true", help="既存の HTML を上書き（控えを取る）")
-    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream）")
+    p.add_argument("--embed", action="store_true", help="画面（HTML）をファイルに出さず、モジュールの中に持たせる")
+    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream/orange）")
     p.add_argument("--clean-text", dest="clean_text", action="store_true", default=None, help="和文文字間の装飾スペース（例: 確　定 → 確定）を自動整形する")
     p.add_argument("--no-clean-text", dest="clean_text", action="store_false", help="装飾スペースの自動整形を無効にする")
     p.add_argument("--align", action="store_true", help="同一行・同列の1〜3ptガタつきとボタンサイズ差を自動整列する")
@@ -1128,9 +1129,10 @@ def build_parser():
     p.add_argument("--sample", action="store_true", help="設計図 JSON のサンプルを書き出す")
     p.add_argument("--template", default="split", choices=["split", "grid", "stack", "sidebar", "wizard"], help="--sample で出力する業務テンプレート種別")
     p.add_argument("--name", default=None, help="出力名（既定は設計図の name）")
-    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream）")
+    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream/orange）")
     p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く")
     p.add_argument("--overwrite", action="store_true", help="既存の HTML を上書き（控えを取る）")
+    p.add_argument("--embed", action="store_true", help="画面（HTML）をファイルに出さず、モジュールの中に持たせる")
     p.add_argument("--png", action="store_true", help="生成直後に実窓を撮影してはみ出しを検査する")
     p.add_argument("--test", dest="test_flag", action="store_true", help="生成直後に本物の WebView2 窓で実機テストする")
     p = sub.add_parser("turbo-palette", help="1 フォームを複数テーマで一括撮影し、比較シート PNG と WCAG 監査一覧を生成する")
@@ -1164,7 +1166,7 @@ def build_parser():
     p.add_argument("--name", default=None, help="出力名（既定はフォーム名）")
     p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く")
     p.add_argument("--with-modules", dest="with_modules", action="store_true", help="元ブック専用の依存モジュールも一緒に写す")
-    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream）")
+    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream/orange）")
     p.add_argument("--clean-text", dest="clean_text", action="store_true", default=None, help="和文文字間の装飾スペースを自動整形する")
     p.add_argument("--no-clean-text", dest="clean_text", action="store_false", help="装飾スペースの自動整形を無効にする")
     p.add_argument("--align", action="store_true", help="1〜3ptガタつきを自動整列する")
@@ -2284,6 +2286,20 @@ def cmd_pytest(args):
     return res.startswith("[OK]")
 
 
+def _py_fix_test_args(test):
+    """py_fix の test の読み方: ""=おまかせ（当たる試験） / None=回さない / []=全部 / [...]=pytest に渡す引数。"""
+    import shlex as _shlex
+    t = (test or "").strip()
+    if not t:
+        return ""
+    if t.lower() in ("none", "no", "-", "回さない"):
+        return None
+    if t.lower() in ("all", "全部"):
+        return []
+    # posix=False は \\ の番地を守る代わりに引用符を残す。外側だけ外す（-k "a or b" が引用符ごと pytest に渡ると文法エラーになる・2026-12-24）
+    return [a[1:-1] if len(a) > 1 and a[0] == a[-1] and a[0] in "\"'" else a for a in _shlex.split(t, posix=False)]
+
+
 def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_tests=None):
     """直す・構文の確かめ・読み直し・当たる試験までを 1 回で回す（2026-12-04）。
 
@@ -2295,10 +2311,10 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
       どれか 1 本でも当たらない・構文が壊れる・知らない名前を使う・呼び元と合わなくなるなら、1 文字も書かずに理由を返す
       （呼び元の止めは、どれか 1 本に "force": true で外せる）。
     test: ""=直したモジュールを読み込む試験だけ回す / "all"=全部 / "none"=回さない / それ以外=pytest に渡す引数。
+      edits が無くて test があれば、何も書かずに試験だけ回す（読み直しも控えもしない・2026-12-24）。
     undo: True で直前の py_fix を元に戻す（読み直しまでする）。
     """
     import difflib
-    import shlex as _shlex
     import shutil
     import tempfile
     import time as _time
@@ -2346,7 +2362,11 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
     if isinstance(edits, dict):
         edits = [edits]
     if not edits:
-        return "使い方: py_fix(edits=[{\"file\": \"相対パス\", \"old\": \"直す前\", \"new\": \"直した後\"}], test=\"\")"
+        args = _py_fix_test_args(test)
+        if run_tests is None or args is None or args == "":
+            return ("使い方: py_fix(edits=[{\"file\": \"相対パス\", \"old\": \"直す前\", \"new\": \"直した後\"}], test=\"\")"
+                    " / 試験だけ回すなら py_fix(test=\"all\") か py_fix(test=\"test_x.py -k 語\")")
+        return f"{run_tests(args)}\n（試験だけ・何も直していません・全体 {_time.perf_counter() - t0:.1f} 秒）"
 
     plan = {}     # path -> {"orig", "cur", "nl", "bom", "created"}
     errs = []
@@ -2533,14 +2553,8 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
     if any(p.suffix == ".py" for p in plan):
         out.append(_reload())
 
-    t = (test or "").strip()
-    if t.lower() in ("none", "no", "-", "回さない"):
-        args = None
-    elif t.lower() in ("all", "全部"):
-        args = []
-    elif t:
-        args = _shlex.split(t, posix=False)
-    else:
+    args = _py_fix_test_args(test)
+    if args == "":
         stems = {p.stem for p in plan if p.suffix == ".py"}
         tests = []
         for tf in sorted(root.glob("test_*.py")):
