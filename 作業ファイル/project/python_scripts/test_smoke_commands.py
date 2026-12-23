@@ -292,41 +292,43 @@ def _run_child(tools, sandbox, part, parts):
         if isinstance(a, argparse._SubParsersAction):
             subs.update(a.choices)
     table = vm._raw_command_table()
-    done, runs, slow = set(), 0, []
+    done, runs, slow = [], 0, []
     out = sys.__stdout__
     seen_fns, unique = set(), []
     for name, fn in table.items():
         if fn not in seen_fns:
             seen_fns.add(fn)
             unique.append((name, fn))
-    for name, fn in unique[part::parts]:
-        done.add(name)
-        worlds = (_WORLDS[2], _WORLDS[4]) if name in _HEAVY else _WORLDS
-        for (cell, kind, broken), extra in [(w, e) for w in worlds for e in _variants(subs.get(name))]:
-            Fake._STR["Value"] = Fake._STR["Value2"] = Fake._STR["Formula"] = cell
-            Fake._INT["Type"] = kind
-            Fake.broken = broken
-            current[0] = " ".join([name] + extra)
-            sink = io.StringIO()
-            timer = threading.Timer(1.0, _thread.interrupt_main)
-            with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-                try:
-                    args, msg, _ = vm.parse_command_tokens(parser, [name] + extra)
-                    if msg is not None:
-                        continue
-                    runs += 1
-                    timer.start()
-                    sys.settrace(global_trace)
-                    fn(args)
-                except KeyboardInterrupt:
-                    slow.append(current[0])
-                except BaseException:       # 偽の Excel なので落ちるのは普通。本物の間違いはトレースが拾う
-                    pass
-                finally:
-                    Fake.broken = False
-                    sys.settrace(None)
-                    timer.cancel()
-    result = {"commands": len(done), "runs": runs, "slow": slow,
+    # 1 回ずつを均等に配る（コマンドの数で割ると、重いコマンドの組だけ 12 秒・ほかは 3 秒だった・2026-12-24）
+    jobs = [(name, fn, w, e) for name, fn in unique
+            for w in ((_WORLDS[2], _WORLDS[4]) if name in _HEAVY else _WORLDS) for e in _variants(subs.get(name))]
+    for name, fn, (cell, kind, broken), extra in jobs[part::parts]:
+        if name not in done:
+            done.append(name)
+        Fake._STR["Value"] = Fake._STR["Value2"] = Fake._STR["Formula"] = cell
+        Fake._INT["Type"] = kind
+        Fake.broken = broken
+        current[0] = " ".join([name] + extra)
+        sink = io.StringIO()
+        timer = threading.Timer(1.0, _thread.interrupt_main)
+        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            try:
+                args, msg, _ = vm.parse_command_tokens(parser, [name] + extra)
+                if msg is not None:
+                    continue
+                runs += 1
+                timer.start()
+                sys.settrace(global_trace)
+                fn(args)
+            except KeyboardInterrupt:
+                slow.append(current[0])
+            except BaseException:       # 偽の Excel なので落ちるのは普通。本物の間違いはトレースが拾う
+                pass
+            finally:
+                Fake.broken = False
+                sys.settrace(None)
+                timer.cancel()
+    result = {"commands": done, "runs": runs, "slow": slow,
               "bugs": [{"where": w, "type": t, "msg": m, "command": c} for (w, t, m), c in sorted(found.items())]}
     out.write("\n" + MARK + json.dumps(result) + "\n")
     out.flush()
@@ -340,7 +342,7 @@ def run_smoke(source=HERE, timeout=300, parts=min(16, os.cpu_count() or 1)):
     with ThreadPoolExecutor(parts) as pool:
         results = list(pool.map(lambda i: _run_part(source, timeout, i, parts), range(parts)))
     bugs = {(b["where"], b["type"], b["msg"]): b for r in results for b in r["bugs"]}
-    return {"commands": sum(r["commands"] for r in results), "runs": sum(r["runs"] for r in results),
+    return {"commands": len({c for r in results for c in r["commands"]}), "runs": sum(r["runs"] for r in results),
             "slow": [c for r in results for c in r["slow"]], "bugs": [bugs[k] for k in sorted(bugs)]}
 
 
