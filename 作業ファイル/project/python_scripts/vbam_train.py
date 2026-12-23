@@ -451,7 +451,7 @@ def _real_answer_fn(xl, owner, text):
         vba = vp.vba_answers(xl, owner, texts)
         if vba is None:
             raise RuntimeError("VBA の判定（コンボ道具.先撃ち候補の一括）を呼べません。"
-                               "Python の写しでは代用しません＝秀コンボを読み込んでから")
+                               "Python の写しでは代用しません＝秀マネージャーを読み込んでから")
         return vba, [vp.shelf_pick(t, entries) for t in texts]
     return fn
 

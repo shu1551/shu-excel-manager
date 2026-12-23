@@ -18,13 +18,13 @@
 import re
 
 TURBO_RUNTIME_NAME = 'TurboWV2'
-TURBO_RUNTIME_VERSION = '2026-12-24d'
+TURBO_RUNTIME_VERSION = '2026-12-24e'
 
 _TURBO_RUNTIME_VBA = r'''Attribute VB_Name = "TurboWV2"
 Option Explicit
 
 ' ============================================================
-'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-24d
+'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-24e
 '  64bit 純 VBA / UserForm なし / 外部 DLL なし / 複数階層モーダル対応
 '  画面の便りは受け皿（Scripting.Dictionary）にたまり、VBA が取りに行く。窓や画面から VBA を直に呼ばせない
 '  （呼ばせると、VBA が止まった・消えた瞬間に Excel ごと落ちる）。クリップボード・一時ファイル不使用
@@ -69,6 +69,17 @@ Private Type TB_WNDCLASSEXW
     lpszMenuName As LongPtr
     lpszClassName As LongPtr
     hIconSm As LongPtr
+End Type
+
+' 変換したフォーム 1 枚ぶんの中身（フォームのモジュールが 1 つ持ち、下の「部品の手」へ渡す）
+Public Type TB_状型
+    値 As Object         ' 部品 → 今の値
+    差分 As Object       ' 次の返事で画面へ渡す分
+    性質 As Object       ' 部品.性質 → 今の値
+    変えた As Object     ' コードから変えた性質（開き直すときに出し直す）
+    元 As String         ' 元のフォーム名（設定の置き場の鍵）
+    残す As String       ' 書いたらブックにも残す欄 "|部品|部品|"
+    余白 As Long         ' 画面の縁に足した px（左右・上下の合計）
 End Type
 
 ' 各階層（0=親, 1=子, 2=孫, 3=ひ孫）ごとに独立した窓・WebView2・セッション状態を持つ
@@ -1191,7 +1202,7 @@ Private Function HEXを色番に(ByVal 文字 As String) As Long
     s = Trim$(文字)
     If Len(s) <> 7 Or Left$(s, 1) <> "#" Then Exit Function
     On Error GoTo 無効
-    HEXを色番に = CLng("&H" & Mid$(s, 2, 2)) + CLng("&H" & Mid$(s, 4, 2)) * 256& + CLng("&H" & Mid$(s, 6, 2)) * 65536&
+    HEXを色番に = CLng("&H" & Mid$(s, 2, 2)) + CLng("&H" & Mid$(s, 4, 2)) * 256& + CLng("&H" & Mid$(s, 6, 2)) * 65536
     Exit Function
 無効:
     HEXを色番に = TB_DWM_COLOR_DEFAULT
@@ -2181,6 +2192,446 @@ Private Function 設定の行(ByVal 表 As Object, ByVal フォーム名 As Stri
             If StrComp(CStr(表.Cells(番, 2).Value), 部品名, vbTextCompare) = 0 Then 設定の行 = 番: Exit Function
         End If
     Next 番
+End Function
+
+' ============================================================
+'  変換したフォームの部品の手（どのフォームにも同じ所。フォームのモジュールには写しを持たせない）
+'  「書く手」が返す文字は、動かす出来事の知らせ: "1部品"＝_Change と _Click ／ "0部品"＝_Change だけ（2 つならタブ区切り）。
+'  フォームの側の TB_変わった がそれを受けて、元のイベントの手続きを動かす
+' ============================================================
+Public Function TB_辞書() As Object
+    Dim 辞書 As Object
+    Set 辞書 = CreateObject("Scripting.Dictionary"): 辞書.CompareMode = vbTextCompare
+    Set TB_辞書 = 辞書
+End Function
+
+Public Sub TB_新しい状(ByRef 状 As TB_状型, Optional ByVal 元 As String = "", Optional ByVal 残す As String = "", Optional ByVal 余白 As Long = 0)
+    Set 状.値 = TB_辞書(): Set 状.差分 = TB_辞書(): Set 状.性質 = TB_辞書(): Set 状.変えた = TB_辞書()
+    状.元 = 元: 状.残す = 残す: 状.余白 = 余白
+End Sub
+
+' 画面から届いた今の値を写す
+Public Sub TB_状態を写す(ByRef 状 As TB_状型, ByVal 状態 As Object)
+    Dim 鍵 As Variant
+    If 状態 Is Nothing Then Exit Sub
+    For Each 鍵 In 状態.Keys
+        状.値(CStr(鍵)) = CStr(状態(鍵))
+    Next 鍵
+End Sub
+
+Public Sub TB_選びを写す(ByVal 状態 As Object, ByVal 名 As String, ByRef 選び As Long)
+    If 状態 Is Nothing Then Exit Sub
+    If 状態.Exists(名 & ".__idx") Then 選び = CLng(Val(状態(名 & ".__idx")))
+End Sub
+
+Public Function TB_補足(ByVal 補足 As Object, ByVal 鍵 As String) As String
+    If 補足 Is Nothing Then Exit Function
+    If 補足.Exists(鍵) Then TB_補足 = CStr(補足(鍵))
+End Function
+
+' 知らせから 1 つ取り出し、同じ部品の出来事に二重に入らない印を付ける。動かす物が無ければ False
+Public Function TB_知らせを取る(ByRef 知らせ As String, ByRef 選択中 As String, ByRef 名 As String, ByRef 押しも As Boolean) As Boolean
+    Dim 切れ目 As Long, 一つ As String
+    Do While Len(知らせ) > 0
+        切れ目 = InStr(1, 知らせ, vbTab, vbBinaryCompare)
+        If 切れ目 = 0 Then 切れ目 = Len(知らせ) + 1
+        一つ = Left$(知らせ, 切れ目 - 1): 知らせ = Mid$(知らせ, 切れ目 + 1)
+        名 = LCase$(Mid$(一つ, 2))
+        If InStr(1, 選択中, "|" & 名 & "|", vbBinaryCompare) = 0 Then
+            選択中 = 選択中 & "|" & 名 & "|"
+            押しも = (Left$(一つ, 1) = "1")
+            TB_知らせを取る = True
+            Exit Function
+        End If
+    Loop
+End Function
+
+' 開いているあいだに外から書いた分を、出来事を待たずに画面へ出す
+Public Sub TB_差分を届ける(ByRef 状 As TB_状型, ByVal 窓口 As String)
+    If 状.差分 Is Nothing Then Exit Sub
+    If 状.差分.Count = 0 Then Exit Sub
+    If 差分を送る(窓口, 状.差分) Then Set 状.差分 = TB_辞書()
+End Sub
+
+' Hide したフォームをもう一度開くとき、今の中身を画面へ出し直すための差分。返すのは、隠した後に書かれた分（TB_差分を重ねる で最後に重ねる）
+Public Function TB_差分を作り直す(ByRef 状 As TB_状型, ByVal 窓口 As String) As Object
+    Dim 鍵 As Variant, 点 As Double
+    Set TB_差分を作り直す = 状.差分
+    Set 状.差分 = TB_辞書()
+    For Each 鍵 In 状.変えた.Keys: 状.差分(鍵) = 状.変えた(鍵): Next 鍵
+    If 窓の位置を読む(窓口, False, 点) Then 状.差分("__left") = CStr(点)
+    If 窓の位置を読む(窓口, True, 点) Then 状.差分("__top") = CStr(点)
+    For Each 鍵 In 状.値.Keys: 状.差分(鍵) = 状.値(鍵): Next 鍵
+End Function
+
+Public Sub TB_一覧を出し直す(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByVal 選び As Long, ByVal 箱か As Boolean)
+    状.差分(名 & ".__list") = 並び
+    If 選び < 0 And Not 箱か Then Exit Sub      ' コンボは、選んでいなければ打った字のほうを出す
+    状.差分(名 & ".__idx") = CStr(選び)
+    If 状.差分.Exists(名) Then 状.差分.Remove 名
+End Sub
+
+Public Sub TB_差分を重ねる(ByRef 状 As TB_状型, ByVal 後 As Object)
+    Dim 鍵 As Variant
+    For Each 鍵 In 後.Keys: 状.差分(鍵) = 後(鍵): Next 鍵
+End Sub
+
+' ---- 値 ----
+Public Function TB_文字(ByRef 状 As TB_状型, ByVal 名 As String) As String
+    If 状.値.Exists(名) Then TB_文字 = CStr(状.値(名))
+End Function
+
+Public Sub TB_値書く(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 値 As String)
+    状.値(名) = 値
+    If 状.差分.Exists(名 & ".__idx") Then 状.差分.Remove 名 & ".__idx"
+    状.差分(名) = 値
+    If InStr(1, 状.残す, "|" & LCase$(名) & "|", vbBinaryCompare) > 0 Then 設定を書く ThisWorkbook, 状.元, 名, 値
+End Sub
+
+' ブックに残してある設定を読み、画面にも出す（画面の初めの値で上書きされないように差分へも入れる）
+Public Sub TB_保存値復元(ByRef 状 As TB_状型, ByVal 名 As String)
+    Dim 保存値 As String
+    If Not 設定を読む(ThisWorkbook, 状.元, 名, 保存値) Then Exit Sub
+    状.値(名) = 保存値
+    状.差分(名) = 保存値
+End Sub
+
+Public Function TB_欄書く(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 値 As String) As String
+    Dim 旧 As String
+    旧 = TB_文字(状, 名)
+    TB_値書く 状, 名, 値
+    If 旧 <> 値 Then TB_欄書く = "1" & 名
+End Function
+
+Public Function TB_動的値書く(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 値 As Variant) As String
+    If VarType(値) = vbBoolean Then
+        TB_動的値書く = TB_欄書く(状, 名, IIf(CBool(値), "1", "0"))
+    ElseIf IsNull(値) Or IsEmpty(値) Then
+        TB_動的値書く = TB_欄書く(状, 名, "")
+    Else
+        TB_動的値書く = TB_欄書く(状, 名, CStr(値))
+    End If
+End Function
+
+Public Function TB_択一書く(ByRef 状 As TB_状型, ByVal 群 As String, ByVal 名 As String, ByVal 入れるか As Boolean) As String
+    Dim 旧 As String, 先 As String
+    旧 = TB_文字(状, 群)
+    If 入れるか = (旧 = 名) Then Exit Function
+    TB_値書く 状, 群, IIf(入れるか, 名, "")
+    If Len(旧) > 0 And 旧 <> 名 Then 先 = "0" & 旧 & vbTab
+    TB_択一書く = 先 & "1" & 名
+End Function
+
+' 一覧の Clear で、選んでいた字も消える
+Public Function TB_欄を空に(ByRef 状 As TB_状型, ByVal 名 As String) As String
+    If 状.差分.Exists(名) Then 状.差分.Remove 名
+    If Len(TB_文字(状, 名)) = 0 Then Exit Function
+    状.値(名) = ""
+    TB_欄を空に = "0" & 名
+End Function
+
+' ---- 一覧（ListBox・ComboBox）。並び・選び はフォームの側の変数をそのまま受ける ----
+Public Function TB_一覧を空に(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByRef 選び As Long) As String
+    並び = Array(): 選び = -1
+    状.差分(名 & ".__list") = Array()
+    状.差分(名 & ".__idx") = "-1"
+    TB_一覧を空に = TB_欄を空に(状, 名)
+End Function
+
+Public Function TB_選択設定(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByRef 選び As Long, ByVal 新位置 As Long) As String
+    Dim 旧位置 As Long, 旧 As String
+    旧位置 = 選び: 旧 = TB_文字(状, 名)
+    選び = 新位置
+    If 状.差分.Exists(名) Then 状.差分.Remove 名
+    状.差分(名 & ".__idx") = CStr(新位置)
+    If 新位置 >= 0 Then 状.値(名) = TB_列を読む(並び, 新位置, 0) Else 状.値(名) = ""
+    If 旧位置 = 新位置 And 旧 = TB_文字(状, 名) Then Exit Function
+    TB_選択設定 = IIf(新位置 >= 0, "1", "0") & 名
+End Function
+
+Public Function TB_欄選ぶ(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByRef 選び As Long, ByVal 値 As String) As String
+    Dim 旧 As String, 旧位置 As Long
+    旧 = TB_文字(状, 名): 旧位置 = 選び
+    TB_値書く 状, 名, 値
+    選び = TB_位置(並び, 値)
+    If 旧 <> 値 Or 旧位置 <> 選び Then TB_欄選ぶ = IIf(選び >= 0, "1", "0") & 名
+End Function
+
+Public Function TB_行を外す(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByRef 選び As Long, ByVal 位置 As Long) As String
+    If 位置 < 0 Or 位置 >= TB_件数(並び) Then Exit Function
+    並び = TB_外す(並び, 位置)
+    If 位置 = 選び Then
+        選び = -1
+    ElseIf 位置 < 選び Then
+        選び = 選び - 1
+    End If
+    状.差分(名 & ".__list") = 並び
+    状.差分(名 & ".__idx") = CStr(選び)
+    If 選び < 0 Then TB_行を外す = TB_欄を空に(状, 名)
+End Function
+
+Public Function TB_一覧へ書く(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 箱か As Boolean, ByRef 並び As Variant, ByRef 選び As Long, ByVal 性質 As String, ByVal 値 As Variant, ByVal 行 As Long, ByVal 列 As Long) As String
+    Select Case LCase$(性質)
+        Case "additem": 並び = TB_足す(並び, 値, 行): 状.差分(名 & ".__list") = 並び
+        Case "removeitem": TB_一覧へ書く = TB_行を外す(状, 名, 並び, 選び, CLng(値))
+        Case "clear": TB_一覧へ書く = TB_一覧を空に(状, 名, 並び, 選び)
+        Case "list"
+            If 行 < 0 Then 並び = TB_配列化(値) Else TB_列を置く 並び, 行, 列, 値
+            状.差分(名 & ".__list") = 並び
+        Case "listindex": TB_一覧へ書く = TB_選択設定(状, 名, 並び, 選び, CLng(値))
+        Case "selected": If CBool(値) Then TB_一覧へ書く = TB_選択設定(状, 名, 並び, 選び, 行)
+        Case Else
+            If 箱か Then
+                TB_一覧へ書く = TB_選択設定(状, 名, 並び, 選び, TB_位置(並び, CStr(値)))
+            Else
+                TB_一覧へ書く = TB_欄選ぶ(状, 名, 並び, 選び, CStr(値))
+            End If
+    End Select
+End Function
+
+Public Function TB_一覧から読む(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 箱か As Boolean, ByRef 並び As Variant, ByVal 選び As Long, ByVal 性質 As String, ByVal 行 As Long, ByVal 列 As Long) As Variant
+    Select Case LCase$(性質)
+        Case "listcount": TB_一覧から読む = TB_件数(並び)
+        Case "listindex": TB_一覧から読む = 選び
+        Case "list": If 行 < 0 Then TB_一覧から読む = 並び Else TB_一覧から読む = TB_列を読む(並び, 行, 列)
+        Case "selected": TB_一覧から読む = (選び = 行)
+        Case Else: If 箱か Then TB_一覧から読む = TB_列を読む(並び, 選び, 0) Else TB_一覧から読む = TB_文字(状, 名)
+    End Select
+End Function
+
+Public Function TB_件数(ByRef 並び As Variant) As Long
+    On Error GoTo 空
+    If IsArray(並び) Then TB_件数 = UBound(並び) - LBound(並び) + 1
+空:
+End Function
+
+Public Function TB_配列化(ByVal 元 As Variant) As Variant
+    Dim 出() As Variant, r As Long, c As Long, r1 As Long, r2 As Long, c1 As Long, c2 As Long, 行文 As String
+    On Error GoTo 単一
+    If Not IsArray(元) Then TB_配列化 = Array(CStr(元)): Exit Function
+    c1 = LBound(元, 2): c2 = UBound(元, 2)
+    r1 = LBound(元, 1): r2 = UBound(元, 1)
+    ReDim 出(0 To r2 - r1)
+    For r = r1 To r2
+        行文 = CStr(元(r, c1) & "")
+        For c = c1 + 1 To c2: 行文 = 行文 & vbTab & CStr(元(r, c) & ""): Next c
+        出(r - r1) = 行文
+    Next r
+    TB_配列化 = 出
+    Exit Function
+単一:
+    On Error GoTo 空へ
+    r1 = LBound(元): r2 = UBound(元)
+    If r2 < r1 Then TB_配列化 = Array(): Exit Function
+    ReDim 出(0 To r2 - r1)
+    For r = r1 To r2: 出(r - r1) = CStr(元(r) & ""): Next r
+    TB_配列化 = 出
+    Exit Function
+空へ:
+    TB_配列化 = Array()
+End Function
+
+Public Function TB_足す(ByRef 並び As Variant, ByVal 値 As Variant, Optional ByVal 挿入位置 As Long = -1) As Variant
+    Dim 数 As Long, 出() As Variant, 添 As Long, 先 As Long
+    数 = TB_件数(並び)
+    ReDim 出(0 To 数)
+    If 挿入位置 >= 0 And 挿入位置 < 数 Then
+        For 添 = 0 To 数 - 1
+            If 添 = 挿入位置 Then 出(先) = CStr(値): 先 = 先 + 1
+            出(先) = 並び(添): 先 = 先 + 1
+        Next 添
+    Else
+        For 添 = 0 To 数 - 1: 出(添) = 並び(添): Next 添
+        出(数) = CStr(値)
+    End If
+    TB_足す = 出
+End Function
+
+Public Function TB_外す(ByRef 並び As Variant, ByVal 位置 As Long) As Variant
+    Dim 数 As Long, 出() As Variant, 添 As Long, 先 As Long
+    数 = TB_件数(並び)
+    If 位置 < 0 Or 位置 >= 数 Then TB_外す = 並び: Exit Function
+    If 数 <= 1 Then TB_外す = Array(): Exit Function
+    ReDim 出(0 To 数 - 2)
+    For 添 = 0 To 数 - 1
+        If 添 <> 位置 Then 出(先) = 並び(添): 先 = 先 + 1
+    Next 添
+    TB_外す = 出
+End Function
+
+Public Sub TB_列を置く(ByRef 並び As Variant, ByVal 行 As Long, ByVal 列 As Long, ByVal 値 As Variant)
+    Dim 部() As String
+    If 行 < 0 Or 行 >= TB_件数(並び) Or 列 < 0 Then Exit Sub
+    部 = Split(CStr(並び(行)), vbTab)
+    If UBound(部) < 列 Then ReDim Preserve 部(0 To 列)
+    部(列) = CStr(値)
+    並び(行) = Join(部, vbTab)
+End Sub
+
+Public Function TB_列を読む(ByRef 並び As Variant, ByVal 行 As Long, ByVal 列 As Long) As String
+    Dim 部() As String
+    If 行 < 0 Or 行 >= TB_件数(並び) Or 列 < 0 Then Exit Function
+    部 = Split(CStr(並び(行)), vbTab)
+    If 列 <= UBound(部) Then TB_列を読む = 部(列)
+End Function
+
+Public Function TB_位置(ByRef 並び As Variant, ByVal 探す As String) As Long
+    Dim 添 As Long
+    TB_位置 = -1
+    For 添 = 0 To TB_件数(並び) - 1
+        If TB_列を読む(並び, 添, 0) = 探す Then TB_位置 = 添: Exit Function
+    Next 添
+End Function
+
+' ---- 頁（MultiPage・TabStrip） ----
+Public Function TB_頁番号(ByRef 頁名 As Variant, ByVal 鍵 As Variant) As Long
+    Dim 添 As Long
+    If VarType(鍵) <> vbString Then TB_頁番号 = CLng(鍵): Exit Function
+    For 添 = 0 To TB_件数(頁名) - 1
+        If StrComp(CStr(頁名(添)), CStr(鍵), vbTextCompare) = 0 Then TB_頁番号 = 添: Exit Function
+    Next 添
+    If IsNumeric(鍵) Then TB_頁番号 = CLng(鍵)
+End Function
+
+Public Function TB_頁名読む(ByRef 頁名 As Variant, ByVal 鍵 As Variant) As String
+    Dim 番 As Long: 番 = TB_頁番号(頁名, 鍵)
+    If 番 >= 0 And 番 < TB_件数(頁名) Then TB_頁名読む = CStr(頁名(番))
+End Function
+
+Public Function TB_頁題読む(ByRef 頁名 As Variant, ByRef 頁題 As Variant, ByVal 鍵 As Variant) As String
+    Dim 番 As Long: 番 = TB_頁番号(頁名, 鍵)
+    If 番 >= 0 And 番 < TB_件数(頁題) Then TB_頁題読む = CStr(頁題(番))
+End Function
+
+Public Sub TB_頁題書く(ByRef 頁名 As Variant, ByRef 頁題 As Variant, ByVal 鍵 As Variant, ByVal 新題 As String)
+    Dim 番 As Long: 番 = TB_頁番号(頁名, 鍵)
+    If 番 >= 0 And 番 < TB_件数(頁題) Then 頁題(番) = 新題
+End Sub
+
+Public Sub TB_頁を足す(ByRef 頁名 As Variant, ByRef 頁題 As Variant, ByVal 名 As String, ByVal 題 As String)
+    頁名 = TB_足す(頁名, 名)
+    頁題 = TB_足す(頁題, 題)
+End Sub
+
+' ---- 性質（色・大きさ・使える使えない・題・窓の位置） ----
+Public Function TB_性質読む(ByRef 状 As TB_状型, ByVal 鍵 As String) As String
+    If 状.性質.Exists(鍵) Then TB_性質読む = CStr(状.性質(鍵))
+End Function
+
+Public Sub TB_性質書く(ByRef 状 As TB_状型, ByVal 鍵 As String, ByVal 値 As String)
+    状.性質(鍵) = 値
+    状.差分(鍵) = 値
+    状.変えた(鍵) = 値
+End Sub
+
+Public Sub TB_窓幅設定(ByRef 状 As TB_状型, ByVal 外幅pt As Double, ByVal 枠差pt As Double)
+    Dim 内pt As Double
+    内pt = 外幅pt - 枠差pt: If 内pt < 60# Then 内pt = 60#
+    状.性質("_form.Width") = CStr(外幅pt)
+    状.性質("_form.InsideWidth") = CStr(内pt)
+    状.差分("__resize_w") = CStr(CLng(内pt * 4# / 3#) + 状.余白)
+    状.変えた("__resize_w") = 状.差分("__resize_w")
+End Sub
+
+Public Sub TB_窓高設定(ByRef 状 As TB_状型, ByVal 外高pt As Double, ByVal 枠差pt As Double)
+    Dim 内pt As Double
+    内pt = 外高pt - 枠差pt: If 内pt < 40# Then 内pt = 40#
+    状.性質("_form.Height") = CStr(外高pt)
+    状.性質("_form.InsideHeight") = CStr(内pt)
+    状.差分("__resize_h") = CStr(CLng(内pt * 4# / 3#) + 状.余白)
+    状.変えた("__resize_h") = 状.差分("__resize_h")
+End Sub
+
+' フォームの Left / Top（ポイント）。書けばそこに出し、読めば窓が今ある所を答える
+Public Sub TB_位置書く(ByRef 状 As TB_状型, ByVal 辺 As String, ByVal 点 As Double)
+    辺 = LCase$(辺)
+    状.性質("_form." & 辺) = CStr(点)
+    状.差分("__" & 辺) = CStr(点)
+    状.変えた("__" & 辺) = CStr(点)
+End Sub
+
+Public Function TB_位置読む(ByRef 状 As TB_状型, ByVal 窓口 As String, ByVal 辺 As String) As Double
+    Dim 点 As Double
+    辺 = LCase$(辺)
+    点 = CDbl(Val(TB_性質読む(状, "_form." & 辺)))
+    If Not 状.差分.Exists("__" & 辺) Then 窓の位置を読む 窓口, (辺 = "top"), 点
+    TB_位置読む = 点
+End Function
+
+' 外（標準モジュール・別のフォーム）から「フォーム.部品.性質 = 値」と書かれた分。値そのもの（Value・List 等）なら False を返し、フォームの側が部品の種類で分ける
+Public Function TB_性質を渡す(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 性質 As String, ByVal 値 As Variant, ByVal 枠幅 As Double, ByVal 枠高 As Double) As Boolean
+    TB_性質を渡す = True
+    If Len(名) = 0 Then
+        Select Case LCase$(性質)
+            Case "caption": TB_性質書く 状, "__caption", CStr(値)
+            Case "width": TB_窓幅設定 状, CDbl(値), 枠幅
+            Case "insidewidth": TB_窓幅設定 状, CDbl(値) + 枠幅, 枠幅
+            Case "height": TB_窓高設定 状, CDbl(値), 枠高
+            Case "insideheight": TB_窓高設定 状, CDbl(値) + 枠高, 枠高
+            Case "left", "top": TB_位置書く 状, 性質, CDbl(値)
+        End Select
+        Exit Function
+    End If
+    Select Case LCase$(性質)
+        Case "setfocus": 状.差分("__focus") = 名
+        Case "imemode": 状.差分("__ime") = TB_IME文字(CLng(値))
+        Case "backcolor", "forecolor": TB_性質書く 状, 名 & "." & 性質, TB_色文字(CLng(値))
+        Case "enabled", "visible", "locked", "font.bold", "font.italic": TB_性質書く 状, 名 & "." & 性質, IIf(CBool(値), "1", "0")
+        Case "caption", "tag", "left", "top", "width", "height", "font.size", "font.name": TB_性質書く 状, 名 & "." & 性質, CStr(値)
+        Case Else: TB_性質を渡す = False
+    End Select
+End Function
+
+' 外から「フォーム.部品.性質」と読まれた分。値そのものなら False を返す
+Public Function TB_性質を答える(ByRef 状 As TB_状型, ByVal 窓口 As String, ByVal 名 As String, ByVal 性質 As String, ByRef 答 As Variant) As Boolean
+    TB_性質を答える = True
+    If Len(名) = 0 Then
+        Select Case LCase$(性質)
+            Case "caption": 答 = TB_性質読む(状, "__caption")
+            Case "left", "top": 答 = TB_位置読む(状, 窓口, 性質)
+            Case Else: 答 = CDbl(Val(TB_性質読む(状, "_form." & 性質)))
+        End Select
+        Exit Function
+    End If
+    Select Case LCase$(性質)
+        Case "enabled", "visible", "locked", "font.bold", "font.italic": 答 = (TB_性質読む(状, 名 & "." & 性質) = "1")
+        Case "left", "top", "width", "height", "font.size": 答 = CDbl(Val(TB_性質読む(状, 名 & "." & 性質)))
+        Case "caption", "tag", "backcolor", "forecolor", "font.name": 答 = TB_性質読む(状, 名 & "." & 性質)
+        Case Else: TB_性質を答える = False
+    End Select
+End Function
+
+Public Function TB_色文字(ByVal 色 As Long) As String
+    Dim 赤 As Long, 緑 As Long, 青 As Long
+    If 色 < 0 Then
+        Select Case (色 And &HFF&)
+            Case &H2: TB_色文字 = "#99b4d1"
+            Case &H3: TB_色文字 = "#bfcddb"
+            Case &H5, &HE, &H14: TB_色文字 = "#ffffff"
+            Case &H8, &H7, &H12: TB_色文字 = "#000000"
+            Case &HD: TB_色文字 = "#0078d4"
+            Case &H10: TB_色文字 = "#a0a0a0"
+            Case &H11: TB_色文字 = "#6d6d6d"
+            Case &H16: TB_色文字 = "#e3e3e3"
+            Case Else: TB_色文字 = "#f0f0f0"
+        End Select
+        Exit Function
+    End If
+    赤 = 色 And &HFF&
+    緑 = (色 \ &H100&) And &HFF&
+    青 = (色 \ &H10000) And &HFF&
+    TB_色文字 = "#" & Right$("0" & Hex$(赤), 2) & Right$("0" & Hex$(緑), 2) & Right$("0" & Hex$(青), 2)
+End Function
+
+Public Function TB_IME文字(ByVal 値 As Long) As String
+    Select Case 値
+        Case 1: TB_IME文字 = "on"
+        Case 2, 3, 8: TB_IME文字 = "off"
+        Case 4: TB_IME文字 = "hiragana"
+        Case 5: TB_IME文字 = "katakana"
+        Case 6: TB_IME文字 = "katakanahalf"
+        Case 7: TB_IME文字 = "alphafull"
+    End Select
 End Function
 '''
 

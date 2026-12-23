@@ -3147,19 +3147,19 @@ def _translate_stmt(stmt, ctx):
         fp = m_fprop.group(1).lower()
         rhs = _translate_expr(m_fprop.group(2), ctx)
         if fp == 'caption':
-            return lead + f'TB_性質書く "__caption", CStr({rhs})'
+            return lead + f'TB_性質書く TB_状, "__caption", CStr({rhs})'
         if fp in ('width', 'insidewidth'):
             dw = round(float(ctx['width']) - float(ctx['inside_width']), 2)
             if fp == 'width':
-                return lead + f'TB_窓幅設定 CDbl({rhs}), {dw}'
-            return lead + f'TB_窓幅設定 CDbl({rhs}) + {dw}, {dw}'
+                return lead + f'TB_窓幅設定 TB_状, CDbl({rhs}), {dw}'
+            return lead + f'TB_窓幅設定 TB_状, CDbl({rhs}) + {dw}, {dw}'
         if fp in ('height', 'insideheight'):
             dh = round(float(ctx['height']) - float(ctx['inside_height']), 2)
             if fp == 'height':
-                return lead + f'TB_窓高設定 CDbl({rhs}), {dh}'
-            return lead + f'TB_窓高設定 CDbl({rhs}) + {dh}, {dh}'
+                return lead + f'TB_窓高設定 TB_状, CDbl({rhs}), {dh}'
+            return lead + f'TB_窓高設定 TB_状, CDbl({rhs}) + {dh}, {dh}'
         if fp in ('left', 'top'):
-            return lead + f'TB_位置書く "{fp.capitalize()}", CDbl({rhs})'
+            return lead + f'TB_位置書く TB_状, "{fp.capitalize()}", CDbl({rhs})'
         return lead + f"' [Turbo] フォーム位置 ({m_fprop.group(1)}) は親 Excel 中央に自動配置"
 
     # 3. Set var = Me.Controls(expr) （コントロール変数エイリアス: F_Calendar の Set btn = Me.Controls("btnDate" & i) 等）
@@ -3179,7 +3179,7 @@ def _translate_stmt(stmt, ctx):
             after_c = s[cp + 1:]
             if re.fullmatch(r'(?i)\s*\.\s*SetFocus\s*', after_c):
                 nm_ex = _translate_expr(s[op + 1:cp].strip(), ctx)
-                return lead + f'TB_差分("__focus") = CStr({nm_ex})'
+                return lead + f'TB_状.差分("__focus") = CStr({nm_ex})'
             m_dp = re.match(rf'(?i)^\s*\.\s*{_DYN_PROP_RX}\s*=\s*(.+)$', after_c)
             if m_dp:
                 nm_ex = _translate_expr(s[op + 1:cp].strip(), ctx)
@@ -3189,7 +3189,7 @@ def _translate_stmt(stmt, ctx):
 
     m_al_sf = re.match(r'(?i)^(\w+)\s*\.\s*SetFocus\s*$', s)
     if m_al_sf and m_al_sf.group(1).lower() in ctx['aliases']:
-        return lead + f'TB_差分("__focus") = CStr({m_al_sf.group(1)})'
+        return lead + f'TB_状.差分("__focus") = CStr({m_al_sf.group(1)})'
 
     m_al = re.match(rf'(?i)^(\w+)\s*\.\s*{_DYN_PROP_RX}\s*=\s*(.+)$', s)
     if m_al and m_al.group(1).lower() in ctx['aliases']:
@@ -3213,18 +3213,18 @@ def _translate_stmt(stmt, ctx):
             rest = m_ctl.group(2).strip()
 
             if re.fullmatch(r'(?i)\.\s*SetFocus', rest):
-                return lead + f'TB_差分("__focus") = "{name}"'
+                return lead + f'TB_状.差分("__focus") = "{name}"'
 
             m_ime = re.match(r'(?i)^\.\s*IMEMode\s*=\s*(.+)$', rest)
             if m_ime:
                 rhs = _translate_expr(m_ime.group(1), ctx)
-                return lead + f'TB_差分("__ime") = TB_IME文字({rhs})'
+                return lead + f'TB_状.差分("__ime") = TB_IME文字({rhs})'
 
             m_sel = re.match(r'(?i)^\.\s*(SelStart|SelLength)\s*=\s*(.+)$', rest)
             if m_sel:
                 rhs = _translate_expr(m_sel.group(2), ctx)
                 k = '__selstart' if m_sel.group(1).lower() == 'selstart' else '__sellength'
-                return lead + f'TB_差分("__sel") = "{name}": TB_差分("{k}") = CStr({rhs})'
+                return lead + f'TB_状.差分("__sel") = "{name}": TB_状.差分("{k}") = CStr({rhs})'
 
             if re.match(r'(?i)^\.\s*(CurLine|SelText)\s*=', rest):
                 return lead + f"' [Turbo省略] {s}"
@@ -3234,7 +3234,7 @@ def _translate_stmt(stmt, ctx):
                 m_tclr = re.fullmatch(r'(?i)\.\s*(?:Tabs|Pages)\s*\.\s*Clear', rest)
                 if m_tclr:
                     ctx['use_pages'].add(name)
-                    return lead + f'{name}_頁名 = Array(): {name}_頁題 = Array(): TB_差分("{name}.__tabs") = {name}_頁題'
+                    return lead + f'{name}_頁名 = Array(): {name}_頁題 = Array(): TB_状.差分("{name}.__tabs") = {name}_頁題'
                 m_tadd = re.match(r'(?i)^\.\s*(?:Tabs|Pages)\s*\.\s*Add\b\s*(.*)$', rest)
                 if m_tadd:
                     ctx['use_pages'].add(name)
@@ -3244,18 +3244,18 @@ def _translate_stmt(stmt, ctx):
                     args = [x.strip() for x in _split_top_sep(raw_a, ',') if x.strip()]
                     nm_a = _translate_expr(args[0], ctx) if args else '""'
                     cp_a = _translate_expr(args[1], ctx) if len(args) >= 2 else nm_a
-                    return lead + f'TB_頁を足す {name}_頁名, {name}_頁題, CStr({nm_a}), CStr({cp_a}): TB_差分("{name}.__tabs") = {name}_頁題'
+                    return lead + f'TB_頁を足す {name}_頁名, {name}_頁題, CStr({nm_a}), CStr({cp_a}): TB_状.差分("{name}.__tabs") = {name}_頁題'
                 m_tcap = re.match(r'(?i)^\.\s*(?:Tabs|Pages)\s*\((.+)\)\s*\.\s*Caption\s*=\s*(.+)$', rest)
                 if m_tcap:
                     ctx['use_pages'].add(name)
                     k_ex = _translate_expr(m_tcap.group(1).strip(), ctx)
                     v_ex = _translate_expr(m_tcap.group(2).strip(), ctx)
-                    return lead + f'TB_頁題書く {name}_頁名, {name}_頁題, {k_ex}, CStr({v_ex}): TB_差分("{name}.__tabs") = {name}_頁題'
+                    return lead + f'TB_頁題書く {name}_頁名, {name}_頁題, {k_ex}, CStr({v_ex}): TB_状.差分("{name}.__tabs") = {name}_頁題'
 
             # ListBox / ComboBox 専用メソッド
             if kind in ('ListBox', 'ComboBox'):
                 if re.fullmatch(r'(?i)\.\s*Clear', rest):
-                    return lead + f'{name}_並び = Array(): {name}_選び = -1: TB_差分("{name}.__list") = Array(): TB_差分("{name}.__idx") = "-1": TB_欄を空に "{name}"'
+                    return lead + f'TB_変わった TB_一覧を空に(TB_状, "{name}", {name}_並び, {name}_選び)'
                 m_add = re.match(r'(?i)^\.\s*AddItem\s+(.+)$', rest)
                 if m_add:
                     raw_arg = m_add.group(1).strip()
@@ -3265,12 +3265,12 @@ def _translate_stmt(stmt, ctx):
                     arg0 = _translate_expr(add_parts[0].strip(), ctx)
                     if len(add_parts) >= 2 and add_parts[1].strip():
                         arg1 = _translate_expr(add_parts[1].strip(), ctx)
-                        return lead + f'{name}_並び = TB_足す({name}_並び, {arg0}, {arg1}): TB_差分("{name}.__list") = {name}_並び'
-                    return lead + f'{name}_並び = TB_足す({name}_並び, {arg0}): TB_差分("{name}.__list") = {name}_並び'
+                        return lead + f'{name}_並び = TB_足す({name}_並び, {arg0}, {arg1}): TB_状.差分("{name}.__list") = {name}_並び'
+                    return lead + f'{name}_並び = TB_足す({name}_並び, {arg0}): TB_状.差分("{name}.__list") = {name}_並び'
                 m_rem = re.match(r'(?i)^\.\s*RemoveItem\s+(.+)$', rest)
                 if m_rem:
                     arg = _translate_expr(m_rem.group(1), ctx)
-                    return lead + f'TB_行を外す {name}_並び, {name}_選び, {arg}, "{name}"'
+                    return lead + f'TB_変わった TB_行を外す(TB_状, "{name}", {name}_並び, {name}_選び, {arg})'
                 m_list_head = re.match(r'(?i)^\.\s*List\s*\(', rest)
                 if m_list_head:
                     open_p = m_list_head.end() - 1
@@ -3284,23 +3284,23 @@ def _translate_stmt(stmt, ctx):
                             if len(l_args) == 2:
                                 r_ex = _translate_expr(l_args[0].strip(), ctx)
                                 c_ex = _translate_expr(l_args[1].strip(), ctx)
-                                return lead + f'TB_列を置く {name}_並び, {r_ex}, {c_ex}, {v_ex}: TB_差分("{name}.__list") = {name}_並び'
+                                return lead + f'TB_列を置く {name}_並び, {r_ex}, {c_ex}, {v_ex}: TB_状.差分("{name}.__list") = {name}_並び'
                             if len(l_args) == 1:
                                 r_ex = _translate_expr(l_args[0].strip(), ctx)
-                                return lead + f'TB_列を置く {name}_並び, {r_ex}, 0, {v_ex}: TB_差分("{name}.__list") = {name}_並び'
+                                return lead + f'TB_列を置く {name}_並び, {r_ex}, 0, {v_ex}: TB_状.差分("{name}.__list") = {name}_並び'
                 m_list_all = re.match(r'(?i)^\.\s*List\s*=\s*(.+)$', rest)
                 if m_list_all:
                     rhs = _translate_expr(m_list_all.group(1).strip(), ctx)
-                    return lead + f'{name}_並び = TB_配列化({rhs}): TB_差分("{name}.__list") = {name}_並び'
+                    return lead + f'{name}_並び = TB_配列化({rhs}): TB_状.差分("{name}.__list") = {name}_並び'
                 m_idx = re.match(r'(?i)^\.\s*ListIndex\s*=\s*(.+)$', rest)
                 if m_idx:
                     rhs = _translate_expr(m_idx.group(1), ctx)
-                    return lead + f'TB_選択設定 "{name}", {name}_選び, {rhs}'
+                    return lead + f'TB_変わった TB_選択設定(TB_状, "{name}", {name}_並び, {name}_選び, {rhs})'
                 m_seli = re.match(r'(?i)^\.\s*Selected\s*\((.+)\)\s*=\s*(.+)$', rest)
                 if m_seli:
                     idx_ex = _translate_expr(m_seli.group(1), ctx)
                     val_ex = _translate_expr(m_seli.group(2), ctx)
-                    return lead + f'If CBool({val_ex}) Then TB_選択設定 "{name}", {name}_選び, {idx_ex}'
+                    return lead + f'If CBool({val_ex}) Then TB_変わった TB_選択設定(TB_状, "{name}", {name}_並び, {name}_選び, {idx_ex})'
 
             # 共通プロパティへの代入
             m_prop = re.match(rf'(?i)^\.\s*{_PROP_RX}\s*=\s*(.+)$', rest)
@@ -3314,26 +3314,26 @@ def _translate_stmt(stmt, ctx):
             if m_val:
                 rhs = _translate_expr(m_val.group(1), ctx)
                 if kind == 'ListBox':
-                    return lead + f'TB_選択設定 "{name}", {name}_選び, TB_位置({name}_並び, CStr({rhs}))'
+                    return lead + f'TB_変わった TB_選択設定(TB_状, "{name}", {name}_並び, {name}_選び, TB_位置({name}_並び, CStr({rhs})))'
                 has_ev = name in ctx.get('event_ctls', ())
                 if kind == 'ComboBox':
                     if has_ev:
-                        return lead + f'TB_欄選ぶ "{name}", {name}_選び, {name}_並び, CStr({rhs})'
-                    return lead + f'TB_値書く "{name}", CStr({rhs}): {name}_選び = TB_位置({name}_並び, CStr({rhs}))'
-                w_ev = 'TB_欄書く' if has_ev else 'TB_値書く'
+                        return lead + f'TB_変わった TB_欄選ぶ(TB_状, "{name}", {name}_並び, {name}_選び, CStr({rhs}))'
+                    return lead + f'TB_値書く TB_状, "{name}", CStr({rhs}): {name}_選び = TB_位置({name}_並び, CStr({rhs}))'
+                w_ev, w_end = ('TB_変わった TB_欄書く(TB_状,', ')') if has_ev else ('TB_値書く TB_状,', '')
                 if kind == 'TextBox':
-                    return lead + f'{w_ev} "{name}", CStr({rhs})'
+                    return lead + f'{w_ev} "{name}", CStr({rhs}){w_end}'
                 if kind in ('CheckBox', 'ToggleButton'):
-                    return lead + f'{w_ev} "{name}", IIf({rhs}, "1", "0")'
+                    return lead + f'{w_ev} "{name}", IIf({rhs}, "1", "0"){w_end}'
                 if kind == 'OptionButton':
                     grp = ctx['groups'][name]
-                    return lead + f'TB_択一書く "{grp}", "{name}", CBool({rhs})'
+                    return lead + f'TB_変わった TB_択一書く(TB_状, "{grp}", "{name}", CBool({rhs}))'
                 if kind in ('MultiPage', 'TabStrip', 'SpinButton'):
                     if kind in ('MultiPage', 'TabStrip') and name in ctx.get('page_change_procs', ()):
                         return lead + f'TB_頁切替 "{name}", CStr({rhs})'
-                    return lead + f'{w_ev} "{name}", CStr({rhs})'
+                    return lead + f'{w_ev} "{name}", CStr({rhs}){w_end}'
                 if kind == 'Label':
-                    return lead + f'TB_性質書く "{name}.Caption", CStr({rhs})'
+                    return lead + f'TB_性質書く TB_状, "{name}.Caption", CStr({rhs})'
 
             # HTML では不要な表示補助プロパティ代入は無害化
             if re.match(r'(?i)^\.\s*(IntegralHeight|ScrollBars|ListWidth|ListRows|MultiLine|WordWrap|ColumnCount|ColumnWidths|TabStyle|Style|TextAlign|BackStyle|BorderStyle|BorderColor|SpecialEffect|EnterFieldBehavior|DropButtonStyle|PasswordChar|MultiSelect|ListStyle|MatchEntry|AutoSize|TabIndex|TabStop|ControlTipText|MousePointer)\s*=', rest):
@@ -3344,20 +3344,20 @@ def _translate_stmt(stmt, ctx):
 
 def _emit_static_prop_write(name, pn, rhs):
     if pn in ('BackColor', 'ForeColor'):
-        return f'TB_性質書く "{name}.{pn}", TB_色文字({rhs})'
+        return f'TB_性質書く TB_状, "{name}.{pn}", TB_色文字({rhs})'
     if pn in ('Enabled', 'Visible', 'Locked', 'Font.Bold', 'Font.Italic'):
-        return f'TB_性質書く "{name}.{pn}", IIf({rhs}, "1", "0")'
-    return f'TB_性質書く "{name}.{pn}", CStr({rhs})'
+        return f'TB_性質書く TB_状, "{name}.{pn}", IIf({rhs}, "1", "0")'
+    return f'TB_性質書く TB_状, "{name}.{pn}", CStr({rhs})'
 
 
 def _emit_dyn_prop_write(name_expr, pn, rhs):
     if pn.lower() in ('value', 'text'):
-        return f'TB_動的値書く {name_expr}, ({rhs})'
+        return f'TB_変わった TB_動的値書く(TB_状, {name_expr}, ({rhs}))'
     if pn in ('BackColor', 'ForeColor'):
-        return f'TB_性質書く {name_expr} & ".{pn}", TB_色文字({rhs})'
+        return f'TB_性質書く TB_状, {name_expr} & ".{pn}", TB_色文字({rhs})'
     if pn in ('Enabled', 'Visible', 'Locked', 'Font.Bold', 'Font.Italic'):
-        return f'TB_性質書く {name_expr} & ".{pn}", IIf({rhs}, "1", "0")'
-    return f'TB_性質書く {name_expr} & ".{pn}", CStr({rhs})'
+        return f'TB_性質書く TB_状, {name_expr} & ".{pn}", IIf({rhs}, "1", "0")'
+    return f'TB_性質書く TB_状, {name_expr} & ".{pn}", CStr({rhs})'
 
 
 def _translate_expr(expr, ctx):
@@ -3468,25 +3468,25 @@ def _translate_expr(expr, ctx):
         )
 
     # 3. Me.Caption / Me.Width / Me.Height / Me.InsideWidth / Me.InsideHeight / Me.Left / Me.Top
-    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Caption\b', 'TB_性質読む("__caption")', expr)
-    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Left\b', 'TB_位置読む("Left")', expr)
-    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Top\b', 'TB_位置読む("Top")', expr)
-    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*InsideWidth\b', 'CDbl(Val(TB_性質読む("_form.InsideWidth")))', expr)
-    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*InsideHeight\b', 'CDbl(Val(TB_性質読む("_form.InsideHeight")))', expr)
-    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Width\b', 'CDbl(Val(TB_性質読む("_form.Width")))', expr)
-    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Height\b', 'CDbl(Val(TB_性質読む("_form.Height")))', expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Caption\b', 'TB_性質読む(TB_状, "__caption")', expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Left\b', 'TB_位置読む(TB_状, TB_窓口名(), "Left")', expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Top\b', 'TB_位置読む(TB_状, TB_窓口名(), "Top")', expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*InsideWidth\b', 'CDbl(Val(TB_性質読む(TB_状, "_form.InsideWidth")))', expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*InsideHeight\b', 'CDbl(Val(TB_性質読む(TB_状, "_form.InsideHeight")))', expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Width\b', 'CDbl(Val(TB_性質読む(TB_状, "_form.Width")))', expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Height\b', 'CDbl(Val(TB_性質読む(TB_状, "_form.Height")))', expr)
 
     # 4. Me.Controls(expr).Prop および エイリアス変数.Prop（ネスト括弧対応・読み取り・Value/Text 対応）
     def _rep_dyn_prop(_m, arg_str, tm):
         nm_ex = _translate_expr(arg_str.strip(), ctx)
         pn = _norm_prop(tm.group(1))
         if pn.lower() in ('value', 'text'):
-            return f'TB_文字(CStr({nm_ex}))'
+            return f'TB_文字(TB_状, CStr({nm_ex}))'
         if pn in ('Enabled', 'Visible', 'Locked', 'Font.Bold', 'Font.Italic'):
-            return f'(TB_性質読む(CStr({nm_ex}) & ".{pn}") = "1")'
+            return f'(TB_性質読む(TB_状, CStr({nm_ex}) & ".{pn}") = "1")'
         if pn in ('Left', 'Top', 'Width', 'Height', 'Font.Size'):
-            return f'CDbl(Val(TB_性質読む(CStr({nm_ex}) & ".{pn}")))'
-        return f'TB_性質読む(CStr({nm_ex}) & ".{pn}")'
+            return f'CDbl(Val(TB_性質読む(TB_状, CStr({nm_ex}) & ".{pn}")))'
+        return f'TB_性質読む(TB_状, CStr({nm_ex}) & ".{pn}")'
 
     expr = _replace_paren_call(
         expr,
@@ -3501,12 +3501,12 @@ def _translate_expr(expr, ctx):
             vname = m.group(1)
             pn = _norm_prop(m.group(2))
             if pn.lower() in ('value', 'text'):
-                return f'TB_文字(CStr({vname}))'
+                return f'TB_文字(TB_状, CStr({vname}))'
             if pn in ('Enabled', 'Visible', 'Locked', 'Font.Bold', 'Font.Italic'):
-                return f'(TB_性質読む(CStr({vname}) & ".{pn}") = "1")'
+                return f'(TB_性質読む(TB_状, CStr({vname}) & ".{pn}") = "1")'
             if pn in ('Left', 'Top', 'Width', 'Height', 'Font.Size'):
-                return f'CDbl(Val(TB_性質読む(CStr({vname}) & ".{pn}")))'
-            return f'TB_性質読む(CStr({vname}) & ".{pn}")'
+                return f'CDbl(Val(TB_性質読む(TB_状, CStr({vname}) & ".{pn}")))'
+            return f'TB_性質読む(TB_状, CStr({vname}) & ".{pn}")'
         expr = re.sub(rf'(?i)(?<![\w.])({al_alt})\s*\.\s*{_DYN_PROP_RX}\b', _rep_al_prop, expr)
 
     if not names_alt:
@@ -3528,18 +3528,18 @@ def _translate_expr(expr, ctx):
             if kind == 'ListBox':
                 return f'TB_列を読む({name}_並び, {name}_選び, 0)'
             if kind in ('TextBox', 'ComboBox'):
-                return f'TB_文字("{name}")'
+                return f'TB_文字(TB_状, "{name}")'
             if kind in ('CheckBox', 'ToggleButton'):
-                return f'(TB_文字("{name}") = "1")'
+                return f'(TB_文字(TB_状, "{name}") = "1")'
             if kind == 'OptionButton':
-                return f'(TB_文字("{ctx["groups"][name]}") = "{name}")'
+                return f'(TB_文字(TB_状, "{ctx["groups"][name]}") = "{name}")'
             if kind in ('MultiPage', 'TabStrip', 'SpinButton'):
-                return f'CLng(Val(TB_文字("{name}")))'
+                return f'CLng(Val(TB_文字(TB_状, "{name}")))'
             if kind == 'Label':
-                return f'TB_性質読む("{name}.Caption")'
-            return f'TB_文字("{name}")'
+                return f'TB_性質読む(TB_状, "{name}.Caption")'
+            return f'TB_文字(TB_状, "{name}")'
         if prop == 'textlength':
-            return f'Len(TB_文字("{name}"))'
+            return f'Len(TB_文字(TB_状, "{name}"))'
         if prop in ('curline', 'selstart', 'sellength', 'imemode'):
             return '0'
         if prop == 'linecount':
@@ -3549,10 +3549,10 @@ def _translate_expr(expr, ctx):
         pn = _norm_prop(prop)
         if pn in _PROP_NAMES:
             if pn in ('Enabled', 'Visible', 'Locked', 'Font.Bold', 'Font.Italic'):
-                return f'(TB_性質読む("{name}.{pn}") = "1")'
+                return f'(TB_性質読む(TB_状, "{name}.{pn}") = "1")'
             if pn in ('Left', 'Top', 'Width', 'Height', 'Font.Size'):
-                return f'CDbl(Val(TB_性質読む("{name}.{pn}")))'
-            return f'TB_性質読む("{name}.{pn}")'
+                return f'CDbl(Val(TB_性質読む(TB_状, "{name}.{pn}")))'
+            return f'TB_性質読む(TB_状, "{name}.{pn}")'
         return m.group(0)
 
     expr = re.sub(
@@ -3568,17 +3568,17 @@ def _translate_expr(expr, ctx):
         name = ctx['canon'][raw_nm.lower()]
         kind = ctx['kinds'][name]
         if kind in ('TextBox', 'ComboBox'):
-            return f'TB_文字("{name}")'
+            return f'TB_文字(TB_状, "{name}")'
         if kind in ('CheckBox', 'ToggleButton'):
-            return f'(TB_文字("{name}") = "1")'
+            return f'(TB_文字(TB_状, "{name}") = "1")'
         if kind == 'OptionButton':
-            return f'(TB_文字("{ctx["groups"][name]}") = "{name}")'
+            return f'(TB_文字(TB_状, "{ctx["groups"][name]}") = "{name}")'
         if kind == 'ListBox':
             return f'TB_列を読む({name}_並び, {name}_選び, 0)'
         if kind in ('MultiPage', 'TabStrip', 'SpinButton'):
-            return f'CLng(Val(TB_文字("{name}")))'
+            return f'CLng(Val(TB_文字(TB_状, "{name}")))'
         if kind == 'Label':
-            return f'TB_性質読む("{name}.Caption")'
+            return f'TB_性質読む(TB_状, "{name}.Caption")'
         return m.group(0)
 
     expr = re.sub(
@@ -3783,8 +3783,8 @@ def _sanitize_decl(line, as_child=False, exposed=()):
     return _replace_msforms_consts(s)
 
 
-def _outside_access_lines(controls, kinds, groups, lists, page_ctls, page_chg_map, dw, dh):
-    """外から部品へ書く・読む公開の手と、隠したフォームを開き直すときの差分作り直し"""
+def _outside_access_lines(controls, kinds, groups, lists, page_chg_map, dw, dh):
+    """外から部品へ書く・読む公開の手（性質の読み書きは TurboWV2 の側。ここは部品の種類で分かれる所だけ）"""
     q = _vb_quote_flat
     by = {}
     for c in controls:
@@ -3800,134 +3800,55 @@ def _outside_access_lines(controls, kinds, groups, lists, page_ctls, page_chg_ma
         "' --- 外（標準モジュール・別のフォーム）から部品へ書く・読む（元の「フォーム.部品.性質」に当たる） ---",
         'Public Sub TB_部品へ書く(ByVal 名 As String, ByVal 性質 As String, ByVal 値 As Variant, Optional ByVal 行 As Long = -1, Optional ByVal 列 As Long = 0)',
         '    TB_準備',
-        '    If Len(名) = 0 Then',
-        '        Select Case LCase$(性質)',
-        '            Case "caption": TB_性質書く "__caption", CStr(値)',
-        f'            Case "width": TB_窓幅設定 CDbl(値), {dw}',
-        f'            Case "insidewidth": TB_窓幅設定 CDbl(値) + {dw}, {dw}',
-        f'            Case "height": TB_窓高設定 CDbl(値), {dh}',
-        f'            Case "insideheight": TB_窓高設定 CDbl(値) + {dh}, {dh}',
-        '            Case "left", "top": TB_位置書く 性質, CDbl(値)',
-        '        End Select',
-        '        TB_届ける',
-        '        Exit Sub',
-        '    End If',
-        '    Select Case LCase$(性質)',
-        '        Case "setfocus": TB_差分("__focus") = 名',
-        '        Case "imemode": TB_差分("__ime") = TB_IME文字(CLng(値))',
-        '        Case "backcolor", "forecolor": TB_性質書く 名 & "." & 性質, TB_色文字(CLng(値))',
-        '        Case "enabled", "visible", "locked", "font.bold", "font.italic": TB_性質書く 名 & "." & 性質, IIf(CBool(値), "1", "0")',
-        '        Case "caption", "tag", "left", "top", "width", "height", "font.size", "font.name": TB_性質書く 名 & "." & 性質, CStr(値)',
-        '        Case Else',
-        '            Select Case LCase$(名)',
+        f'    If Not TB_性質を渡す(TB_状, 名, 性質, 値, {dw}, {dh}) Then',
+        '        Select Case LCase$(名)',
     ]
     for n in lists:
-        out.append(f'                Case {q(n.lower())}: TB_一覧へ書く {q(n)}, {"True" if kinds[n] == "ListBox" else "False"}, {n}_並び, {n}_選び, 性質, 値, 行, 列')
+        out.append(f'            Case {q(n.lower())}: TB_変わった TB_一覧へ書く(TB_状, {q(n)}, {"True" if kinds[n] == "ListBox" else "False"}, {n}_並び, {n}_選び, 性質, 値, 行, 列)')
     for cs in cases(by.get('CheckBox', []) + by.get('ToggleButton', [])):
-        out.append(f'                Case {cs}: TB_欄書く 名, IIf(CBool(値), "1", "0")')
+        out.append(f'            Case {cs}: TB_変わった TB_欄書く(TB_状, 名, IIf(CBool(値), "1", "0"))')
     for n in by.get('OptionButton', []):
-        out.append(f'                Case {q(n.lower())}: TB_択一書く {q(groups[n])}, {q(n)}, CBool(値)')
+        out.append(f'            Case {q(n.lower())}: TB_変わった TB_択一書く(TB_状, {q(groups[n])}, {q(n)}, CBool(値))')
     for cs in cases(by.get('Label', [])):
-        out.append(f'                Case {cs}: TB_性質書く 名 & ".Caption", CStr(値)')
+        out.append(f'            Case {cs}: TB_性質書く TB_状, 名 & ".Caption", CStr(値)')
     for n in page_chg_map:
-        out.append(f'                Case {q(n.lower())}: TB_頁切替 {q(n)}, CStr(値)')
+        out.append(f'            Case {q(n.lower())}: TB_頁切替 {q(n)}, CStr(値)')
     out += [
-        '                Case Else: TB_欄書く 名, CStr(値)',
-        '            End Select',
-        '    End Select',
+        '            Case Else: TB_変わった TB_欄書く(TB_状, 名, CStr(値))',
+        '        End Select',
+        '    End If',
         '    TB_届ける',
         'End Sub',
         '',
         'Public Function TB_部品から読む(ByVal 名 As String, Optional ByVal 性質 As String = "Value", Optional ByVal 行 As Long = -1, Optional ByVal 列 As Long = 0) As Variant',
+        '    Dim 答 As Variant',
         '    TB_準備',
-        '    If Len(名) = 0 Then',
-        '        Select Case LCase$(性質)',
-        '            Case "caption": TB_部品から読む = TB_性質読む("__caption")',
-        '            Case "left", "top": TB_部品から読む = TB_位置読む(性質)',
-        '            Case Else: TB_部品から読む = CDbl(Val(TB_性質読む("_form." & 性質)))',
-        '        End Select',
-        '        Exit Function',
-        '    End If',
-        '    Select Case LCase$(性質)',
-        '        Case "enabled", "visible", "locked", "font.bold", "font.italic": TB_部品から読む = (TB_性質読む(名 & "." & 性質) = "1")',
-        '        Case "left", "top", "width", "height", "font.size": TB_部品から読む = CDbl(Val(TB_性質読む(名 & "." & 性質)))',
-        '        Case "caption", "tag", "backcolor", "forecolor", "font.name": TB_部品から読む = TB_性質読む(名 & "." & 性質)',
-        '        Case Else',
-        '            Select Case LCase$(名)',
+        '    If TB_性質を答える(TB_状, TB_窓口名(), 名, 性質, 答) Then TB_部品から読む = 答: Exit Function',
+        '    Select Case LCase$(名)',
     ]
     for n in lists:
-        out.append(f'                Case {q(n.lower())}: TB_部品から読む = TB_一覧から読む({q(n)}, {"True" if kinds[n] == "ListBox" else "False"}, {n}_並び, {n}_選び, 性質, 行, 列)')
+        out.append(f'        Case {q(n.lower())}: TB_部品から読む = TB_一覧から読む(TB_状, {q(n)}, {"True" if kinds[n] == "ListBox" else "False"}, {n}_並び, {n}_選び, 性質, 行, 列)')
     for cs in cases(by.get('CheckBox', []) + by.get('ToggleButton', [])):
-        out.append(f'                Case {cs}: TB_部品から読む = (TB_文字(名) = "1")')
+        out.append(f'        Case {cs}: TB_部品から読む = (TB_文字(TB_状, 名) = "1")')
     for n in by.get('OptionButton', []):
-        out.append(f'                Case {q(n.lower())}: TB_部品から読む = (TB_文字({q(groups[n])}) = {q(n)})')
+        out.append(f'        Case {q(n.lower())}: TB_部品から読む = (TB_文字(TB_状, {q(groups[n])}) = {q(n)})')
     for cs in cases(by.get('Label', [])):
-        out.append(f'                Case {cs}: TB_部品から読む = TB_性質読む(名 & ".Caption")')
+        out.append(f'        Case {cs}: TB_部品から読む = TB_性質読む(TB_状, 名 & ".Caption")')
     for cs in cases(by.get('MultiPage', []) + by.get('TabStrip', []) + by.get('SpinButton', [])):
-        out.append(f'                Case {cs}: TB_部品から読む = CLng(Val(TB_文字(名)))')
+        out.append(f'        Case {cs}: TB_部品から読む = CLng(Val(TB_文字(TB_状, 名)))')
     out += [
-        '                Case Else: TB_部品から読む = TB_文字(名)',
-        '            End Select',
+        '        Case Else: TB_部品から読む = TB_文字(TB_状, 名)',
         '    End Select',
         'End Function',
     ]
-    if lists:
-        out += [
-            '',
-            'Private Sub TB_一覧へ書く(ByVal 名 As String, ByVal 箱か As Boolean, ByRef 並び As Variant, ByRef 選び As Long, ByVal 性質 As String, ByVal 値 As Variant, ByVal 行 As Long, ByVal 列 As Long)',
-            '    Select Case LCase$(性質)',
-            '        Case "additem": 並び = TB_足す(並び, 値, 行): TB_差分(名 & ".__list") = 並び',
-            '        Case "removeitem": TB_行を外す 並び, 選び, CLng(値), 名',
-            '        Case "clear": 並び = Array(): 選び = -1: TB_差分(名 & ".__list") = Array(): TB_差分(名 & ".__idx") = "-1": TB_欄を空に 名',
-            '        Case "list"',
-            '            If 行 < 0 Then 並び = TB_配列化(値) Else TB_列を置く 並び, 行, 列, 値',
-            '            TB_差分(名 & ".__list") = 並び',
-            '        Case "listindex": TB_選択設定 名, 選び, CLng(値)',
-            '        Case "selected": If CBool(値) Then TB_選択設定 名, 選び, 行',
-            '        Case Else',
-            '            If 箱か Then',
-            '                TB_選択設定 名, 選び, TB_位置(並び, CStr(値))',
-            '            Else',
-            '                TB_欄選ぶ 名, 選び, 並び, CStr(値)',
-            '            End If',
-            '    End Select',
-            'End Sub',
-            '',
-            'Private Function TB_一覧から読む(ByVal 名 As String, ByVal 箱か As Boolean, ByVal 並び As Variant, ByVal 選び As Long, ByVal 性質 As String, ByVal 行 As Long, ByVal 列 As Long) As Variant',
-            '    Select Case LCase$(性質)',
-            '        Case "listcount": TB_一覧から読む = TB_件数(並び)',
-            '        Case "listindex": TB_一覧から読む = 選び',
-            '        Case "list": If 行 < 0 Then TB_一覧から読む = 並び Else TB_一覧から読む = TB_列を読む(並び, 行, 列)',
-            '        Case "selected": TB_一覧から読む = (選び = 行)',
-            '        Case Else: If 箱か Then TB_一覧から読む = TB_列を読む(並び, 選び, 0) Else TB_一覧から読む = TB_文字(名)',
-            '    End Select',
-            'End Function',
-        ]
-    out += [
-        '',
-        "' Hide したフォームをもう一度開くとき、今の中身を画面へ出し直すための差分",
-        'Private Sub TB_差分を作り直す()',
-        '    Dim 鍵 As Variant, 後 As Object, 点 As Double',
-        '    Set 後 = TB_差分: Set TB_差分 = TB_辞書()',
-        '    For Each 鍵 In TB_変えた.Keys: TB_差分(鍵) = TB_変えた(鍵): Next 鍵',
-        '    If TurboWV2.窓の位置を読む(TB_窓口名(), False, 点) Then TB_差分("__left") = CStr(点)',
-        '    If TurboWV2.窓の位置を読む(TB_窓口名(), True, 点) Then TB_差分("__top") = CStr(点)',
-        '    For Each 鍵 In TB_値.Keys: TB_差分(鍵) = TB_値(鍵): Next 鍵',
-    ]
-    for n in lists:
-        drop = f'If TB_差分.Exists({q(n)}) Then TB_差分.Remove {q(n)}'
-        out.append(f'    TB_差分({q(n + ".__list")}) = {n}_並び')
-        if kinds[n] == 'ComboBox':
-            out.append(f'    If {n}_選び >= 0 Then TB_差分({q(n + ".__idx")}) = CStr({n}_選び): {drop}')
-        else:
-            out.append(f'    TB_差分({q(n + ".__idx")}) = CStr({n}_選び): {drop}')
-    for c in page_ctls:
-        if kinds[c['name']] == 'TabStrip':
-            out.append(f'    TB_差分({q(c["name"] + ".__tabs")}) = {c["name"]}_頁題')
-    out += [
-        '    For Each 鍵 In 後.Keys: TB_差分(鍵) = 後(鍵): Next 鍵',
-        'End Sub',
-    ]
+    return out
+
+
+def _relist_lines(kinds, lists, page_ctls):
+    """隠したフォームを開き直すとき、一覧とタブの中身も画面へ出し直す行（TB_開く の中）"""
+    q = _vb_quote_flat
+    out = [f'            TB_一覧を出し直す TB_状, {q(n)}, {n}_並び, {n}_選び, {"False" if kinds[n] == "ComboBox" else "True"}' for n in lists]
+    out += [f'            TB_状.差分({q(c["name"] + ".__tabs")}) = {c["name"]}_頁題' for c in page_ctls if kinds[c['name']] == 'TabStrip']
     return out
 
 
@@ -4130,10 +4051,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         f"{_TURBO_GEN_MARK}{form_name}」から生成（{date.today():%Y-%m-%d}）",
         "' すべてのボタン・イベントは開いたままメモリ直結で動き、Unload Me / Me.Hide で窓を閉じます。",
         '',
-        'Private TB_値 As Object',
-        'Private TB_差分 As Object',
-        'Private TB_性質 As Object',
-        'Private TB_変えた As Object',
+        'Private TB_状 As TB_状型',
         'Private TB_準備済 As Boolean',
         'Private TB_閉じる As Boolean',
         'Private TB_隠すのみ As Boolean',
@@ -4165,7 +4083,11 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         # 自分の出来事の中で Unload した後に開き直された（マクロ一覧から、もう一度マクロ一覧を開く）＝読み込み直す
         "    If TB_閉じる And Not TB_隠すのみ Then TB_準備済 = False    ' Unload した後は読み込み直す",
         '    If TB_準備済 Then',
-        '        If TB_隠すのみ Then TB_差分を作り直す',
+        '        If TB_隠すのみ Then',
+        '            Set 初め = TB_差分を作り直す(TB_状, TB_窓口名())',
+        *_relist_lines(kinds, lists, page_ctls),
+        '            TB_差分を重ねる TB_状, 初め',
+        '        End If',
         '        TB_閉じる = False: TB_隠すのみ = False',
         '    Else',
         '        TB_準備',
@@ -4180,7 +4102,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
             '    If TB_閉じる Then TB_準備済 = TB_隠すのみ: Exit Sub',
         ]
     lines += [
-        '    Set 初め = TB_差分: Set TB_差分 = TB_辞書()',
+        '    Set 初め = TB_状.差分: Set TB_状.差分 = TB_辞書()',
         f'    TurboWV2.フォームを実行 ThisWorkbook.Path & {_vb_quote_flat(chr(92) + html_file)}, _',
         f'        {_vb_str(title)}, {w_px}, {h_px}, _',
         f'        TB_窓口名(), 初め, 常駐, {_vb_quote_flat(init_ime)}',
@@ -4232,15 +4154,9 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         f'    TB_窓口名 = "\'" & ThisWorkbook.Name & "\'!{module_name}.{dispatch_macro}"',
         'End Function',
         '',
-        'Private Function TB_辞書() As Object',
-        '    Set TB_辞書 = CreateObject("Scripting.Dictionary"): TB_辞書.CompareMode = vbTextCompare',
-        'End Function',
-        '',
         "' 開いているあいだに外から書いた分を、出来事を待たずに画面へ出す",
         'Public Function TB_届ける() As Boolean',
-        '    If TB_初期化中 Or Len(TB_実行中) > 0 Or TB_差分 Is Nothing Then Exit Function',
-        '    If TB_差分.Count = 0 Then Exit Function',
-        '    If TurboWV2.差分を送る(TB_窓口名(), TB_差分) Then Set TB_差分 = TB_辞書()',
+        '    If Not TB_初期化中 And Len(TB_実行中) = 0 Then TB_差分を届ける TB_状, TB_窓口名()',
         'End Function',
     ]
 
@@ -4249,8 +4165,9 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         '',
         f'Public Function {dispatch_macro}(ByVal イベント名 As String, ByVal 状態 As Object, ByVal 補足 As Object) As Variant',   # As Object だと、中で止めてリセットしたとき Excel が黙って終わる
         '    Dim キー As Integer, シフト As Integer, 止め As Boolean, 閉じ止め As Integer, ボタン As Integer, X値 As Single, Y値 As Single',
-        '    TB_状態を同期 状態',
-        '    Set TB_差分 = CreateObject("Scripting.Dictionary"): TB_差分.CompareMode = vbTextCompare',
+        '    TB_状態を写す TB_状, 状態',
+        *[f'    TB_選びを写す 状態, {_vb_quote_flat(n)}, {n}_選び' for n in lists],
+        '    Set TB_状.差分 = TB_辞書()',
         '    TB_閉じる = False',
         '    TB_隠すのみ = False',
         '    TB_実行中 = LCase$(イベント名)',
@@ -4259,7 +4176,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     ]
     if has_qclose:
         lines.append('            UserForm_QueryClose 閉じ止め, 0')
-        lines.append('            If 閉じ止め <> 0 Then TB_差分("__cancel_close") = "1"')
+        lines.append('            If 閉じ止め <> 0 Then TB_状.差分("__cancel_close") = "1"')
     if has_term:
         if has_qclose:
             lines.append('            If 閉じ止め = 0 Then UserForm_Terminate')
@@ -4277,7 +4194,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
             lines.append('            シフト = CInt(Val(TB_補足(補足, "__shift")))')
             lines.append(f'            {pname} キー, シフト')
             if ev_kind == 'keydown_esc':     # KeyCode を消さなかった Esc は、UserForm と同じで Cancel のボタンを押したことになる
-                lines.append('            If キー = 27 Then TB_差分("__esc") = "1"')
+                lines.append('            If キー = 27 Then TB_状.差分("__esc") = "1"')
         elif ev_kind == 'keypress':
             lines.append('            キー = CInt(Val(TB_補足(補足, "__key")))')
             lines.append(f'            {pname} キー')
@@ -4300,26 +4217,30 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
             lines.append('            UserForm_Terminate')
         lines.append('        End If')
     lines += [
-        '        TB_差分("__close") = "1"',
+        '        TB_状.差分("__close") = "1"',
         '        TB_準備済 = TB_隠すのみ',
         '    End If',
-        f'    Set {dispatch_macro} = TB_差分',
-        '    Set TB_差分 = TB_辞書()',
+        f'    Set {dispatch_macro} = TB_状.差分',
+        '    Set TB_状.差分 = TB_辞書()',
         'End Function',
     ]
 
     # 初期化ヘルパー（改行を含む長文 Caption / Value も _vb_assign_lines で 100% 構文エラーゼロ）
+    storage_ctls = [
+        c['name'] for c in controls
+        if kinds.get(c['name']) == 'TextBox' and c.get('visible') is False
+        and (settings is None or c['name'] in settings)
+    ]
+    # 設定の欄（元のフォームが Designer に焼いて残す TextBox）は、開くたびにブックの「フォームの設定」から読む
+    kept_ctls = set(storage_ctls) | {c['name'] for c in controls if c['name'] in (settings or ()) and kinds.get(c['name']) == 'TextBox'}
+    fresh = ''
+    if kept_ctls or pad_px:
+        keep_mark = ''.join(f'|{n.lower()}' for n in storage_ctls)
+        fresh = f', {_vb_quote_flat(form_name)}, {_vb_quote_flat(keep_mark + "|" if keep_mark else "")}, {pad_px * 2}'
     lines += [
         '',
         'Private Sub TB_初期化()',
-        '    Set TB_値 = TB_辞書(): Set TB_差分 = TB_辞書(): Set TB_性質 = TB_辞書(): Set TB_変えた = TB_辞書()',
-    ]
-    lines += _vb_assign_lines('TB_性質("__caption")', title, '    ')
-    lines += [
-        f'    TB_性質("_form.Width") = "{w_pt:g}"',
-        f'    TB_性質("_form.Height") = "{h_pt:g}"',
-        f'    TB_性質("_form.InsideWidth") = "{iw_pt:g}"',
-        f'    TB_性質("_form.InsideHeight") = "{ih_pt:g}"',
+        f'    TB_新しい状 TB_状{fresh}',
         '    TB_閉じる = False',
         '    TB_隠すのみ = False',
         '    TB_実行中 = ""',
@@ -4335,92 +4256,61 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         lines.append(f'    {nm}_頁名 = Array({p_names})')
         lines.append(f'    {nm}_頁題 = Array({p_caps})')
 
-    storage_ctls = [
-        c['name'] for c in controls
-        if kinds.get(c['name']) == 'TextBox' and c.get('visible') is False
-        and (settings is None or c['name'] in settings)
+    lines.append('    With TB_状')
+    with_from = len(lines)
+    lines += _vb_assign_lines('.性質("__caption")', title, '    ')
+    lines += [
+        f'    .性質("_form.Width") = "{w_pt:g}"',
+        f'    .性質("_form.Height") = "{h_pt:g}"',
+        f'    .性質("_form.InsideWidth") = "{iw_pt:g}"',
+        f'    .性質("_form.InsideHeight") = "{ih_pt:g}"',
     ]
-    # 設定の欄（元のフォームが Designer に焼いて残す TextBox）は、開くたびにブックの「フォームの設定」から読む
-    kept_ctls = set(storage_ctls) | {c['name'] for c in controls if c['name'] in (settings or ()) and kinds.get(c['name']) == 'TextBox'}
     for c in controls:
         nm = c['name']
         k = kinds[nm]
         if c.get('caption') is not None:
-            lines += _vb_assign_lines(f'TB_性質({_vb_quote_flat(nm + ".Caption")})', c['caption'], '    ')
+            lines += _vb_assign_lines(f'.性質({_vb_quote_flat(nm + ".Caption")})', c['caption'], '    ')
         if c.get('tag'):
-            lines += _vb_assign_lines(f'TB_性質({_vb_quote_flat(nm + ".Tag")})', c['tag'], '    ')
-        lines.append(f'    TB_性質({_vb_quote_flat(nm + ".Enabled")}) = {"\"0\"" if c.get("enabled") is False else "\"1\""}')
-        lines.append(f'    TB_性質({_vb_quote_flat(nm + ".Visible")}) = {"\"0\"" if c.get("visible") is False else "\"1\""}')
-        lines.append(f'    TB_性質({_vb_quote_flat(nm + ".Locked")}) = {"\"1\"" if c.get("locked") is True else "\"0\""}')
+            lines += _vb_assign_lines(f'.性質({_vb_quote_flat(nm + ".Tag")})', c['tag'], '    ')
+        lines.append(f'    .性質({_vb_quote_flat(nm + ".Enabled")}) = {"\"0\"" if c.get("enabled") is False else "\"1\""}')
+        lines.append(f'    .性質({_vb_quote_flat(nm + ".Visible")}) = {"\"0\"" if c.get("visible") is False else "\"1\""}')
+        lines.append(f'    .性質({_vb_quote_flat(nm + ".Locked")}) = {"\"1\"" if c.get("locked") is True else "\"0\""}')
         for pk in ('left', 'top', 'width', 'height'):
             if c.get(pk) is not None:
-                lines.append(f'    TB_性質({_vb_quote_flat(nm + "." + pk.capitalize())}) = "{float(c[pk]):g}"')
+                lines.append(f'    .性質({_vb_quote_flat(nm + "." + pk.capitalize())}) = "{float(c[pk]):g}"')
         if c.get('font_size'):
-            lines.append(f'    TB_性質({_vb_quote_flat(nm + ".Font.Size")}) = "{float(c["font_size"]):g}"')
+            lines.append(f'    .性質({_vb_quote_flat(nm + ".Font.Size")}) = "{float(c["font_size"]):g}"')
         if k in ('MultiPage', 'TabStrip', 'SpinButton'):
             try:
                 iv = int(c.get('value') or 0)
             except Exception:
                 iv = 0
-            lines.append(f'    TB_値({_vb_quote_flat(nm)}) = "{iv}"')
+            lines.append(f'    .値({_vb_quote_flat(nm)}) = "{iv}"')
         elif k in ('CheckBox', 'ToggleButton'):
             on = c.get('value') in (True, 1, -1, '1', 'True')
-            lines.append(f'    TB_値({_vb_quote_flat(nm)}) = {"\"1\"" if on else "\"0\""}')
+            lines.append(f'    .値({_vb_quote_flat(nm)}) = {"\"1\"" if on else "\"0\""}')
         elif k == 'OptionButton':
             if c.get('value') in (True, 1, -1, '1', 'True'):
-                lines.append(f'    TB_値({_vb_quote_flat(groups[nm])}) = {_vb_quote_flat(nm)}')
+                lines.append(f'    .値({_vb_quote_flat(groups[nm])}) = {_vb_quote_flat(nm)}')
         elif k in ('TextBox', 'ComboBox'):
-            lines += _vb_assign_lines(f'TB_値({_vb_quote_flat(nm)})', c.get('value') or '', '    ')
+            lines += _vb_assign_lines(f'.値({_vb_quote_flat(nm)})', c.get('value') or '', '    ')
             if nm in kept_ctls:
-                lines.append(f'    TB_保存値復元 {_vb_quote_flat(nm)}')
+                lines.append(f'    TB_保存値復元 TB_状, {_vb_quote_flat(nm)}')
         if k in ('ListBox', 'ComboBox') and c.get('row_source'):
             rs = str(c['row_source'])
-            lines.append(f'    On Error Resume Next: {nm}_並び = TB_配列化(Range({_vb_quote_flat(rs)}).Value): TB_差分({_vb_quote_flat(nm + ".__list")}) = {nm}_並び: On Error GoTo 0')
-    lines.append('End Sub')
+            lines.append(f'    On Error Resume Next: {nm}_並び = TB_配列化(Range({_vb_quote_flat(rs)}).Value): .差分({_vb_quote_flat(nm + ".__list")}) = {nm}_並び: On Error GoTo 0')
+    lines[with_from:] = ['    ' + ln for ln in lines[with_from:]]
+    lines += ['    End With', 'End Sub']
 
-    # 状態同期
     lines += [
-        '',
-        'Private Sub TB_状態を同期(ByVal 状態 As Object)',
-        '    Dim 鍵 As Variant',
-        '    If 状態 Is Nothing Then Exit Sub',
-        '    For Each 鍵 In 状態.Keys',
-        '        TB_値(CStr(鍵)) = CStr(状態(鍵))',
-        '    Next 鍵',
-    ]
-    for n in lists:
-        lines.append(f'    If 状態.Exists({_vb_quote_flat(n + ".__idx")}) Then {n}_選び = CLng(Val(状態({_vb_quote_flat(n + ".__idx")})))')
-    lines.append('End Sub')
-
-    # ListIndex 代入時の値同期＆自動 _Click / _Change 発火（コントロール単位再入ガード付き）
-    lines += [
-        '',
-        'Private Sub TB_選択設定(ByVal 名 As String, ByRef 選び変数 As Long, ByVal 新位置 As Long)',
-        '    Dim 旧位置 As Long, 旧 As String',
-        '    旧位置 = 選び変数: 旧 = TB_文字(名)',
-        '    選び変数 = 新位置',
-        '    If TB_差分.Exists(名) Then TB_差分.Remove 名',
-        '    TB_差分(名 & ".__idx") = CStr(新位置)',
-    ]
-    if lists:
-        lines.append('    Select Case LCase$(名)')
-        for n in lists:
-            lines.append(f'        Case {_vb_quote_flat(n.lower())}')
-            lines.append(f'            If 新位置 >= 0 Then TB_値(名) = TB_列を読む({n}_並び, 新位置, 0) Else TB_値(名) = ""')
-        lines.append('    End Select')
-    lines += [
-        '    If 旧位置 = 新位置 And 旧 = TB_文字(名) Then Exit Sub',
-        '    TB_変わった 名, (新位置 >= 0)',
-        'End Sub',
         '',
         "' 値がコードから変わったとき、UserForm と同じに _Change → _Click を動かす（読み込み中も動く。部品ごとに再入しない）",
-        'Private Sub TB_変わった(ByVal 名 As String, ByVal 押しも As Boolean)',
-        '    Dim 印 As String',
-        '    印 = "|" & LCase$(名) & "|"',
-        '    If InStr(1, TB_選択中, 印, vbBinaryCompare) > 0 Then Exit Sub',
-        '    TB_選択中 = TB_選択中 & 印',
+        "' 知らせ＝TurboWV2 の書く手が返す文字（何が変わったか。変わっていなければ空）",
+        'Private Sub TB_変わった(ByVal 知らせ As String)',
+        '    Dim 名 As String, 押しも As Boolean',
+        '    If Not TB_知らせを取る(知らせ, TB_選択中, 名, 押しも) Then Exit Sub',
         '    On Error GoTo TB_選択抜',
-        '    Select Case LCase$(名)',
+        '    Select Case 名',
     ]
     for cname, (p_chg, p_clk) in event_procs.items():
         lines.append(f'        Case {_vb_quote_flat(cname.lower())}')
@@ -4431,30 +4321,8 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     lines += [
         '    End Select',
         'TB_選択抜:',
-        '    TB_選択中 = Replace(TB_選択中, 印, "")',
-        'End Sub',
-        '',
-        'Private Sub TB_欄書く(ByVal 名 As String, ByVal 値 As String)',
-        '    Dim 旧 As String',
-        '    旧 = TB_文字(名)',
-        '    TB_値書く 名, 値',
-        '    If 旧 <> 値 Then TB_変わった 名, True',
-        'End Sub',
-        '',
-        'Private Sub TB_欄選ぶ(ByVal 名 As String, ByRef 選び変数 As Long, ByVal 並び As Variant, ByVal 値 As String)',
-        '    Dim 旧 As String, 旧位置 As Long',
-        '    旧 = TB_文字(名): 旧位置 = 選び変数',
-        '    TB_値書く 名, 値',
-        '    選び変数 = TB_位置(並び, 値)',
-        '    If 旧 <> 値 Or 旧位置 <> 選び変数 Then TB_変わった 名, (選び変数 >= 0)',
-        'End Sub',
-        '',
-        "' 一覧の Clear で、選んでいた字も消える",
-        'Private Sub TB_欄を空に(ByVal 名 As String)',
-        '    If TB_差分.Exists(名) Then TB_差分.Remove 名',
-        '    If Len(TB_文字(名)) = 0 Then Exit Sub',
-        '    TB_値(名) = ""',
-        '    TB_変わった 名, False',
+        '    TB_選択中 = Replace(TB_選択中, "|" & 名 & "|", "")',
+        '    If Len(知らせ) > 0 Then TB_変わった 知らせ',
         'End Sub',
     ]
 
@@ -4463,8 +4331,8 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
             '',
             'Private Sub TB_頁切替(ByVal 名 As String, ByVal 新頁 As String)',
             '    Dim 旧頁 As String, 印 As String',
-            '    旧頁 = TB_文字(名)',
-            '    TB_値書く 名, 新頁',
+            '    旧頁 = TB_文字(TB_状, 名)',
+            '    TB_値書く TB_状, 名, 新頁',
             '    If 旧頁 = 新頁 Then Exit Sub',
             '    印 = "|" & LCase$(名) & "|"',
             '    If InStr(1, TB_選択中, 印, vbBinaryCompare) > 0 Then Exit Sub',
@@ -4486,289 +4354,15 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     lines += [
         '',
         'Public Function TB_部品値読む(ByVal 名 As String) As String',
-        '    If TB_値 Is Nothing Then TB_初期化',
-        '    If TB_値.Exists(名) Then TB_部品値読む = CStr(TB_値(名))',
-        'End Function',
-        '',
-        'Private Function TB_文字(ByVal 名 As String) As String',
-        '    If TB_値.Exists(名) Then TB_文字 = CStr(TB_値(名))',
-        'End Function',
-        '',
-        'Private Sub TB_値書く(ByVal 名 As String, ByVal 値 As String)',
-        '    TB_値(名) = 値',
-        '    If TB_差分.Exists(名 & ".__idx") Then TB_差分.Remove 名 & ".__idx"',
-        '    TB_差分(名) = 値',
-    ]
-    if storage_ctls:
-        cases = ', '.join(_vb_quote_flat(sn.lower()) for sn in storage_ctls)
-        lines += [
-            '    Select Case LCase$(名)',
-            f'        Case {cases}',
-            f'            TurboWV2.設定を書く ThisWorkbook, {_vb_quote_flat(form_name)}, 名, 値',
-            '    End Select',
-        ]
-    lines += [
-        'End Sub',
-    ]
-    if kept_ctls:
-        lines += [
-            '',
-            "' ブックに残してある設定を読み、画面にも出す（画面の初めの値で上書きされないように差分へも入れる）",
-            'Private Sub TB_保存値復元(ByVal 名 As String)',
-            '    Dim 保存値 As String',
-            f'    If Not TurboWV2.設定を読む(ThisWorkbook, {_vb_quote_flat(form_name)}, 名, 保存値) Then Exit Sub',
-            '    TB_値(名) = 保存値',
-            '    TB_差分(名) = 保存値',
-            'End Sub',
-        ]
-    lines += [
-        '',
-        'Private Sub TB_動的値書く(ByVal 名 As String, ByVal 値 As Variant)',
-        '    If VarType(値) = vbBoolean Then',
-        '        TB_欄書く 名, IIf(CBool(値), "1", "0")',
-        '    ElseIf IsNull(値) Or IsEmpty(値) Then',
-        '        TB_欄書く 名, ""',
-        '    Else',
-        '        TB_欄書く 名, CStr(値)',
-        '    End If',
-        'End Sub',
-        '',
-        'Private Sub TB_択一書く(ByVal 群 As String, ByVal 名 As String, ByVal 状態 As Boolean)',
-        '    Dim 旧 As String',
-        '    旧 = TB_文字(群)',
-        '    If 状態 = (旧 = 名) Then Exit Sub',
-        '    TB_値書く 群, IIf(状態, 名, "")',
-        '    If Len(旧) > 0 And 旧 <> 名 Then TB_変わった 旧, False',
-        '    TB_変わった 名, True',
-        'End Sub',
-        '',
-        'Private Function TB_性質読む(ByVal 鍵 As String) As String',
-        '    If TB_性質.Exists(鍵) Then TB_性質読む = CStr(TB_性質(鍵))',
-        'End Function',
-        '',
-        'Private Sub TB_性質書く(ByVal 鍵 As String, ByVal 値 As String)',
-        '    TB_性質(鍵) = 値',
-        '    TB_差分(鍵) = 値',
-        '    TB_変えた(鍵) = 値',
-        'End Sub',
-        '',
-        'Private Sub TB_窓幅設定(ByVal 外幅pt As Double, ByVal 枠差pt As Double)',
-        '    Dim 内pt As Double',
-        '    内pt = 外幅pt - 枠差pt: If 内pt < 60# Then 内pt = 60#',
-        '    TB_性質("_form.Width") = CStr(外幅pt)',
-        '    TB_性質("_form.InsideWidth") = CStr(内pt)',
-        f'    TB_差分("__resize_w") = CStr(CLng(内pt * 4# / 3#) + {pad_px * 2})',
-        '    TB_変えた("__resize_w") = TB_差分("__resize_w")',
-        'End Sub',
-        '',
-        'Private Sub TB_窓高設定(ByVal 外高pt As Double, ByVal 枠差pt As Double)',
-        '    Dim 内pt As Double',
-        '    内pt = 外高pt - 枠差pt: If 内pt < 40# Then 内pt = 40#',
-        '    TB_性質("_form.Height") = CStr(外高pt)',
-        '    TB_性質("_form.InsideHeight") = CStr(内pt)',
-        f'    TB_差分("__resize_h") = CStr(CLng(内pt * 4# / 3#) + {pad_px * 2})',
-        '    TB_変えた("__resize_h") = TB_差分("__resize_h")',
-        'End Sub',
-        '',
-        "' フォームの Left / Top（ポイント）。書けばそこに出し、読めば窓が今ある所を答える",
-        'Private Sub TB_位置書く(ByVal 辺 As String, ByVal 点 As Double)',
-        '    辺 = LCase$(辺)',
-        '    TB_性質("_form." & 辺) = CStr(点)',
-        '    TB_差分("__" & 辺) = CStr(点)',
-        '    TB_変えた("__" & 辺) = CStr(点)',
-        'End Sub',
-        '',
-        'Private Function TB_位置読む(ByVal 辺 As String) As Double',
-        '    Dim 点 As Double',
-        '    辺 = LCase$(辺)',
-        '    点 = CDbl(Val(TB_性質読む("_form." & 辺)))',
-        '    If Not TB_差分.Exists("__" & 辺) Then TurboWV2.窓の位置を読む TB_窓口名(), (辺 = "top"), 点',
-        '    TB_位置読む = 点',
-        'End Function',
-        '',
-        'Private Function TB_補足(ByVal 補足 As Object, ByVal 鍵 As String) As String',
-        '    If 補足 Is Nothing Then Exit Function',
-        '    If 補足.Exists(鍵) Then TB_補足 = CStr(補足(鍵))',
-        'End Function',
-        '',
-        'Private Function TB_件数(ByVal 配列 As Variant) As Long',
-        '    On Error GoTo 空',
-        '    If IsArray(配列) Then TB_件数 = UBound(配列) - LBound(配列) + 1',
-        '空:',
-        'End Function',
-        '',
-        'Private Function TB_配列化(ByVal 元 As Variant) As Variant',
-        '    Dim 出() As Variant, r As Long, c As Long, r1 As Long, r2 As Long, c1 As Long, c2 As Long, 行文 As String',
-        '    On Error GoTo 単一',
-        '    If Not IsArray(元) Then TB_配列化 = Array(CStr(元)): Exit Function',
-        '    c1 = LBound(元, 2): c2 = UBound(元, 2)',
-        '    r1 = LBound(元, 1): r2 = UBound(元, 1)',
-        '    ReDim 出(0 To r2 - r1)',
-        '    For r = r1 To r2',
-        '        行文 = CStr(元(r, c1) & "")',
-        '        For c = c1 + 1 To c2: 行文 = 行文 & vbTab & CStr(元(r, c) & ""): Next c',
-        '        出(r - r1) = 行文',
-        '    Next r',
-        '    TB_配列化 = 出',
-        '    Exit Function',
-        '単一:',
-        '    On Error GoTo 空へ',
-        '    r1 = LBound(元): r2 = UBound(元)',
-        '    If r2 < r1 Then TB_配列化 = Array(): Exit Function',
-        '    ReDim 出(0 To r2 - r1)',
-        '    For r = r1 To r2: 出(r - r1) = CStr(元(r) & ""): Next r',
-        '    TB_配列化 = 出',
-        '    Exit Function',
-        '空へ:',
-        '    TB_配列化 = Array()',
-        'End Function',
-        '',
-        'Private Function TB_足す(ByVal 配列 As Variant, ByVal 値 As Variant, Optional ByVal 挿入位置 As Long = -1) As Variant',
-        '    Dim 数 As Long, 出() As Variant, 添 As Long, 先 As Long',
-        '    数 = TB_件数(配列)',
-        '    ReDim 出(0 To 数)',
-        '    If 挿入位置 >= 0 And 挿入位置 < 数 Then',
-        '        For 添 = 0 To 数 - 1',
-        '            If 添 = 挿入位置 Then 出(先) = CStr(値): 先 = 先 + 1',
-        '            出(先) = 配列(添): 先 = 先 + 1',
-        '        Next 添',
-        '    Else',
-        '        For 添 = 0 To 数 - 1: 出(添) = 配列(添): Next 添',
-        '        出(数) = CStr(値)',
-        '    End If',
-        '    TB_足す = 出',
-        'End Function',
-        '',
-        'Private Function TB_外す(ByVal 配列 As Variant, ByVal 位置 As Long) As Variant',
-        '    Dim 数 As Long, 出() As Variant, 添 As Long, 先 As Long',
-        '    数 = TB_件数(配列)',
-        '    If 位置 < 0 Or 位置 >= 数 Then TB_外す = 配列: Exit Function',
-        '    If 数 <= 1 Then TB_外す = Array(): Exit Function',
-        '    ReDim 出(0 To 数 - 2)',
-        '    For 添 = 0 To 数 - 1',
-        '        If 添 <> 位置 Then 出(先) = 配列(添): 先 = 先 + 1',
-        '    Next 添',
-        '    TB_外す = 出',
-        'End Function',
-        '',
-        'Private Sub TB_行を外す(ByRef 配列 As Variant, ByRef 選び As Long, ByVal 位置 As Long, ByVal 名 As String)',
-        '    Dim 数 As Long',
-        '    数 = TB_件数(配列)',
-        '    If 位置 < 0 Or 位置 >= 数 Then Exit Sub',
-        '    配列 = TB_外す(配列, 位置)',
-        '    If 位置 = 選び Then',
-        '        選び = -1',
-        '    ElseIf 位置 < 選び Then',
-        '        選び = 選び - 1',
-        '    End If',
-        '    TB_差分(名 & ".__list") = 配列',
-        '    TB_差分(名 & ".__idx") = CStr(選び)',
-        '    If 選び < 0 Then TB_欄を空に 名',
-        'End Sub',
-        '',
-        'Private Sub TB_列を置く(ByRef 配列 As Variant, ByVal 行 As Long, ByVal 列 As Long, ByVal 値 As Variant)',
-        '    Dim 数 As Long, 部() As String, 現 As String',
-        '    数 = TB_件数(配列)',
-        '    If 行 < 0 Or 行 >= 数 Or 列 < 0 Then Exit Sub',
-        '    現 = CStr(配列(行))',
-        '    部 = Split(現, vbTab)',
-        '    If UBound(部) < 列 Then ReDim Preserve 部(0 To 列)',
-        '    部(列) = CStr(値)',
-        '    配列(行) = Join(部, vbTab)',
-        'End Sub',
-        '',
-        'Private Function TB_列を読む(ByVal 配列 As Variant, ByVal 行 As Long, ByVal 列 As Long) As String',
-        '    Dim 数 As Long, 部() As String',
-        '    数 = TB_件数(配列)',
-        '    If 行 < 0 Or 行 >= 数 Or 列 < 0 Then Exit Function',
-        '    部 = Split(CStr(配列(行)), vbTab)',
-        '    If 列 <= UBound(部) Then TB_列を読む = 部(列)',
-        'End Function',
-        '',
-        'Private Function TB_位置(ByVal 配列 As Variant, ByVal 探す As String) As Long',
-        '    Dim 数 As Long, 添 As Long',
-        '    TB_位置 = -1',
-        '    数 = TB_件数(配列)',
-        '    For 添 = 0 To 数 - 1',
-        '        If TB_列を読む(配列, 添, 0) = 探す Then TB_位置 = 添: Exit Function',
-        '    Next 添',
+        '    If TB_状.値 Is Nothing Then TB_初期化',
+        '    TB_部品値読む = TB_文字(TB_状, 名)',
         'End Function',
     ]
 
-    lines += _outside_access_lines(controls, kinds, groups, lists, page_ctls, page_chg_map,
+    lines += _outside_access_lines(controls, kinds, groups, lists, page_chg_map,
                                    round(w_pt - iw_pt, 2), round(h_pt - ih_pt, 2))
 
-    if page_ctls:
-        lines += [
-            '',
-            'Private Function TB_頁番号(ByVal 頁名 As Variant, ByVal 鍵 As Variant) As Long',
-            '    Dim 数 As Long, 添 As Long',
-            '    数 = TB_件数(頁名)',
-            '    If VarType(鍵) <> vbString Then',
-            '        TB_頁番号 = CLng(鍵)',
-            '        Exit Function',
-            '    End If',
-            '    For 添 = 0 To 数 - 1',
-            '        If StrComp(CStr(頁名(添)), CStr(鍵), vbTextCompare) = 0 Then TB_頁番号 = 添: Exit Function',
-            '    Next 添',
-            '    If IsNumeric(鍵) Then TB_頁番号 = CLng(鍵)',
-            'End Function',
-            '',
-            'Private Function TB_頁名読む(ByVal 頁名 As Variant, ByVal 鍵 As Variant) As String',
-            '    Dim 番 As Long: 番 = TB_頁番号(頁名, 鍵)',
-            '    If 番 >= 0 And 番 < TB_件数(頁名) Then TB_頁名読む = CStr(頁名(番))',
-            'End Function',
-            '',
-            'Private Function TB_頁題読む(ByVal 頁名 As Variant, ByVal 頁題 As Variant, ByVal 鍵 As Variant) As String',
-            '    Dim 番 As Long: 番 = TB_頁番号(頁名, 鍵)',
-            '    If 番 >= 0 And 番 < TB_件数(頁題) Then TB_頁題読む = CStr(頁題(番))',
-            'End Function',
-            '',
-            'Private Sub TB_頁題書く(ByRef 頁名 As Variant, ByRef 頁題 As Variant, ByVal 鍵 As Variant, ByVal 新題 As String)',
-            '    Dim 番 As Long: 番 = TB_頁番号(頁名, 鍵)',
-            '    If 番 >= 0 And 番 < TB_件数(頁題) Then 頁題(番) = 新題',
-            'End Sub',
-            '',
-            'Private Sub TB_頁を足す(ByRef 頁名 As Variant, ByRef 頁題 As Variant, ByVal 名 As String, ByVal 題 As String)',
-            '    頁名 = TB_足す(頁名, 名)',
-            '    頁題 = TB_足す(頁題, 題)',
-            'End Sub',
-        ]
-
     lines += [
-        '',
-        'Private Function TB_色文字(ByVal 色 As Long) As String',
-        '    Dim 赤 As Long, 緑 As Long, 青 As Long',
-        '    If 色 < 0 Then',
-        '        Select Case (色 And &HFF&)',
-        '            Case &H2: TB_色文字 = "#99b4d1"',
-        '            Case &H3: TB_色文字 = "#bfcddb"',
-        '            Case &H5, &HE, &H14: TB_色文字 = "#ffffff"',
-        '            Case &H8, &H7, &H12: TB_色文字 = "#000000"',
-        '            Case &HD: TB_色文字 = "#0078d4"',
-        '            Case &H10: TB_色文字 = "#a0a0a0"',
-        '            Case &H11: TB_色文字 = "#6d6d6d"',
-        '            Case &H16: TB_色文字 = "#e3e3e3"',
-        '            Case Else: TB_色文字 = "#f0f0f0"',
-        '        End Select',
-        '        Exit Function',
-        '    End If',
-        '    赤 = 色 And &HFF&',
-        r'    緑 = (色 \ &H100&) And &HFF&',
-        r'    青 = (色 \ &H10000) And &HFF&',
-        '    TB_色文字 = "#" & Right$("0" & Hex$(赤), 2) & Right$("0" & Hex$(緑), 2) & Right$("0" & Hex$(青), 2)',
-        'End Function',
-        '',
-        'Private Function TB_IME文字(ByVal 値 As Long) As String',
-        '    Select Case 値',
-        '        Case 1: TB_IME文字 = "on"',
-        '        Case 2, 3, 8: TB_IME文字 = "off"',
-        '        Case 4: TB_IME文字 = "hiragana"',
-        '        Case 5: TB_IME文字 = "katakana"',
-        '        Case 6: TB_IME文字 = "katakanahalf"',
-        '        Case 7: TB_IME文字 = "alphafull"',
-        '    End Select',
-        'End Function',
         '',
         "' --- 変換された元のイベント・手続き ---",
     ]
@@ -4824,8 +4418,8 @@ def _import_vba_module(wb, source_crlf, name):
         return False
 
 
-def _text_to_vba_functions(name, text, max_bytes=600, max_lines=250):
-    """長い文字列を返す Private Function の組（1 本の大きさは VBA の 64KB に収まるように分ける）"""
+def _text_to_vba_exprs(text, max_bytes=600):
+    """文字列を、つなげると元に戻る VBA の式の並びにする"""
     stmts = []
     lines = text.split('\n')
     for i, ln in enumerate(lines):
@@ -4843,6 +4437,12 @@ def _text_to_vba_functions(name, text, max_bytes=600, max_lines=250):
             piece += ch
             size += n
         stmts.append(_vb_literal(piece) + tail)
+    return stmts
+
+
+def _text_to_vba_functions(name, text, max_bytes=600, max_lines=250):
+    """長い文字列を返す Private Function の組（1 本の大きさは VBA の 64KB に収まるように分ける）"""
+    stmts = _text_to_vba_exprs(text, max_bytes)
     groups = [stmts[i:i + max_lines] for i in range(0, len(stmts), max_lines)] or [['""']]
     out = []
     for n, g in enumerate(groups, 1):
@@ -5007,16 +4607,20 @@ def embed_turbo_screen(vba_src, html_file, html_doc, bg=None, w=0, h=0, theme=No
         if html_doc.count(text) == 1:
             a, b = parts[-1].split(text, 1)
             parts[-1:] = [a, (expr,), b]
-    funcs, exprs = [], []
+    funcs, steps = [], []
     for n, p in enumerate(parts):
         if isinstance(p, tuple):
-            exprs.append(p[0])
+            steps.append(p[0])
         elif p:
-            f, e = _text_to_vba_functions('TB_画面の文' + chr(ord('A') + n) , p)
+            short = ' & '.join(_text_to_vba_exprs(p))
+            if len(short.encode('cp932', errors='replace')) <= 300:       # 共通の所のあいだの短い切れ端は、その場に書く
+                steps.append(short)
+                continue
+            f, e = _text_to_vba_functions('TB_画面の文' + chr(ord('A') + n), p)
             funcs += f
-            exprs.append(e)
-    body = ['', "' --- 画面（HTML）。共通の様式と動きは TurboWV2 が持つ ---", 'Private Function TB_画面() As String',
-            '    TB_画面 = ' + ' & '.join(exprs), 'End Function'] + funcs
+            steps.append(e)
+    body = ['', "' --- 画面（HTML）。共通の様式と動きは TurboWV2 が持つ ---", 'Private Function TB_画面() As String', '    Dim 文 As String']
+    body += [f'    文 = 文 & {x}' for x in steps] + ['    TB_画面 = 文', 'End Function'] + funcs
     return vba_src.replace(path_expr, 'TB_画面()').rstrip('\r\n') + '\r\n' + '\r\n'.join(body) + '\r\n'
 
 

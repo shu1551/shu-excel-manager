@@ -1867,8 +1867,7 @@ NextSheet:
 
     If bestMatch = 0 Or bestSheet Is Nothing Then
         Application.ScreenUpdating = True
-        Set bestSheet = HTMLフォーム.選択_シート選び直し("コード列に対応する名称のシート（マスタ）を選んでください", wb, ws.Name)
-        HTMLフォーム.TB_解放_シート選び直し
+        Set bestSheet = コンボ道具.シートを選んでもらう("コード列に対応する名称のシート（マスタ）を選んでください", wb, ws.Name)
         Application.ScreenUpdating = False
         If bestSheet Is Nothing Then
             Call 先撃ちに断る("対応表シートが選ばれませんでした")
@@ -6489,8 +6488,7 @@ NextSheet:
     ' 自動検出で見つからなければ小窓
     If bestMatch = 0 Or bestSheet Is Nothing Then
         Application.ScreenUpdating = True
-        Set bestSheet = HTMLフォーム.選択_シート選び直し("コード列に対応する名称のシート（マスタ）を選んでください", wb, ws.Name)
-        HTMLフォーム.TB_解放_シート選び直し
+        Set bestSheet = コンボ道具.シートを選んでもらう("コード列に対応する名称のシート（マスタ）を選んでください", wb, ws.Name)
         Application.ScreenUpdating = False
         If bestSheet Is Nothing Then
             Call 先撃ちに断る("対応表シートが選ばれませんでした")
@@ -6621,8 +6619,7 @@ Sub 別シートと突合して不一致と新規を色付けする()
     Next targetSheet
 
     If oppSheet Is Nothing Or bestScore = 0 Then
-        Set oppSheet = HTMLフォーム.選択_シート選び直し("突き合わせる相手のシート（前月データなど）を選んでください", wb, ws.Name)
-        HTMLフォーム.TB_解放_シート選び直し
+        Set oppSheet = コンボ道具.シートを選んでもらう("突き合わせる相手のシート（前月データなど）を選んでください", wb, ws.Name)
         If oppSheet Is Nothing Then
             Call 先撃ちに断る("突合相手のシートが選ばれませんでした")
             Exit Sub
@@ -6894,8 +6891,7 @@ Sub 表記ゆれをあいまい判定してマスタを引き当てる()
     Next targetSheet
 
     If bestMatch = 0 Or bestSheet Is Nothing Then
-        Set bestSheet = HTMLフォーム.選択_シート選び直し("照合するマスタのシートを選んでください", wb, ws.Name)
-        HTMLフォーム.TB_解放_シート選び直し
+        Set bestSheet = コンボ道具.シートを選んでもらう("照合するマスタのシートを選んでください", wb, ws.Name)
         If bestSheet Is Nothing Then
             Call 先撃ちに断る("マスタシートが選ばれませんでした")
             Exit Sub

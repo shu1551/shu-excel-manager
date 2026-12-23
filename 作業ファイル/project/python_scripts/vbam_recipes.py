@@ -402,7 +402,7 @@ def cmd_recipe_save(args):
         except Exception:
             owner, lines = None, None
         if not owner:
-            print("エラー: 棚（秀コンボ）が開いている Excel に見つからないので、棚の名前を確かめられません。保存していません")
+            print("エラー: 棚（秀マネージャー）が開いている Excel に見つからないので、棚の名前を確かめられません。保存していません")
             return False
         have = {r['name'] for r in _parse_shelf_catalog(lines)}
         missing = [s for s in steps if s not in have]

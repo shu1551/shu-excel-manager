@@ -2311,11 +2311,28 @@ def _suggest_similar(name, candidates, label="もしかして", wb=None):
     print("  py vba_manager.py list で一覧を確認できます。")
 
 
+# 秀コンボは 2 冊: 窓の側（秀コンボ）と棚の側（秀マネージャー）。窓の側の「棚つなぎ」は棚の手続きと同じ名前の橋だけを持つ＝本物ではない
+SHELF_STEM, WINDOW_STEM, BRIDGE_MODULE = '秀マネージャー', '秀コンボ', '棚つなぎ'
+
+
+def _register_macro_book(xl, book):
+    """「アドインの更新登録」を撃つブックの名前。棚の側（秀マネージャー）はマクロを持たないので、開いている秀コンボのマクロで撃つ。
+    秀コンボが開いていなければ None。"""
+    if os.path.splitext(book)[0] != SHELF_STEM:
+        return book
+    for ext in ('.xlam', '.xlsm'):
+        try:
+            return str(xl.Workbooks(WINDOW_STEM + ext).Name)
+        except Exception:
+            continue
+    return None
+
+
 def _other_books_with_proc(wb, name):
     """アクティブ以外の開いているブック（アドインを含む）で name のプロシージャを持つもの → [(ブック名, モジュール名)]。"""
     pat = re.compile(r'^\s*(?:(?:Public|Private|Friend)\s+)?(?:Static\s+)?(?:Sub|Function)\s+' + re.escape(name) + r'\s*\(',
                      re.IGNORECASE | re.MULTILINE)
-    out = []
+    out, bridge = [], []               # 橋（棚つなぎ）は、本物がどこにも無いときだけ返す
     try:
         me = str(wb.Name)
         projects = wb.Application.VBE.VBProjects
@@ -2331,17 +2348,22 @@ def _other_books_with_proc(wb, name):
                 cm = comp.CodeModule
                 n = cm.CountOfLines
                 if n and pat.search(cm.Lines(1, n)):
+                    if str(comp.Name) == BRIDGE_MODULE:
+                        bridge.append((book, BRIDGE_MODULE))
+                        continue
                     out.append((book, str(comp.Name)))
                     break
         except Exception:
             continue
-    return out
+    return out or bridge
 
 
 def _has_proc(wb, name):
-    """wb のどこかのモジュールに name のプロシージャがあるか。"""
+    """wb のどこかのモジュールに name のプロシージャがあるか（橋の「棚つなぎ」は数えない＝本物のあるブックへ移れるように）。"""
     for comp in wb.VBProject.VBComponents:
         try:
+            if str(comp.Name) == BRIDGE_MODULE:
+                continue
             comp.CodeModule.ProcStartLine(name, 0)
             return True
         except Exception:
@@ -7978,13 +8000,17 @@ def _addin_buttons_snapshot(xl, source_wb, addin_file, codes=None):
     import re as _re
     public_names = set()
     if codes is not None:
-        for code in codes.values():
+        for mod, code in codes.items():
+            if mod == BRIDGE_MODULE:           # 橋の名前のボタンは棚の側の物。窓の側へ付け直さない
+                continue
             for m in _re.finditer(r'^[ \t]*(?:Public[ \t]+)?(?:Sub|Function)[ \t]+(\w+)', code, _re.M):
                 public_names.add(m.group(1))
     else:
         try:
             for comp in source_wb.VBProject.VBComponents:
                 try:
+                    if str(comp.Name) == BRIDGE_MODULE:
+                        continue
                     cm = comp.CodeModule
                     n = cm.CountOfLines
                     code = cm.Lines(1, n) if n else ''
@@ -8371,12 +8397,13 @@ def _addin_shape_gate(wb):
                         seen_pos[pos] = nm
                 except Exception:
                     continue
-        if str(wb.Name) == '秀コンボ.xlsm':
+        want = {WINDOW_STEM + '.xlsm': 3, SHELF_STEM + '.xlsm': 2}.get(str(wb.Name))   # 目次のボタンの数
+        if want:
             try:
                 mokuji = wb.Worksheets('目次')
                 cnt = int(mokuji.Shapes.Count)
-                if cnt != 3:
-                    overlaps.append(f"目次シートの図形数が 3 個ではありません（現在 {cnt} 個・shape --list --sheet 目次 で確認）")
+                if cnt != want:
+                    overlaps.append(f"目次シートの図形数が {want} 個ではありません（現在 {cnt} 個・shape --list --sheet 目次 で確認）")
             except Exception:
                 pass
     except Exception:
@@ -8419,6 +8446,9 @@ def cmd_register_addin(args):
     stem, ext = os.path.splitext(book)
     if ext.lower() not in ('.xlsm', '.xlsb'):
         print(f"エラー: {book} はマクロを持てる形式ではありません（.xlsm / .xlsb を前に出してください）")
+        return False
+    if _register_macro_book(xl, book) is None:
+        print(f"エラー: {book} の更新登録は秀コンボのマクロで撃ちます。秀コンボ.xlsm（またはアドイン）を開いてから撃ってください")
         return False
     blanks = []
     for other in xl.Workbooks:
@@ -8505,7 +8535,7 @@ def cmd_register_addin(args):
     try:
         try:
             wb.Activate()
-            q = book.replace("'", "''")
+            q = (_register_macro_book(xl, book) or book).replace("'", "''")
             xl.Application.Run(f"'{q}'!{_ADDIN_REGISTER_MACRO}")    # 素の Run（ハーネスを置かない）
         except Exception as ex:
             print(f"エラー: 更新登録を撃てませんでした: {ex}")

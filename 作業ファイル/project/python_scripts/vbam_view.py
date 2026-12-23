@@ -2039,6 +2039,23 @@ _CELL_REF_RE = re.compile(r"(?<![A-Za-z_!])\$?([A-Z]{1,3})\$?(\d{1,7})(?![\d(])"
 _macro_book_cache = {}
 
 
+_SHELF_OWNERS = ('秀マネージャー.xlam', '秀コンボ.xlam')      # 棚の持ち主を探す順（2 冊に分ける前の秀コンボ.xlam も見る）
+
+
+def _owner_projects(xl, projects):
+    """棚の持ち主になるアドイン [(ブック名, プロジェクト)] を _SHELF_OWNERS の順で返す。"""
+    from vbam_vba import _project_book_name
+    found = []
+    for p in projects:
+        try:
+            name = _project_book_name(xl, p)
+        except Exception:
+            continue
+        if name and name.lower() in _SHELF_OWNERS:
+            found.append((name, p))
+    return sorted(found, key=lambda np: _SHELF_OWNERS.index(np[0].lower()))
+
+
 def _macro_book(xl, module, sub):
     """モジュール module に Sub sub を持つブック（アドイン含む）の名前。無ければ None（2026-09-13）。"""
     ck = (str(module), str(sub))
@@ -2054,11 +2071,10 @@ def _macro_book(xl, module, sub):
         projects = list(xl.VBE.VBProjects)
     except Exception:
         return None
-    # 秀コンボ.xlam を優先的に探索（他プロジェクトの無駄な走査をスキップ・2026-10-29）
-    for p in projects:
+    # 棚のアドインを優先的に探索（他プロジェクトの無駄な走査をスキップ・2026-10-29）
+    for name, p in _owner_projects(xl, projects):
         try:
-            name = _project_book_name(xl, p)
-            if name and name.lower() == '秀コンボ.xlam':
+            if name:
                 if module == SHELF_MODULE:
                     hit = shelf_module_of(p, sub) is not None
                 else:
@@ -2283,7 +2299,7 @@ def _seiri_fire_request(xl, wb, ws, request, before_snap):
     from vbam_vba import run_book_macro
     src, lines = _shelf_source(xl)
     if not src:
-        print("依頼の文に当たる棚: 棚（秀コンボ）が開いていないので撃っていません")
+        print("依頼の文に当たる棚: 棚（秀マネージャー）が開いていないので撃っていません")
         return []
     # レシピの名前で頼まれたら、そのレシピを 1 回で撃つ（棚番 段 4・2026-10-15。控えは seiri の控え 1 つ＝戻すとレシピの前に戻る）
     q = str(src).replace("'", "''")
@@ -2973,10 +2989,12 @@ def cmd_seiri(args):
                 try:
                     dock_res = xl.Application.Run("エクセルドック_一撃完治", ws)
                 except Exception:
-                    try:
-                        dock_res = xl.Application.Run("秀コンボ.xlam!エクセルドック_一撃完治", ws)
-                    except Exception:
-                        pass
+                    for owner_book in _SHELF_OWNERS:
+                        try:
+                            dock_res = xl.Application.Run(f"{owner_book}!エクセルドック_一撃完治", ws)
+                            break
+                        except Exception:
+                            continue
                 if dock_res:
                     import json
                     try:
@@ -3134,7 +3152,7 @@ def cmd_seiri(args):
         else:
             print("次の手: 棚が開いているブック・アドインに無いため、自動修正は行っていません。"
                   "エラーセルだけ、上の表と式を見てその場で write-cells で直す"
-                  "（棚を使う場合は秀コンボ.xlsm を開いて再度 seiri を撃つ）。"
+                  "（棚を使う場合は秀マネージャー.xlsm を開いて再度 seiri を撃つ）。"
                   "報告は要点だけ 3 行程度（5 行以内）（何をどこに直したかを番地で。経過・秒数・長い説明は書かない）")
     elif not errs:
         print("次の手: なし＝これで仕上がり（先撃ちは 1 回で終える）。道具をこれ以上撃たない"
@@ -3188,7 +3206,7 @@ def _shelf_source(xl):
 
     make_catalog.py（作業ファイル\\project\\fixtures\\shelf_exam）と同じ畳み方を道具側に持たせた。
     固定の shelf_catalog.tsv を鵜呑みにせず、開いているブック・アドインの中身から毎回組み立てる
-    （棚が増減しても道具の目録が古くならない）。秀コンボ.xlam が載っていれば優先して持ち主にする（2026-10-09）。
+    （棚が増減しても道具の目録が古くならない）。秀マネージャー.xlam（無ければ秀コンボ.xlam）が載っていれば優先して持ち主にする（2026-10-09）。
     """
     if _SHELF_SOURCE_CACHE.get('res'):
         return _SHELF_SOURCE_CACHE['res']
@@ -3198,11 +3216,10 @@ def _shelf_source(xl):
         return None, None
     candidates = []
     from vbam_vba import _project_book_name
-    # 秀コンボ.xlam を優先的に探索
-    for p in projects:
+    # 棚のアドインを優先的に探索
+    for name, p in _owner_projects(xl, projects):
         try:
-            name = _project_book_name(xl, p)
-            if name and name.lower() == '秀コンボ.xlam':
+            if name:
                 text = shelf_text(p)
                 if text:
                     res = (name, text.split('\r\n'))
@@ -3379,7 +3396,7 @@ def _shelf_words(wb, path, apply, tries):
     try:
         wb.VBProject.VBComponents('コンボ道具')
     except Exception:
-        print(f"直す棚のブック（コンボ道具のある秀コンボ.xlsm）を前に出してください（いま前: {wb.Name}）")
+        print(f"直す棚のブック（コンボ道具のある秀マネージャー.xlsm）を前に出してください（いま前: {wb.Name}）")
         return False
     try:
         edits = vp.read_words_edits(path)
