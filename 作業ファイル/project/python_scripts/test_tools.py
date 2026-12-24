@@ -1266,6 +1266,9 @@ def test_injection_route_ledger():
         # 2026-12-23: ブックを閉じる前に HTML の窓を片付ける 1 行を Workbook_BeforeClose に足す。入れるのは固定の名前
         # （TURBO_RUNTIME_NAME）と固定の文だけ＝外から名前が流入しない（台帳への登録は 12/24）
         ('vbam_turbo.py', 'ensure_close_hook'),
+        # 2026-12-24: turbo-from-userform の呼び出し元の書き換え。入れるのは同じブックの既存の行を読み替えた物で、新しい名前は
+        # check_vba_identifier 済みの TB_ のモジュールと開くマクロだけ。控えを取り、コンパイルが通らなければ戻す
+        ('vbam_turbo.py', '_apply_line_edits'),
     }
     found = set()
     for fname in sorted(os.listdir(base)):

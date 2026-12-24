@@ -1327,6 +1327,27 @@ def test_outside_callers_in_standard_module_are_translated():
     assert {p for p, _, _ in changed} == {'呼ぶ', '別'}
 
 
+def test_line_edits_touch_only_changed_lines():
+    """呼び出し元の書き換えは、変わる行だけを下から差し替える（丸ごと入れ直すとショートカットキーが消える）"""
+    old = ['Sub 呼ぶ()', '    A.Show', '    x = 1', '    Unload A', 'End Sub']
+    new = ['Sub 呼ぶ()', '    TB_A.TB_開く', '    x = 1', '    TB_A.TB_準備', '    TB_A.TB_解放', 'End Sub']
+
+    class _Cm:
+        def __init__(self, lines):
+            self.lines = list(lines)
+
+        def DeleteLines(self, start, n):
+            del self.lines[start - 1:start - 1 + n]
+
+        def InsertLines(self, start, text):
+            self.lines[start - 1:start - 1] = text.split('\r\n')
+    cm = _Cm(old)
+    edits = tb._line_edits(old, new)
+    assert [e[0] for e in edits] == [4, 2]
+    tb._apply_line_edits(cm, edits)
+    assert cm.lines == new
+
+
 def _vba_text_back(src, name):
     """_text_to_vba_functions が書いた関数の組を読み、元の文字列に戻す"""
     out = ''

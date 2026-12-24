@@ -184,8 +184,10 @@ py vba_manager.py turbo-module                                        # TurboWV2
 py vba_manager.py turbo-build --sample 設計図.json                    # UserForm なしで作るときの設計図の見本 → turbo-build 設計図.json
 ```
 
-- できる物: 標準モジュール `TB_フォーム名`。開くマクロは `TB_フォーム名.フォーム名をターボで開く`。**元の UserForm は残る**
-  （呼んでいる側の `フォーム名.Show` は変換では書き換わらないので、開くマクロの呼び出しに直す）。
+- できる物: 標準モジュール `TB_フォーム名`。開くマクロは `TB_フォーム名.フォーム名をターボで開く`。**元の UserForm は残る**。
+  同じブックの標準・クラス・シートのモジュールで `フォーム名.Show`・`フォーム名.部品.Value = …` などと呼んでいる所は、窓の手に書き換える
+  （変わる行だけ差し替える＝ショートカットキーは残る。前の中身は控えに取り、コンパイルが通らなければ戻す。書き換えないなら `--keep-callers`。`turbo-check`・`turbo-palette` は書き換えない）。
+  返事の「手で直す所」だけは自分で直す。
 - 変換の前にブックを保存しておく。フォームは閉じておく（出ていると Designer が読めない）。
 - `--embed` を付けないと、画面はブックと同じフォルダの `フォーム名_turbo.html` になる（同じ名前があるときは `--overwrite`・控えを取る）。
 - `--theme` は standard（元の色）/ compact / calm / dark / modern / blue / wine / green / purple / brown / cream / orange。

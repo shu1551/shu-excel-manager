@@ -82,7 +82,7 @@ https://github.com/shu1551/shu-vba-manager
 
 - AI に頼むなら、ブックを保存してフォームを閉じ、「このフォームを HTML の窓にして」と言います
 - コマンドなら `py vba_manager.py turbo-from-userform フォーム名 --embed --png`。標準モジュール `TB_フォーム名` が出来て、
-  `フォーム名をターボで開く` で開きます。元の UserForm は残ります（`フォーム名.Show` を書いている所は、開くマクロの呼び出しに直します）
+  `フォーム名をターボで開く` で開きます。元の UserForm は残ります。同じブックの中で `フォーム名.Show` などと呼んでいる所は、新しい窓を開く形に書き換えます（書き換えないなら `--keep-callers`）
 - 要る物は 64 ビット版の Excel と WebView2 ランタイム（Windows 11 には入っています）
 - テーマ・常駐・試し撃ちの命令は、手順書 `.claude/skills/excel-userform-builder/SKILL.md` の E. にあります
 ## 動く条件

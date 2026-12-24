@@ -1126,6 +1126,7 @@ def build_parser():
     p.add_argument("--pad", type=int, default=0, help="フォーム外周に呼吸の余白(px)を追加する")
     p.add_argument("--png", action="store_true", help="変換直後に実窓を描画して写真を撮り、はみ出しを検査する")
     p.add_argument("--test", dest="test_flag", action="store_true", help="変換直後に本物の WebView2 窓で実機テストする")
+    p.add_argument("--keep-callers", dest="keep_callers", action="store_true", help="フォームを呼んでいる側（フォーム名.Show など）は書き換えない")
     p = sub.add_parser("turbo-build", help="設計図 JSON からモダン HTML フォーム（Flex/Grid・CSS変数・UXフィードバック内蔵）を直接生成する")
     p.add_argument("posargs", nargs="*", help="<設計図.json>（--sample 時は出力先.json）")
     p.add_argument("--sample", action="store_true", help="設計図 JSON のサンプルを書き出す")

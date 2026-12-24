@@ -22,6 +22,7 @@ WebView2（TurboWV2 ランタイム: postMessage + ExecuteScript メモリ直結
 import base64
 import colorsys
 import ctypes
+import difflib
 import ctypes.wintypes as wt
 import hashlib
 import html as _html
@@ -5930,13 +5931,66 @@ def cmd_turbo_module(args):
     return st != 'failed'
 
 
+def _line_edits(old, new):
+    """行の並び old を new にする差し替え [(開始行(1 始まり), 消す行数, [入れる行])]。下から順（番号がずれないように）"""
+    ops = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+    return [(i1 + 1, i2 - i1, new[j1:j2]) for tag, i1, i2, j1, j2 in reversed(ops) if tag != 'equal']
+
+
+def _apply_line_edits(cm, edits):
+    """変わる行だけを差し替える。丸ごと入れ直すと、見えない Attribute 行（ショートカットキー）が消える"""
+    for start, ndel, lines in edits:
+        if ndel:
+            cm.DeleteLines(start, ndel)
+        if lines:
+            cm.InsertLines(start, '\r\n'.join(lines))
+
+
+def rewrite_form_callers(xl, wb, forms):
+    """同じブックの標準・クラス・シートのモジュールで「フォーム名.～」と呼んでいる所を、変換した窓の手へ替える。
+    全体コンパイルが通らなければ全部戻す。→ (替えた [(部品.手続き, 前, 後)], 手で直す所 [(部品, 行)], 控えのパス, 戻した理由)"""
+    from vbam_vba import _compile_vbproject
+    changed, left, todo = [], [], []
+    for c in wb.VBProject.VBComponents:
+        if c.Name.lower() == TURBO_RUNTIME_NAME.lower():
+            continue
+        old = _comp_code(c)
+        if not old or _TURBO_GEN_MARK in old[:1500]:
+            continue
+        if int(c.Type) == 3:          # 変換していないほかの UserForm は触らず、知らせるだけ
+            if c.Name not in forms:
+                for name in forms:
+                    if re.search(r'(?i)(?<![\w.])' + re.escape(name) + r'\s*\.\s*Show(?!\w)', old):
+                        left.append((c.Name, f'{name}.Show（UserForm の中の呼び出し）'))
+            continue
+        new, swaps, rest = translate_outside_callers(old, forms)
+        left.extend((f'{c.Name}.{p}', ln) for p, ln in rest)
+        if new == old:
+            continue
+        changed.extend((f'{c.Name}.{p}', a, b) for p, a, b in swaps)
+        todo.append((c, old.split('\r\n'), new.split('\r\n')))
+    if not todo:
+        return changed, left, None, None
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    backup = os.path.join(BACKUP_DIR, f'{os.path.splitext(wb.Name)[0]}_呼び出し元_{time.strftime("%Y%m%d_%H%M%S")}.txt')
+    Path(backup).write_text(''.join(f"===== {c.Name} =====\n" + '\n'.join(old) + '\n' for c, old, _ in todo), encoding='utf-8')
+    for c, old, new in todo:
+        _apply_line_edits(c.CodeModule, _line_edits(old, new))
+    res = _compile_vbproject(xl, wb) or {}
+    if res.get('ok') is False:
+        for c, old, _new in todo:
+            _apply_line_edits(c.CodeModule, _line_edits(_comp_code(c).split('\r\n'), old))
+        return [], left, backup, str(res.get('detail') or 'コンパイルが通りません')
+    return changed, left, backup, None
+
+
 def cmd_turbo_from_userform(args):
     """UserForm を VBA ターボ（WebView2 専用）へ変換し、VBE 全体コンパイルまで保証する"""
     import form_inspect
     t0 = time.time()
     pos = list(args.posargs or [])
     if not pos:
-        print(f'使い方: turbo-from-userform <フォーム名> [--name 名前] [--theme 名前] [--resident] [--with-modules] [--overwrite] [--png] [--test]')
+        print(f'使い方: turbo-from-userform <フォーム名> [--name 名前] [--theme 名前] [--resident] [--with-modules] [--overwrite] [--png] [--test] [--keep-callers]')
         return False
     theme = (getattr(args, 'theme', None) or 'standard').strip().lower()
     if theme not in _TURBO_THEMES:
@@ -6079,6 +6133,22 @@ def cmd_turbo_from_userform(args):
         print(f'全体コンパイル: NG（{compile_err}）')
         return False
     print('全体コンパイル: PASS')
+
+    # 呼んでいる側の書き換え（命令から直に呼んだときだけ。check・palette・子フォームでは触らない）
+    if not getattr(args, 'keep_callers', True) and owner_name == wb.Name:
+        forms = {comp.Name: form_ref_info(comp, (module_name, open_macro))}
+        have = {c.Name.lower() for c in wb.VBProject.VBComponents}
+        forms.update({n: child_forms[n] for n in used_children
+                      if n in child_forms and child_forms[n]['module'].lower() in have})
+        swapped, rest, backup, reverted = rewrite_form_callers(xl, wb, forms)
+        if reverted:
+            print(f'呼び出し元の書き換え: 戻しました（{reverted}）。{comp.Name}.Show の所は手で直してください')
+        elif swapped:
+            print(f'呼び出し元を {len(swapped)} か所書き換えました（前の中身の控え: {backup}）:')
+            for where, a, b in swapped[:10]:
+                print(f'  - {where}: {a} → {b}')
+        if rest:
+            print(f'手で直す所 ({len(rest)} 件): ' + '／'.join(f'{w}: {ln}' for w, ln in rest[:8]))
 
     ok = True
     if getattr(args, 'png', False):
