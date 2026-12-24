@@ -7919,12 +7919,32 @@ def _find_addin(xl, file_name):
     return None
 
 
-def _other_excel_apps(xl):
-    """焼く台（xl）以外に動いている Excel をすべて返す（窓の Hwnd で見分ける）。
+def _is_background_excel(app, addin_file):
+    """道具が裏で起こした見えない Excel（公開用の写しの先組み・実射の台など）か。
+
+    見えなくても、そのアドインを本当に開いている Excel は .xlam を掴んでいて上書きの邪魔になるので、裏の物とは数えない。
+    Installed は登録一覧（レジストリ）の印で、載せていない台でも True になるので当てにしない。
+    """
+    try:
+        if bool(app.Visible):
+            return False
+    except Exception:
+        return False                   # 聞けない（セルの編集中など）＝使う人の Excel として扱う
+    try:
+        return app.Workbooks(addin_file) is None
+    except Exception:
+        return True
+
+
+def _other_excel_apps(xl, addin_file):
+    """焼く台（xl）以外に動いている、使う人の Excel をすべて返す（窓の Hwnd で見分ける）。
 
     焼く xlsm が使う人の Excel に開いていないと、get_workbook は見えない別の Excel で開く。
     アドインの外す・入れ直すをその台だけでやると、使う人の Excel には載らないまま
     「載っています」と報告していた（2026-10-03 実害＝Ctrl+Shift+M が効かなくなった）。
+
+    裏で動く道具の Excel は数えない。2 冊を続けて焼くと、1 冊目の後に起きた先組みの Excel からアドインを外して
+    先組みを落とし、「載っていません」と外れの知らせを出していた（2026-12-24）。
     """
     def hwnd(app):
         try:
@@ -7948,7 +7968,8 @@ def _other_excel_apps(xl):
         if h is None or h in seen:
             continue
         seen.add(h)
-        apps.append(app)
+        if not _is_background_excel(app, addin_file):
+            apps.append(app)
     return apps
 
 
@@ -8521,7 +8542,7 @@ def cmd_register_addin(args):
             print(f"  ⚠ 外せませんでした（このまま焼きます）: {ex}")
     # 使う人の Excel（焼く台とは別の Excel）でも外す。読み込んだままだと .xlam が掴まれて上書きできず、
     # 焼いた後に入れ直さないと使う人の Excel にだけ載らない（2026-10-03 実害）
-    others = _other_excel_apps(xl)
+    others = _other_excel_apps(xl, addin_file)
     others_had = set()                 # もともと入っていた Excel だけ入れ直す（外していた人のアドインは入れない・総点検 30）
     for k, app in enumerate(others):
         a = _find_addin(app, addin_file)

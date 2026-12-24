@@ -5033,9 +5033,83 @@ Sub 選んだ住所の左に郵便番号を書く()
     ' 選ぶ列: 1
     ' 形: なし
     ' 選んでいる住所のセルから全国郵便データで郵便番号を引き、それぞれ左隣のセルに書く。
-    ' 中身は shu003「選択セルの左側に郵便番号を入力」（全国郵便.xlsm を読み、初回だけ読み込んで以後は瞬時）を呼ぶ。棚にはこの入口だけを置く
+    ' データはデスクトップの 郵便\全国郵便.xlsm（初回だけ読み込んで以後は瞬時。ファイルが変わったら読み直す）。1 件に絞れない住所・空欄・A 列はそのまま残す
+    Static 郵便表 As Variant, 読んだ時刻 As Date
+    Dim 対象 As Range, セル As Range, データ本 As Workbook, 開いた As Boolean, 置き場 As String
+    Dim 住所 As String, 根 As String, 長さ As Long, 行 As Long, 一致数 As Long, 一致行 As Long, 決定行 As Long
+    Dim 件数 As Long, 総数 As Long, 誤り番号 As Long, 誤り文 As String
     If TypeName(Selection) <> "Range" Then Exit Sub
-    Application.run "'" & ThisWorkbook.Name & "'!選択セルの左側に郵便番号を入力"
+    Set 対象 = Intersect(Selection, ActiveSheet.UsedRange)
+    If 対象 Is Nothing Then Exit Sub
+    総数 = 対象.Cells.Count
+    置き場 = CreateObject("WScript.Shell").SpecialFolders("Desktop") & "\郵便\全国郵便.xlsm"
+    If Len(Dir$(置き場)) = 0 Then Err.Raise 53, , "郵便番号のデータがありません（" & 置き場 & "）"
+    On Error GoTo 片付け
+    Application.ScreenUpdating = False
+    ' データをメモリへ（初回か、ファイルが更新されていたときだけ）
+    If isEmpty(郵便表) Or FileDateTime(置き場) <> 読んだ時刻 Then
+        On Error Resume Next
+        Set データ本 = Workbooks("全国郵便.xlsm")
+        On Error GoTo 片付け
+        If データ本 Is Nothing Then
+            Set データ本 = Workbooks.Open(置き場, UpdateLinks:=0, ReadOnly:=True)
+            開いた = True
+        End If
+        With データ本.Worksheets("全国郵便")
+            郵便表 = .Range("B7:D" & .Cells(.rows.Count, "C").End(xlUp).Row).Value
+        End With
+        読んだ時刻 = FileDateTime(置き場)
+        If 開いた Then データ本.Close SaveChanges:=False
+        開いた = False
+    End If
+    For Each セル In 対象.Cells
+        住所 = ""
+        If Not IsError(セル.Value) Then 住所 = Replace(セル.Value, "市字", "市")
+        If セル.Column > 1 And Len(住所) > 0 Then
+            決定行 = 0
+            ' 段階1: 頭から 1 文字ずつ伸ばし、含む一致がちょうど 1 件になったら確定
+            For 長さ = 1 To Len(住所)
+                一致数 = 0
+                For 行 = 1 To UBound(郵便表, 1)
+                    If InStr(1, 郵便表(行, 1), Left$(住所, 長さ), vbBinaryCompare) > 0 Then
+                        一致数 = 一致数 + 1
+                        一致行 = 行
+                        If 一致数 > 1 Then Exit For
+                    End If
+                Next 行
+                If 一致数 = 1 Then 決定行 = 一致行
+                If 一致数 < 2 Then Exit For
+            Next 長さ
+            ' 段階2: 末尾の番地・丁目などを剥がし、末尾一致がちょうど 1 件なら親の地区と確定
+            If 決定行 = 0 Then
+                根 = 住所
+                Do While Len(根) > 1 And InStr("0123456789０１２３４５６７８９-－丁目番地号 　", Right$(根, 1)) > 0
+                    根 = Left$(根, Len(根) - 1)
+                Loop
+                一致数 = 0
+                For 行 = 1 To UBound(郵便表, 1)
+                    If Right$(郵便表(行, 1), Len(根)) = 根 Then
+                        一致数 = 一致数 + 1
+                        一致行 = 行
+                        If 一致数 > 1 Then Exit For
+                    End If
+                Next 行
+                If 一致数 = 1 Then 決定行 = 一致行
+            End If
+            If 決定行 > 0 Then セル.Offset(0, -1).Value = 郵便表(決定行, 2)
+        End If
+        件数 = 件数 + 1
+        If 総数 > 1 And 件数 Mod 5 = 0 Then Application.StatusBar = "郵便番号を検索中… " & 件数 & "/" & 総数
+    Next セル
+片付け:
+    誤り番号 = Err.Number: 誤り文 = Err.Description
+    On Error GoTo -1
+    On Error Resume Next
+    If 開いた Then データ本.Close SaveChanges:=False
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    On Error GoTo 0
+    If 誤り番号 <> 0 Then Err.Raise 誤り番号, , 誤り文
 End Sub
 
 Sub 選んだ列が空欄の行を削除する()
