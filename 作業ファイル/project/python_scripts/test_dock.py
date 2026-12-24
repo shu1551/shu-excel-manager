@@ -213,7 +213,7 @@ def test_orphan_only_lonely_pattern_20261106():
 
 def test_principle_formula_kinds_20261106():
     fm = [("S", "A1", "=SUM(Jan:Dec!B2)"), ("S", "A2", "=SUM(Sheet1!A1:B2)"), ("S", "A3", "=SUM('Q1:Q4'!B2)"),
-          ("S", "A4", "=[Book1.xlsx]Sheet1!A1+1"), ("S", "A5", "='C:\d\[b.xls]S'!A1"), ("S", "A6", "=[1]Sheet1!A1"),
+          ("S", "A4", "=[Book1.xlsx]Sheet1!A1+1"), ("S", "A5", r"='C:\d\[b.xls]S'!A1"), ("S", "A6", "=[1]Sheet1!A1"),
           ("S", "A7", "=Tbl[Col]+1"), ("S", "A8", '="[x.xlsx] a:b!c"'), ("S", "A9", "=A1:B2"),
           ("S", "A10", "=" + "+".join(["A1"] * 120)), ("S", "A11", "=" + "IF(A1," * 8 + "1" + ",2)" * 8),
           ("S", "A12", "=IF(A1>0,1,2)")]
