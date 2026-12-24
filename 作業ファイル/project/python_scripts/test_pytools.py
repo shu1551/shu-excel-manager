@@ -127,3 +127,85 @@ def test_publish_watches_ci_in_background(tmp_path, monkeypatch):
     assert pt.ci_note(tmp_path / "none.json") == ""
     monkeypatch.undo()
     assert pt.start_ci_watch(tmp_path, sha) is False  # 試験の中では裏を起こさない
+
+
+# ---- 撃ち直しを減らす（2026-12-24） ----
+SRC = '''class A:
+    def f(self, x):
+        if x > 1:  # 大きい（全角）
+            y = foo(x,  1)
+
+            return y
+        return 0
+'''
+
+
+def _loose(old, new, seg=SRC):
+    hit = pt.loose_match(seg, old, new)
+    return None if hit is None else (seg[:hit[0]] + hit[2] + seg[hit[1]:], hit[3])
+
+
+def test_loose_match_fits_indent_spaces_width_and_line_numbers():
+    """写し違いを合わせて当てる。変えていない行は元の字のまま残す（全角の（）や 2 つ空きを書き換えない）。"""
+    want = SRC.replace("            return y", "            z = 1\n            return y")
+    old = "def f(self, x):\n    if x > 1:  # 大きい(全角)\n        y = foo(x, 1)\n\n        return y"
+    got, what = _loose(old, old.replace("        return y", "        z = 1\n        return y"))
+    assert got == want and "字下げ" in what, got
+    got, what = _loose("L3:         if x > 1:  # 大きい（全角）\nL4:             y = foo(x,  1)",
+                       "L3:         if x > 2:  # 大きい（全角）\nL4:             y = foo(x,  1)")
+    assert got == SRC.replace("x > 1", "x > 2") and "行番号" in what, got
+
+
+def test_loose_match_refuses_when_it_cannot_be_sure():
+    twice = SRC + SRC.replace("class A", "class B")
+    old = "if x > 1:  # 大きい(全角)\n    y = foo(x, 1)"
+    assert _loose(old, old.replace("1)", "2)"), twice) is None                    # 2 か所に当たる
+    assert _loose("y=foo(x, 1)", "y=foo(x, 2)") is None                           # 短い文は、たまたま当たる
+    assert _loose("if x > 1:  # 大きい(全角)\n    y = foo(x, 1)\n    return y", "") is None      # 行の並びが違う
+    add = "return y\n    return 0\n\n\ndef g():\n    return 1"
+    assert _loose("y = foo(x, 1)\n\n        return y\n    return 0", "y = foo(x, 1)\n\n        " + add) is None  # 足す def がどこの物か
+
+
+def test_near_text_shows_the_real_lines():
+    out = pt.near_text(SRC, "if x > 1:  # 大きい\n    y = foo(x, 9)\n\n    return y")
+    assert out.splitlines()[0] == "    L3:         if x > 1:  # 大きい（全角）" and "L4:             y = foo(x,  1)" in out, out
+    assert pt.near_text(SRC, "まったく関わりの無い文がここにある") == ""
+
+
+def test_take_pending_replaces_only_the_missed_one(tmp_path):
+    p = tmp_path / "sub" / "pending.json"
+    first = [{"file": "a.py", "old": "x", "new": "y"}, {"file": "b.py", "old": "p", "new": "q", "func": "f"}]
+    assert pt.take_pending(p, first) == (first, "")
+    assert "全部を送って" in pt.take_pending(p, [{"redo": 1}])[1]                   # 覚えが無い
+    pt.keep_pending(p, first)
+    got, why = pt.take_pending(p, [{"redo": 2, "old": "P", "new": "q"}, {"file": "c.py", "content": "1"}])
+    assert not why and got == [first[0], {"file": "b.py", "old": "P", "new": "q"}, {"file": "c.py", "content": "1"}], got
+    assert pt.take_pending(p, [{"redo": 2, "count": 2}])[0][1] == {**first[1], "count": 2}       # 一言だけ足す
+    assert pt.take_pending(p, [{"redo": 1, "drop": True}])[0] == [first[1]]
+    assert "ありません" in pt.take_pending(p, [{"redo": 3}])[1]
+
+
+def test_inspect_lists_functions_called_inside(tmp_path):
+    out = pt.inspect(["wrap_it"], root=_tree(tmp_path))
+    assert "中で呼ぶ関数" in out and "vbam_mod.py:L5 inner_one(x)" in out, out
+
+
+def test_fix_stats_counts_turns_reasons_and_seconds(tmp_path):
+    import time
+    t = time.time() - 1000
+    rows = [("ask", 0, {}), ("inspect", 5, {}), ("fix", 20, {}), ("fixed", 22, {"ok": False, "why": "miss", "sec": 0.3}),
+            ("fix", 30, {}), ("fixed", 32, {"ok": True, "sec": 1.5, "tsec": 0.9, "fns": ["a.py:f"], "loose": 1}),
+            ("pub", 50, {"ok": True, "sec": 18}), ("done", 60, {}),
+            ("ask", 100, {}), ("done", 110, {}),                                   # 直していない頼みは数えない
+            ("ask", 200, {}), ("fix", 210, {}), ("fixed", 211, {"ok": True, "sec": 1.1, "tsec": 0.5, "fns": ["b.py:g"]}), ("done", 220, {})]
+    log = tmp_path / "t.jsonl"
+    log.write_text("".join(json.dumps({"ts": t + s, "kind": k, "sid": "a", **x}) + "\n" for k, s, x in rows), encoding="utf-8")
+    s = pt.fix_stats(14, log)
+    assert (s["turns"], s["once"], s["fixed"], s["ok"], s["why"], s["loose"], s["pub"]) == (2, 1, 3, 2, {"miss": 1}, 1, 18), s
+    text = pt.fix_stats_text(14, log)
+    assert "直す前の文が当たらない 1" in text and "2 件の頼み" in text, text
+    assert pt.fixed_since_publish(log, "a") == ["b.py:g"]                          # 公開した分は数えない
+    with open(log, "a", encoding="utf-8") as f:                                     # 戻した直しも数えない
+        f.write(json.dumps({"ts": time.time(), "kind": "fixed", "sid": "a", "ok": True, "undo": True}) + "\n")
+    assert pt.fixed_since_publish(log, "a") == [] and pt.fix_stats(14, log)["fixed"] == s["fixed"]
+    assert "ありません" in pt.fix_stats_text(14, tmp_path / "none.jsonl")

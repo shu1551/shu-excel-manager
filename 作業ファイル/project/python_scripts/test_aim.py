@@ -122,6 +122,9 @@ def test_shelf_aim_headers_match_aim_rows():
             if os.path.exists(c):
                 macro_dir = c
                 break
+    if not os.path.isdir(macro_dir):                      # 道具だけを置いた写しには棚の書き出しが無い
+        import pytest
+        pytest.skip('棚の書き出しが無い置き場')
     bas_files = glob.glob(os.path.join(macro_dir, '表の整理*.bas'))
     assert bas_files, f"No macro files found in {macro_dir}"
 

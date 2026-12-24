@@ -7,8 +7,9 @@
 「表示」「発表」「キャンセル」「フェイスブック」のような、字を含むだけで Excel ではない語では流さない。
 手順書は写しを持たず、SKILL.md を正本にして毎回そこから読む。
 
-道具を直す頼み（関数名が出る頼み）では、その関数の定義と当たる試験の 1 本も先に差し込み、
+道具を直す頼みでは、名前の出た関数の定義と当たる試験の 1 本（名前が出なければ直す所の候補）も先に差し込み、
 頼みの始まりと終わりの印を .py_turns.jsonl に残す（py_fix が頼みからの秒数を数える・vbam_pytools）。
+会話の終わりには、道具の直しの後に裏で回した全部の試験を確かめ、落ちていれば 1 度だけ続きを頼む（vbam_testpick・2026-12-24）。
 
 登録: py excel_hooks.py --install（~/.claude/settings.json に足す・何度撃っても 1 つだけ）
 外す: py excel_hooks.py --uninstall
@@ -35,7 +36,8 @@ EXCLUDE = ["表示", "発表", "代表", "表現", "表記", "表明", "表面",
            "表層", "表裏", "表敬", "表決", "表象", "表皮", "表看板", "表通り", "表沙汰", "表向き", "表玄関",
            "キャンセル", "アクセル", "カプセル", "ランセル", "ディーゼル",
            "フェイスブック", "ノートブック", "ガイドブック", "ハンドブック", "ブックマーク", "ブックオフ", "ルックブック",
-           "シートベルト", "シートカバー"]
+           "シートベルト", "シートカバー",
+           "エクセルマネージャー", "エクセル マネージャー", "エクセルドック"]     # 道具の名前（「セル」を含むだけで、表の話とは限らない・2026-12-24）
 
 
 def skill_paths():
@@ -140,6 +142,16 @@ def main(argv):
         import vbam_pytools                      # 同じフォルダの部品（頼みの印・先回り）
     except Exception:
         vbam_pytools = None
+    if kind == "done":
+        try:
+            import vbam_testpick
+            why = vbam_testpick.stop_reason(json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace") or "{}"))
+            if why:                              # 直しが残っている＝この頼みはまだ終わっていない（終わりの印は次に付ける）
+                sys.stdout.buffer.write(json.dumps({"decision": "block", "reason": why}, ensure_ascii=False).encode("utf-8"))
+                sys.stdout.flush()
+                return 0
+        except Exception:
+            pass
     try:
         vbam_pytools.mark(kind)
     except Exception:

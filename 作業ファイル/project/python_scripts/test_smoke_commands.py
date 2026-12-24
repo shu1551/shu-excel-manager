@@ -267,7 +267,7 @@ def _run_child(tools, sandbox, part, parts):
     _install_guard(sandbox)
 
     found = {}
-    seen = set()
+    seen = {}           # 数えた例外（番号だけ覚えると、片付いた例外と同じ番号の別の間違いを見落とす・2026-12-24）
     current = [""]
     prefix = os.path.normcase(tools)
 
@@ -275,7 +275,7 @@ def _run_child(tools, sandbox, part, parts):
         if event == "exception":
             exc = arg[1]
             if id(exc) not in seen and _is_real_bug(exc):
-                seen.add(id(exc))
+                seen[id(exc)] = exc
                 where = f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
                 found.setdefault((where, type(exc).__name__, str(exc)[:200]), current[0])
         return local_trace
@@ -285,6 +285,29 @@ def _run_child(tools, sandbox, part, parts):
             frame.f_trace_lines = False
             return local_trace
         return None
+
+    # Python 3.13 から。例外が起きたときだけ呼ばれる＝呼び出しのたびに止まる settrace より速い（3.12 は途中で落ちる版がある・2026-12-24）
+    mon = sys.monitoring if sys.version_info >= (3, 13) else None
+    if mon is None:
+        def watch(on):
+            sys.settrace(global_trace if on else None)
+    else:
+        mine = {}
+
+        def on_raise(code, _offset, exc):
+            path = code.co_filename
+            if path not in mine:
+                mine[path] = os.path.normcase(path).startswith(prefix)
+            if mine[path] and id(exc) not in seen and _is_real_bug(exc):
+                seen[id(exc)] = exc
+                where = f"{os.path.basename(path)}:{sys._getframe(1).f_lineno}"
+                found.setdefault((where, type(exc).__name__, str(exc)[:200]), current[0])
+
+        mon.use_tool_id(mon.DEBUGGER_ID, "smoke")
+        mon.register_callback(mon.DEBUGGER_ID, mon.events.RAISE, on_raise)
+
+        def watch(on):
+            mon.set_events(mon.DEBUGGER_ID, mon.events.RAISE if on else mon.events.NO_EVENTS)
 
     parser = vm.build_parser()
     subs = {}
@@ -318,7 +341,7 @@ def _run_child(tools, sandbox, part, parts):
                     continue
                 runs += 1
                 timer.start()
-                sys.settrace(global_trace)
+                watch(True)
                 fn(args)
             except KeyboardInterrupt:
                 slow.append(current[0])
@@ -326,8 +349,9 @@ def _run_child(tools, sandbox, part, parts):
                 pass
             finally:
                 Fake.broken = False
-                sys.settrace(None)
+                watch(False)
                 timer.cancel()
+                seen.clear()
     result = {"commands": done, "runs": runs, "slow": slow,
               "bugs": [{"where": w, "type": t, "msg": m, "command": c} for (w, t, m), c in sorted(found.items())]}
     out.write("\n" + MARK + json.dumps(result) + "\n")
@@ -337,25 +361,55 @@ def _run_child(tools, sandbox, part, parts):
 
 # ---------------------------------------------------------------- ここまで
 
-def run_smoke(source=HERE, timeout=300, parts=min(16, os.cpu_count() or 1)):
+def run_smoke(source=HERE, timeout=300, parts=int(os.environ.get("VBAM_SMOKE_PARTS") or min(16, os.cpu_count() or 1))):
     """コマンドを parts 組に分けて同時に通し、結果をまとめて返す。"""
-    with ThreadPoolExecutor(parts) as pool:
-        results = list(pool.map(lambda i: _run_part(source, timeout, i, parts), range(parts)))
+    master = tempfile.mkdtemp(prefix="vbam_smoke_src_")
+    try:
+        _copy_tools(source, master)
+        with ThreadPoolExecutor(parts) as pool:
+            results = list(pool.map(lambda i: _run_part(master, timeout, i, parts), range(parts)))
+    finally:
+        shutil.rmtree(master, ignore_errors=True)
     bugs = {(b["where"], b["type"], b["msg"]): b for r in results for b in r["bugs"]}
     return {"commands": len({c for r in results for c in r["commands"]}), "runs": sum(r["runs"] for r in results),
             "slow": [c for r in results for c in r["slow"]], "bugs": [bugs[k] for k in sorted(bugs)]}
 
 
-def _run_part(source, timeout, part, parts):
+def _copy_tools(source, dest):
+    """道具の写しを dest に作る。前に作られた .pyc も写す（古ければ Python が自分で読み直す）。"""
+    cache = os.path.join(source, "__pycache__")
+    os.makedirs(os.path.join(dest, "__pycache__"))
+    for f in os.listdir(source):
+        if f.endswith((".py", ".json", ".md", ".tsv", ".txt")) and not f.startswith("_") \
+                and os.path.isfile(os.path.join(source, f)):
+            shutil.copy2(os.path.join(source, f), dest)
+            pyc = f"{f[:-3]}.{sys.implementation.cache_tag}.pyc"
+            if f.endswith(".py") and os.path.isfile(os.path.join(cache, pyc)):
+                shutil.copy2(os.path.join(cache, pyc), os.path.join(dest, "__pycache__"))
+
+
+def _link_tools(master, tools):
+    """写しをもう 1 つ作る。書き換わらない .py と .pyc は中身を写さずにつなぐ（つなげなければ写す）。"""
+    for sub in ("", "__pycache__"):
+        os.makedirs(os.path.join(tools, sub), exist_ok=True)
+        for f in os.listdir(os.path.join(master, sub)):
+            src, dst = os.path.join(master, sub, f), os.path.join(tools, sub, f)
+            if not os.path.isfile(src):
+                continue
+            try:
+                if not f.endswith((".py", ".pyc")):
+                    raise OSError
+                os.link(src, dst)
+            except OSError:
+                shutil.copy2(src, dst)
+
+
+def _run_part(master, timeout, part, parts):
     """道具の写しを一時フォルダに作り、別プロセスで 1 組ぶんのコマンドを通す。"""
     sandbox = tempfile.mkdtemp(prefix="vbam_smoke_")
     try:
         tools = os.path.join(sandbox, "tools")
-        os.makedirs(tools)
-        for f in os.listdir(source):
-            if f.endswith((".py", ".json", ".md", ".tsv", ".txt")) and not f.startswith("_") \
-                    and os.path.isfile(os.path.join(source, f)):
-                shutil.copy2(os.path.join(source, f), tools)
+        _link_tools(master, tools)
         home = os.path.join(sandbox, "home")
         os.makedirs(home)
         env = {k: v for k, v in os.environ.items() if not k.endswith(("_API_KEY", "_TOKEN"))}

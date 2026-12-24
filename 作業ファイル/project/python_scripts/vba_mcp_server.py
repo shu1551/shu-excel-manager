@@ -358,6 +358,7 @@ def _run_deferred_saves():
 
 
 _RELOAD_ORDER = ['py_symbols',   # 2026-12-10 名前で直す・呼び元の確かめ（vba_manager・vbam_pytools が関数の中で import する）
+                 'vbam_testpick',   # 2026-12-24 試験を選ぶ・裏で回す（_reload_order は vbam_test で始まる物を拾わないので、ここに書く）
                  # 2026-12-18 フォームの下の層（vbam_htmlform などが関数の中で import する。ここに無いと reload しても古い版のまま）
                  'form_layout', 'form_builder', 'form_inspect',
                  'vbam_core', 'vbam_view', 'vbam_edit', 'vbam_vba', 'vbam_form2vba', 'vbam_build',
@@ -1139,12 +1140,14 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
 
     edits=[{"file": "vbam_core.py", "old": "直す前の文", "new": "直した後の文"}, ...]（何ファイル・何か所でも 1 回に。
     old は 1 か所に決まる長さ。1 本でも外れる・構文が壊れるなら何も書かない。.bas は直さない）。
-    同じ文を全部なら "count": N（数が違えば書かない）、関数の中だけなら "func": "関数名" を足す。
+    同じ文を全部なら "count": N（数が違えば書かない）、関数の中だけなら "func": "関数名"、近い 1 か所なら "line": 行番号 を足す。
+    字下げ・空白・全角半角・行番号（L12: ）の写し違いは道具が合わせる。書けなかったときは頼みを覚えているので、
+    外れた物だけ {"redo": 番号, "old": …, "new": …} で送り直す（ほかは送らなくてよい）。
     .py は名前でも直せる: {"file", "symbol": "Cls.meth", "body": "def の全文"}＝丸ごと差し替え / {"file", "symbol", "delete": true}＝消す /
     {"file", "after" か "before": "名前", "body": "足す本文"}＝足す（長い関数の数行の直しは old/new の方が送る量が少ない）。
     新しいファイルは {"file": "x.py", "content": "全文"} で作る。
     引数を変えた・消した関数の呼び元が合わなくなるなら書かない（呼び元も同じ回で直す。わかって進めるなら "force": true）。
-    test: 省略=直したモジュールを読み込む試験だけ / "all"=全部 / "none"=回さない / "test_x.py -k 語" 等はそのまま pytest へ。
+    test: 省略=直した関数を通る試験だけ先に（全部は裏で回し、落ちたら次の返事か会話の終わりに知らせる） / "all"=全部 / "none"=回さない / "test_x.py -k 語" 等はそのまま pytest へ。
     試験だけ回すなら edits を省いて test="all" 等だけで撃つ（何も書かない）。
     返事の [見直し] に直した関数の呼び元が出る。呼び元が困らないか確かめてから公開する。
     publish="題" で、当たる試験と公開の試験が通ったときだけ公開する（止まったら公開しない。push は裏で送る。2 行目からは本文）。
@@ -1164,7 +1167,7 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
         # 見直した後の公開だけ（直しは前の py_fix で書いてある）
         return note + vbam_pytools.publish_now(publish.replace('"', ""), [])
     res = vba_manager.py_fix_core(edits, test=test, undo=undo, root=os.path.dirname(os.path.abspath(__file__)),
-                                  reload_fn=reload_tools, run_tests=vba_manager.run_tool_tests)
+                                  reload_fn=reload_tools, run_tests=vba_manager.run_tool_tests, background=not publish.strip())
     if no_edits:
         return res + note  # 試験だけ（直していないので [見直し]・「直しました」は付けない）
     if not res.startswith("[OK]") or "[NG]" in res or _re.search(r"\b\d+ failed\b|\b\d+ errors?\b", res):
@@ -1191,6 +1194,7 @@ def py_inspect(targets: list | str, max_chars: int = 16000) -> str:
     """道具の読む所を並べて 1 回で取る（定義・呼び元・関連テスト）。読む頼みも 1 手目はこれ（2026-12-10）。
     targets=["関数名", "Class.method", "vbam_core.py:L10-L40", "vba_manager.py:関数名", "vbam_core.py", "/正規表現/"]
     /正規表現/ と定義の無い語はコード全部から探し、どの関数の中かと前後の行を返すので Grep に分けなくてよい。
+    どこを直すか分からないときは、頼みの言葉をそのまま渡す（["…が動かない"]）＝直す所の候補と一番上の定義が出る。
     （ファイル名だけなら見取り図＝クラス・関数と行の範囲。足りなければ max_chars を上げるか、続けて読む）。直す前に、直す関数の呼び元と試験まで読んでから直し方を決める。
     """
     import vbam_pytools

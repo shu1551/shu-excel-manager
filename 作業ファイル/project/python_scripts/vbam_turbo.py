@@ -149,6 +149,11 @@ def _vb_quote_flat(s):
 
 def _vb_literal_parts(text):
     """1 行の文字列を VBA の文字列リテラルと ChrW の並びにする（CP932 に無い字・タブは ChrW で書く）"""
+    try:                                         # ふつうの行は 1 度の往復で済ませる（1 字ずつだと画面の文 4 本で 0.1 秒・2026-12-24）
+        if min(text, default=' ') >= ' ' and text.encode('cp932').decode('cp932') == text:
+            return ['"' + text.replace('"', '""') + '"']
+    except UnicodeError:
+        pass
     out, buf = [], ''
     for ch in text:
         try:
@@ -4272,9 +4277,9 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
             lines += _vb_assign_lines(f'.性質({_vb_quote_flat(nm + ".Caption")})', c['caption'], '    ')
         if c.get('tag'):
             lines += _vb_assign_lines(f'.性質({_vb_quote_flat(nm + ".Tag")})', c['tag'], '    ')
-        lines.append(f'    .性質({_vb_quote_flat(nm + ".Enabled")}) = {"\"0\"" if c.get("enabled") is False else "\"1\""}')
-        lines.append(f'    .性質({_vb_quote_flat(nm + ".Visible")}) = {"\"0\"" if c.get("visible") is False else "\"1\""}')
-        lines.append(f'    .性質({_vb_quote_flat(nm + ".Locked")}) = {"\"1\"" if c.get("locked") is True else "\"0\""}')
+        lines.append(f'    .性質({_vb_quote_flat(nm + ".Enabled")}) = "{0 if c.get("enabled") is False else 1}"')
+        lines.append(f'    .性質({_vb_quote_flat(nm + ".Visible")}) = "{0 if c.get("visible") is False else 1}"')
+        lines.append(f'    .性質({_vb_quote_flat(nm + ".Locked")}) = "{1 if c.get("locked") is True else 0}"')
         for pk in ('left', 'top', 'width', 'height'):
             if c.get(pk) is not None:
                 lines.append(f'    .性質({_vb_quote_flat(nm + "." + pk.capitalize())}) = "{float(c[pk]):g}"')
@@ -4288,7 +4293,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
             lines.append(f'    .値({_vb_quote_flat(nm)}) = "{iv}"')
         elif k in ('CheckBox', 'ToggleButton'):
             on = c.get('value') in (True, 1, -1, '1', 'True')
-            lines.append(f'    .値({_vb_quote_flat(nm)}) = {"\"1\"" if on else "\"0\""}')
+            lines.append(f'    .値({_vb_quote_flat(nm)}) = "{1 if on else 0}"')
         elif k == 'OptionButton':
             if c.get('value') in (True, 1, -1, '1', 'True'):
                 lines.append(f'    .値({_vb_quote_flat(groups[nm])}) = {_vb_quote_flat(nm)}')
@@ -4427,6 +4432,9 @@ def _text_to_vba_exprs(text, max_bytes=600):
         if not ln:
             if tail:
                 stmts.append('vbLf')
+            continue
+        if len(ln) * 2 <= max_bytes and max(ln) <= '\uffff':      # 上限に届きようのない行は、数えずに 1 本で書く
+            stmts.append(_vb_literal(ln) + tail)
             continue
         piece, size = '', 0
         for ch in ln:

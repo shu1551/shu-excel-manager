@@ -63,3 +63,25 @@ def test_install_skips_wrong_shape(tmp_path):
         assert "settings.json の形が違うので書きませんでした" in out
         assert p.read_text(encoding="utf-8") == text
         assert not (tmp_path / "settings.json.bak").exists()
+
+
+def test_tool_names_with_cell_inside_are_not_sheet_talk():
+    """「エクセルマネージャー」は「セル」を含むだけ。道具を直す頼みに、表の手順を差し込まない（2026-12-24）。"""
+    assert eh.kinds("エクセルマネージャーの更新登録が遅い") == []
+    assert eh.kinds("エクセルマネージャーで表を直して") == ["sheet"]
+
+
+def test_stop_asks_to_go_on_only_when_background_tests_failed(monkeypatch, capsysbinary):
+    import io
+
+    import vbam_pytools
+    import vbam_testpick
+    marks = []
+    monkeypatch.setattr(vbam_pytools, "mark", lambda kind, *a, **k: marks.append(kind))
+    for why in ("落ちています", ""):
+        monkeypatch.setattr(vbam_testpick, "stop_reason", lambda d, w=why: w if d == {"stop_hook_active": False} else "読めていない")
+        monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b'{"stop_hook_active": false}'), encoding="utf-8"))
+        assert eh.main(["done"]) == 0
+        out = capsysbinary.readouterr().out.decode("utf-8")
+        assert (json.loads(out) == {"decision": "block", "reason": why}) if why else out == ""
+    assert marks == ["done"]                             # 続きを頼んだ回は、まだ終わりの印を付けない

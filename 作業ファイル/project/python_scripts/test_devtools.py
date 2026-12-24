@@ -1192,3 +1192,66 @@ def test_py_inspect_searches_regex_unknown_word_and_module_name(tmp_path):
     assert "### mod.py:L1-L2 (alpha)" in vbam_pytools.inspect("mod.alpha", root=tmp_path)
     cut = vbam_pytools.inspect(["mod.py:L1-L2"], root=tmp_path, max_chars=40)
     assert "## mod.py:L1-L2" in cut and "上限 40 字" in cut
+
+
+# ---- py_fix を速く（撃ち直しを減らす・当たる試験だけ先に・2026-12-24） ----
+def test_py_fix_fits_copy_slips_and_resends_only_the_miss(tmp_path, monkeypatch):
+    """字下げの写し違いは合わせて書く。外れたときは実物を返し、外れた 1 本だけ redo で送り直せる。"""
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
+    src = "def f(x):\r\n    if x:\r\n        return compute(x, 1)\r\n    return 0\r\n\r\n\r\ndef compute(a, b):\r\n    return a + b\r\n"
+    (tmp_path / "m.py").write_bytes(src.encode("utf-8"))
+    (tmp_path / "n.py").write_text("LIMIT = 1\n", encoding="utf-8")
+    ng = vm.py_fix_core([{"file": "n.py", "old": "LIMIT = 1", "new": "LIMIT = 2"},
+                         {"file": "m.py", "old": "return a - b  # 引く", "new": "return a * b"}], test="none", root=tmp_path)
+    assert ng.startswith("[NG]") and "L8:     return a + b" in ng and '{"redo": 2, ' in ng and "ほかの 1 本は道具が覚えている" in ng, ng
+    assert (tmp_path / "n.py").read_text(encoding="utf-8") == "LIMIT = 1\n"
+    ok = vm.py_fix_core([{"redo": 2, "old": "return a + b", "new": "return a * b"}], test="none", root=tmp_path)
+    assert ok.startswith("[OK]") and "2 ファイル・2 か所" in ok, ok
+    assert (tmp_path / "n.py").read_text(encoding="utf-8") == "LIMIT = 2\n"
+    ok = vm.py_fix_core([{"file": "m.py", "old": "if x:\n    return compute(x,1)", "new": "if x > 0:\n    return compute(x,1)"}],
+                        test="none", root=tmp_path)
+    assert ok.startswith("[OK]") and "1 本目は字下げのずれを合わせた（L2）" in ok, ok
+    assert (tmp_path / "m.py").read_bytes() == src.replace("if x:", "if x > 0:").replace("a + b", "a * b").encode("utf-8")
+    assert "全部を送って" in vm.py_fix_core([{"redo": 1}], test="none", root=tmp_path)      # 書いた後は、前の頼みを持ち越さない
+
+
+def test_py_fix_line_picks_the_nearest_of_same_texts(tmp_path, monkeypatch):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "m.py").write_text("def f():\n    a = 1\n    return a\n\n\ndef g():\n    a = 1\n    return a\n", encoding="utf-8")
+    ng = vm.py_fix_core([{"file": "m.py", "old": "    a = 1", "new": "    a = 2"}], test="none", root=tmp_path)
+    assert "2 か所（L2・L7）〔f・g の中〕" in ng and '"line": 行番号' in ng, ng
+    ok = vm.py_fix_core([{"file": "m.py", "old": "    a = 1", "new": "    a = 2", "line": 8}], test="none", root=tmp_path)
+    assert ok.startswith("[OK]"), ok
+    assert (tmp_path / "m.py").read_text(encoding="utf-8").splitlines()[1::5] == ["    a = 1", "    a = 2"]
+
+
+def test_py_fix_runs_only_tests_that_reach_the_fix(tmp_path, monkeypatch):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "vbam_m.py").write_text("def one():\n    return 1\n\n\ndef two():\n    return 2\n", encoding="utf-8")
+    (tmp_path / "test_m.py").write_text(
+        "import vbam_m\n\n\ndef test_a():\n    assert vbam_m.one() == 1\n\n\ndef test_b():\n    assert vbam_m.two() == 2\n", encoding="utf-8")
+    calls = []
+    out = vm.py_fix_core([{"file": "vbam_m.py", "old": "return 2", "new": "return 1 + 1"}], root=tmp_path,
+                         run_tests=lambda a: calls.append(a) or "[OK] 試験")
+    assert out.startswith("[OK]") and calls == [["test_m.py::test_b"]], (out, calls)
+
+
+def test_run_tool_tests_named_tests_do_not_start_workers(monkeypatch):
+    """1 本ずつ名指しされた試験は、何本でも 150 までは並べる手を起こさない（起こす分だけ遅い）。全部のときは並べる。"""
+    import subprocess
+    cmds = []
+
+    class R:
+        returncode, stdout, stderr = 0, b"3 passed in 0.1s", b""
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: cmds.append(cmd) or R())
+    vm.run_tool_tests([f"test_x.py::test_{i}" for i in range(12)])
+    vm.run_tool_tests([])
+    assert "-n" not in cmds[0] and "-n" in cmds[1], cmds
+
+
+def test_stats_fix_is_wired(capsys, monkeypatch):
+    import vbam_pytools
+    monkeypatch.setattr(vbam_pytools, "fix_stats_text", lambda days: f"道具の直し {days}")
+    args, _msg, _ = vm.parse_command_tokens(vm.build_parser(), ["stats", "--fix", "--days", "3"])
+    vm._raw_command_table()["stats"](args)
+    assert "道具の直し 3" in capsys.readouterr().out

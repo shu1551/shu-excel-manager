@@ -48,6 +48,7 @@ https://github.com/shu1551/shu-vba-manager
 | `作業ファイル/project/python_scripts/vba_manager.py` ほか `vbam_*.py` | 道具の本体。MCP サーバーが中で呼びます。コマンドラインからも使えます（`py vba_manager.py list` など） |
 | `…/vbam_prefire.py` `vbam_agent.py` `vbam_objects.py` ほか | 頼みの文から棚のマクロを選んで先に撃つ部分・依頼文を渡して最後まで回す命令（agent）・グラフやピボットを読む目 |
 | `…/form_builder.py` ほか `form_*.py` | UserForm を宣言で組む・検査する |
+| `…/vbam_turbo.py` `vbam_turbo_wv2.py` | UserForm を HTML の窓（WebView2）に置き換える（VBA ターボ） |
 | `…/test_*.py` | 機械の試験（Excel も AI も使わないものが大半。`py -m pytest -q`） |
 | `作業ファイル/project/macros/*.bas` | 棚の書き出し 3 本（棚の全部が入った `表の整理`・共通の下請けの `表の整理_下請け`・言い方の台帳と正規表現の代わりを持つ `棚の辞書`）。**秀マネージャーに入っているものと同じなので、ふだんは取り込む必要はありません。** アドインを使わずに、ほかのブックへ棚だけ入れたいときに使います（3 本そろえて取り込む）。文字コードは Shift-JIS（CP932） |
 | `作業ファイル/project/fixtures/` | **お題の作り手**。正解つきの表を種の番号から作るスクリプト（`make_pairs.py` のある仕事ごとのフォルダが 100）と、依頼文・言い換え。もとは鍛える回路（10 月 8 日に外した）のための物で、今は棚のマクロを直したときの試しの表を作るのに使えます。作った表（xlsx）は入れていないので、各フォルダで `py make_pairs.py` を実行すると作れます。`fixtures/マクロの鍛え方.md` は当時の手順の記録です。<br>`fixtures/はじめての表/make_sample.py` は、下の「最初の 1 回」で使う汚れた試しの表を作ります。<br>`fixtures/shelf_exam/` の `.tsv` は**棚の問題集**（頼みの文と、当たるべき棚）。棚の頭の語（依頼の語・依頼の組）を直したら `shelf --check` で、横取りや取りこぼしが出ていないかを確かめます。<br>`fixtures/ribbon_catalog.tsv` は Excel のリボンの全コマンドを 棚にする／もう棚にある／棚にしない に分けた目録です |
@@ -74,6 +75,16 @@ https://github.com/shu1551/shu-vba-manager
 「表の整理」モジュールを読み、マクロの頭に書いてある「依頼の語」に当たるものを、AI より先に撃ちます。
 アドインだけでも、マクロは一覧から人の手で撃てます。
 
+### UserForm を HTML の窓に置き換える（VBA ターボ）
+
+道具には、今ある UserForm を Excel の中で開く HTML の窓（WebView2）に変換する命令があります。動かすのはブックに入る標準モジュール
+`TurboWV2` だけで、64 ビットの VBA と Windows の機能で出来ています（外部 DLL・参照設定は要りません）。秀コンボのフォームも、この形にしてあります。
+
+- AI に頼むなら、ブックを保存してフォームを閉じ、「このフォームを HTML の窓にして」と言います
+- コマンドなら `py vba_manager.py turbo-from-userform フォーム名 --embed --png`。標準モジュール `TB_フォーム名` が出来て、
+  `フォーム名をターボで開く` で開きます。元の UserForm は残ります（`フォーム名.Show` を書いている所は、開くマクロの呼び出しに直します）
+- 要る物は 64 ビット版の Excel と WebView2 ランタイム（Windows 11 には入っています）
+- テーマ・常駐・試し撃ちの命令は、手順書 `.claude/skills/excel-userform-builder/SKILL.md` の E. にあります
 ## 動く条件
 
 - Windows 版の Excel（デスクトップ版）

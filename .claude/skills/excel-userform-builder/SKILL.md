@@ -7,7 +7,7 @@ description: >
   「Excel のフォーム」「倍率回転フォーム」「カレンダーフォーム」など、Excel UserForm に関する
   作成・修正・再構築の話をしたときに必ずこのスキルを使うこと。
   フォームのコントロール配置だけでなく、VBA イベントコードの作成も含む。
-  HTML で作る入力フォーム（Edge の小さな窓・html-form-*）もこのスキル。
+  HTML で作る入力フォーム（Edge の小さな窓・html-form-*）と、UserForm を HTML の窓に置き換える VBA ターボ（turbo-*・WebView2）もこのスキル。
 ---
 
 # Excel UserForm Builder
@@ -60,7 +60,7 @@ py vba_manager.py form-to-vba <フォーム名> --name 新名 --sub 作成マク
 - 自分自身のブックで作成マクロを実行しても現存フォームを壊さないよう、生成コードは同名フォームを
   いきなり消さず一度逃がしてから差し替える（削除直後の名前は Excel を閉じるまで VBE が握るため）。
 
-### D. HTML のフォーム（Edge の小さな窓で入力を受け取る）
+### D. HTML のフォーム（Edge の小さな窓で入力を受け取る） UserForm を HTML の見た目に**置き換える**なら、下の E（VBA ターボ）を先に使う。D は表から入力の窓を作る・外の Edge で受け取るときの道。
 UserForm の代わりに、HTML 1 枚を Edge の小さな窓（`--app`）で開き、決定した値を受け取る。
 見た目は HTML と CSS で作れ、.frx も Designer も使わない。受け渡しはクリップボード
 （`HTMLFORM:<目印>:OK|CANCEL|ERROR` の後に `名前<TAB>値` の行）。部品は対になっていて、
@@ -169,6 +169,32 @@ py vba_manager.py html-form-test マクロ名 [名前=値 ...] [--ask 頼み ...
 - 押していない画面には、Edge がクリップボードへ書かせない。だから html-form-test は Edge を別の置き場で開き、
   CDP の口から Ctrl+Enter を送る（人がキーで決定するのと同じ通り道。窓が手前に無くても届く）。
 
+### E. UserForm を HTML の窓に置き換える（VBA ターボ・WebView2）
+UserForm を、Excel の中で開く HTML の窓に変換する。ランタイムの標準モジュール `TurboWV2`（64 ビットの VBA だけ・外部 DLL なし・
+参照設定なし・クリップボード不使用）を道具がブックに入れる。64 ビット版の Excel と WebView2 ランタイム（Windows 11 には入っている）が要る。
+
+```
+py vba_manager.py turbo-from-userform <フォーム名> --embed            # 変換して全体コンパイルまで（画面もモジュールの中に持つ）
+py vba_manager.py turbo-from-userform <フォーム名> --embed --theme blue --png
+py vba_manager.py turbo-shot <フォーム名>                             # 本物の窓を写真に・はみ出しを検査
+py vba_manager.py turbo-test <フォーム名> --set 欄=値 --click ボタン名   # 本物の窓で操作（--rclick 欄・--key 欄:キー・--child 開くボタン）
+py vba_manager.py turbo-check <フォーム名>                            # 変換 → コンパイル → 写真 → 実機の動きを一度に
+py vba_manager.py turbo-palette <フォーム名>                          # 配色を並べた 1 枚の比較
+py vba_manager.py turbo-module                                        # TurboWV2 だけを入れる・新しくする
+py vba_manager.py turbo-build --sample 設計図.json                    # UserForm なしで作るときの設計図の見本 → turbo-build 設計図.json
+```
+
+- できる物: 標準モジュール `TB_フォーム名`。開くマクロは `TB_フォーム名.フォーム名をターボで開く`。**元の UserForm は残る**
+  （呼んでいる側の `フォーム名.Show` は変換では書き換わらないので、開くマクロの呼び出しに直す）。
+- 変換の前にブックを保存しておく。フォームは閉じておく（出ていると Designer が読めない）。
+- `--embed` を付けないと、画面はブックと同じフォルダの `フォーム名_turbo.html` になる（同じ名前があるときは `--overwrite`・控えを取る）。
+- `--theme` は standard（元の色）/ compact / calm / dark / modern / blue / wine / green / purple / brown / cream / orange。
+- `--resident`（常駐）は元が ShowModal=False のフォームなら自動。`--with-modules` は元のブックだけにある依存モジュールも写す。
+- ブックには `TurboWV2` のほか、`ThisWorkbook` の `Workbook_BeforeClose` に片付けの 1 行が入る。開いたままの窓があるブックを
+  マクロから閉じるときは、先に `TurboWV2.完全に片付ける` を呼ぶ。
+- Designer に焼いて残していた設定の欄は、見えないシート「フォームの設定」に移る。
+- 返事の「コメント化した行」は、そのままでは動かない所。1 本ずつ見る。
+- 生成したモジュールを手で直さず、直すのは道具（`vbam_turbo*.py`）の側。元のフォームを直して `--overwrite` で作り直せる。
 ### 作業前に：表示中のフォームは Designer が取れない
 フォームが画面に出ていると、そのフォームの Designer に触れない＝配置の取得も変更もできない。
 **人に「閉じてください」と頼まず、自分で閉じる。**

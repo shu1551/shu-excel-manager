@@ -454,6 +454,8 @@ def build_parser():
     p.add_argument("--top", dest="top", type=int, default=None, help="コマンド別の表示件数（既定 20）")
     p.add_argument("--slow", dest="slow", nargs="?", const=True, default=False, type=_slow_arg,
                    help="遅い手を名指しして集計（stats --slow [--days 14]）。数 N を渡すと遅かった呼び出しの上位 N 件（既定 8）")
+    p.add_argument("--fix", dest="fix", action="store_true",
+                   help="道具（.py）の直しの速さ＝頼みから直すまで・終わりまでの秒、py_fix の回数、外れた理由、試験と公開の秒（既定 14 日・2026-12-24）")
     p.add_argument("--cmd", dest="cmd_filter", default=None,
                    help="このコマンドだけ集計し、失敗の理由を全部の型で出す（例 --cmd patch-procedure・2026-10-29）")
     p.add_argument("--json", action="store_true", help="結果をJSON形式で出力")
@@ -2249,15 +2251,15 @@ def run_tool_tests(extra=None):
     here = os.path.dirname(os.path.abspath(__file__))
     extra = [a for a in (extra or []) if a != "--"]
     cmd = [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "--tb=short", "-W", "ignore"]
-    n_files = sum(1 for a in extra if a.endswith(".py") or "::" in a)
-    n_tests = 0
+    n_files = sum(1 for a in extra if a.endswith(".py"))
+    n_tests = sum(1 for a in extra if "::" in a)
     for a in extra:
         p = os.path.join(here, a)
         if a.endswith(".py") and os.path.isfile(p):
             with open(p, encoding="utf-8", errors="replace") as f:
                 n_tests += len(re.findall(r"^def test_", f.read(), re.M))
     # 少ない試験は並べる手を起こす分だけ遅くなるので、1 本の手で回す
-    if n_files == 0 or n_files >= 3 or n_tests >= 150:
+    if (n_files == 0 and n_tests == 0) or n_files >= 3 or n_tests >= 150:
         cmd += ["-n", str(max(1, min(8, os.cpu_count() or 2))), "--dist", "worksteal"]
     cmd += extra
     t0 = time.perf_counter()
@@ -2300,17 +2302,45 @@ def _py_fix_test_args(test):
     return [a[1:-1] if len(a) > 1 and a[0] == a[-1] and a[0] in "\"'" else a for a in _shlex.split(t, posix=False)]
 
 
-def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_tests=None):
+def _related_test_files(root, stems):
+    """直したモジュール（stems）を読み込む試験ファイル（試験を 1 本ずつ選べないときの控え）。"""
+    tests = []
+    for tf in sorted(root.glob("test_*.py")):
+        src = tf.read_text(encoding="utf-8", errors="replace")
+        if tf.stem in stems or any(re.search(rf"^\s*(import|from)\s+[\w., ]*\b{re.escape(s)}\b", src, re.M) for s in stems):
+            tests.append(tf.name)
+    return tests
+
+
+def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_tests=None, background=True):
+    """直す・構文の確かめ・読み直し・当たる試験までを 1 回で回す（中身は _py_fix_run）。
+    結末（通った・外れた理由・秒・直した関数の名前）を .py_turns.jsonl に 1 行残す（stats --fix が読む・2026-12-24）。
+    background=False: 全部の試験を裏で回さない（すぐ後に公開するとき。公開は全部の試験を自分で回す）。"""
+    import time as _time
+    t0, info = _time.perf_counter(), {"background": background}
+    res = _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info)
+    if len(info) > 1:
+        try:
+            import vbam_pytools as _vpt
+            _vpt.log_fixed(res, info, _time.perf_counter() - t0, root)
+        except Exception:                    # 残せなくても、直しは済んでいる（この直しで記録の部品を変えたときなど）
+            pass
+    return res
+
+
+def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
     """直す・構文の確かめ・読み直し・当たる試験までを 1 回で回す（2026-12-04）。
 
     edits: [{"file": 道具のフォルダからの相対パス, "old": 直す前の文, "new": 直した後の文}, ...]（JSON 文字列でも可）。
-      old は 1 か所に決まる長さで（"count": N なら N か所とも直す。数が違えば書かない。"func": 名前 で関数の中に絞る）。
+      old は 1 か所に決まる長さで（"count": N なら N か所とも直す。数が違えば書かない。"func": 名前 で関数の中に絞る。
+      "line": 行番号 なら、同じ文が何か所もあっても一番近い 1 か所）。字下げ・空白・全角半角・行番号の写し違いは道具が合わせる。
       old を "" にして無いファイルを名指しするか、{"file", "content": 全文} で新しく作る。
       .py は名前でも直せる（py_symbols.apply_symbol_edit・GAS マネージャーと共通）: {"file", "symbol": "Cls.meth", "body": def の全文}
       ＝丸ごと差し替え / {"file", "symbol", "delete": true}＝消す / {"file", "after" か "before": 名前, "body": 足す本文}。
       どれか 1 本でも当たらない・構文が壊れる・知らない名前を使う・呼び元と合わなくなるなら、1 文字も書かずに理由を返す
-      （呼び元の止めは、どれか 1 本に "force": true で外せる）。
-    test: ""=直したモジュールを読み込む試験だけ回す / "all"=全部 / "none"=回さない / それ以外=pytest に渡す引数。
+      （呼び元の止めは、どれか 1 本に "force": true で外せる）。書かずに返したときは頼みを覚えておくので、
+      外れた物だけ {"redo": 番号, "old": …, "new": …} で送り直せる（ほかは前の頼みのまま・2026-12-24）。
+    test: ""=直した関数を通る試験だけ先に回し、全部は裏で回す / "all"=全部 / "none"=回さない / それ以外=pytest に渡す引数。
       edits が無くて test があれば、何も書かずに試験だけ回す（読み直しも控えもしない・2026-12-24）。
     undo: True で直前の py_fix を元に戻す（読み直しまでする）。
     """
@@ -2324,6 +2354,7 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
     from pathlib import Path as _P
 
     import py_symbols as _pysym
+    import vbam_pytools as _vpt
 
     root = _P(root).resolve()
     text_ext = {".py", ".json", ".md", ".js", ".gs", ".html", ".txt", ".yml", ".yaml", ".ini", ".toml", ".css", ".tsv"}
@@ -2343,9 +2374,11 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
     if undo:
         if not last_file.exists():
             return "[NG] 戻せる py_fix がありません。"
-        info = _json.loads(last_file.read_text(encoding="utf-8"))
+        import vbam_testpick as _tp
+        _tp.bg_cancel()                      # 戻す前の直しで回っている裏の試験は、もう当てにならない
+        last = _json.loads(last_file.read_text(encoding="utf-8"))
         back = []
-        for item in info.get("files", []):
+        for item in last.get("files", []):
             p = _P(item["path"])
             if item.get("created"):
                 if p.exists():
@@ -2355,6 +2388,7 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
                 shutil.copy2(item["backup"], p)
                 back.append(f"- {p.relative_to(root)}")
         last_file.unlink()
+        info.update(undo=True)
         return "[OK] 直前の py_fix を戻しました\n" + "\n".join(back) + "\n" + _reload()
 
     if isinstance(edits, str):
@@ -2368,19 +2402,55 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
                     " / 試験だけ回すなら py_fix(test=\"all\") か py_fix(test=\"test_x.py -k 語\")")
         return f"{run_tests(args)}\n（試験だけ・何も直していません・全体 {_time.perf_counter() - t0:.1f} 秒）"
 
+    pend_file = bak_base / f"pending_{_vpt.sid() or _os.getpid()}.json"      # 会話ごと（ほかの会話の頼みを当ててしまわない）
+    info["redo"] = sum(1 for e in edits if isinstance(e, dict) and e.get("redo"))
+    edits, redo_err = _vpt.take_pending(pend_file, edits)
+    info.update(n=len(edits), files=sorted({str(e.get("file") or e.get("path") or "") for e in edits if isinstance(e, dict)}))
+    if redo_err:
+        info["why"] = "redo"
+        return f"[NG] 1 文字も書いていません\n- {redo_err}"
+
     plan = {}     # path -> {"orig", "cur", "nl", "bom", "created"}
     errs = []
+    missed = []   # 外れた物の番号
     sym_notes = []
+    loose_notes = []
 
-    def _where(cur, seg, scope_s, o):
-        """直す前の文が出てくる行（L12・L40 …。12 か所まで）。"""
+    def _ng(why, text, who=()):
+        """書かずに返す。頼みは覚えておき、外れた物だけ送り直せばよいことを添える。"""
+        info["why"] = why
+        _vpt.keep_pending(pend_file, edits)
+        who = sorted(set(who))
+        if len(edits) > 1 and who:
+            text += (f'\n送り直すのは外れた物だけでよい: py_fix(edits=[{{"redo": {who[0]}, "old": "…", "new": "…"}}])'
+                     f"（{'・'.join(map(str, who))} 本目。ほかの {len(edits) - len(who)} 本は道具が覚えている）")
+        return text
+
+    def _who(path):
+        """そのファイルを直す頼みの番号（構文が壊れた・知らない名前のとき、どれを直せばよいか）。"""
+        return [k for k, e in enumerate(edits, 1)
+                if isinstance(e, dict) and (root / str(e.get("file") or e.get("path") or "")).resolve() == path]
+
+    def _where(cur, seg, scope_s, o, py=False):
+        """直す前の文が出てくる行（L12・L40 …。12 か所まで）。.py なら、どの関数の中かも。"""
         at, k0 = [], seg.find(o)
         while k0 >= 0 and len(at) < 12:
-            at.append("L" + str(cur.count("\n", 0, scope_s + k0) + 1))
+            at.append(cur.count("\n", 0, scope_s + k0) + 1)
             k0 = seg.find(o, k0 + len(o))
-        return "（" + "・".join(at) + "）" if at else ""
+        if not at:
+            return ""
+        tree = _pysym.tree_of(cur) if py else None
+        defs = [d for d in _pysym.all_defs(tree) if not d.in_func] if tree is not None else []
+        inside = []
+        for ln in at:
+            nm = [d.qual for d in defs if d.start <= ln <= d.end]
+            if nm and nm[-1] not in inside:
+                inside.append(nm[-1])
+        return "（" + "・".join(f"L{ln}" for ln in at) + "）" + (f"〔{'・'.join(inside[:6])} の中〕" if inside else "")
 
     for i, e in enumerate(edits, 1):
+        if len(errs) > len(missed):
+            missed.append(i - 1)
         f = e.get("file") or e.get("path")
         sym = _pysym.is_symbol_edit(e)
         if "content" in e and "old" not in e and not sym:
@@ -2448,6 +2518,7 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
                 continue
         seg = st["cur"][scope_s:scope_e]
         c = seg.count(o)
+        is_py = p.suffix.lower() == ".py"
         want_n = e.get("count")
         if want_n not in (None, "", False):
             # 同じ文を全部直す（Serena の expected_count に学んだ）: 数が合うときだけ全部置き換え、合わなければ場所を返して書かない
@@ -2459,26 +2530,46 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
             if want_n >= 1 and c == want_n:
                 st["cur"] = st["cur"][:scope_s] + seg.replace(o, n) + st["cur"][scope_e:]
                 continue
-            where = _where(st["cur"], seg, scope_s, o)
+            where = _where(st["cur"], seg, scope_s, o, is_py)
             errs.append(f"{i} 本目 {f}: 直す前の文が {c} か所{where}あり、count の {want_n} と合いません。"
                         "数を合わせるか、func で関数の中に絞ってください")
             continue
+        if c > 1 and str(e.get("line") or "").lstrip("Ll").isdigit():
+            # 行番号を添えてあれば、一番近い 1 か所（前の直しで少しずれていてもよい。離れすぎ・同じ近さなら決めない）
+            aim, spots, k0 = int(str(e["line"]).lstrip("Ll")), [], seg.find(o)
+            while k0 >= 0:
+                spots.append((abs(st["cur"].count("\n", 0, scope_s + k0) + 1 - aim), k0))
+                k0 = seg.find(o, k0 + len(o))
+            spots.sort()
+            if spots[0][0] <= 40 and spots[0][0] < spots[1][0]:
+                k0 = scope_s + spots[0][1]
+                st["cur"] = st["cur"][:k0] + n + st["cur"][k0 + len(o):]
+                continue
         if c > 1:
-            where = _where(st["cur"], seg, scope_s, o)
+            where = _where(st["cur"], seg, scope_s, o, is_py)
             errs.append(f"{i} 本目 {f}: 直す前の文が {c} か所{where}。1 か所に決まるよう前後を足すか、"
-                        f'全部直すなら "count": {c}、関数の中だけなら "func": "関数の名前"')
+                        f'全部直すなら "count": {c}、関数の中だけなら "func": "関数の名前"、近い 1 か所なら "line": 行番号')
             continue
         if c != 1:
-            hint = ""
-            if c == 0:
-                key = next((ln.strip() for ln in old.splitlines() if ln.strip()), "")
-                hits = [str(k) for k, ln in enumerate(st["cur"].split(nl), 1) if key and key in ln][:5]
-                hint = f"（1 行目「{key[:40]}」は {', '.join(hits)} 行目にある）" if hits else "（1 行目も見つからない）"
-            errs.append(f"{i} 本目 {f}: 直す前の文が {c} か所{hint}。1 か所に決まるよう前後を足してください")
+            # 字面で当たらなくても、行番号・字下げ・空白・全角半角の写し違いだけなら合わせて当てる（2026-12-24）
+            seg_n = seg.replace("\r\n", "\n")
+            hit = _vpt.loose_match(seg_n, old.replace("\r\n", "\n"), new.replace("\r\n", "\n")) \
+                if nl == "\n" or seg.count("\n") == seg.count("\r\n") else None
+            if hit:
+                a0, b0, put, what = hit
+                at = st["cur"].count("\n", 0, scope_s) + seg_n.count("\n", 0, a0) + 1
+                st["cur"] = st["cur"][:scope_s] + (seg_n[:a0] + put + seg_n[b0:]).replace("\n", nl) + st["cur"][scope_e:]
+                loose_notes.append(f"{i} 本目は{what}（L{at}）")
+                continue
+            near = _vpt.near_text(st["cur"].replace("\r\n", "\n"), old.replace("\r\n", "\n"))
+            errs.append(f"{i} 本目 {f}: 直す前の文が 0 か所。"
+                        + (f"一番近い所の実物:\n{near}" if near else "似た所も見つかりません（py_inspect で読み直す）"))
             continue
         st["cur"] = st["cur"][:scope_s] + seg.replace(o, n, 1) + st["cur"][scope_e:]
+    if len(errs) > len(missed):
+        missed.append(len(edits))
     if errs:
-        return "[NG] 1 文字も書いていません\n" + "\n".join(f"- {x}" for x in errs)
+        return _ng("miss", "[NG] 1 文字も書いていません\n" + "\n".join(f"- {x}" for x in errs), missed)
 
     for p, st in plan.items():
         if p.suffix == ".py":
@@ -2486,21 +2577,21 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
                 compile(st["cur"], str(p), "exec")
             except SyntaxError as se:
                 ln = (st["cur"].split(st["nl"]) + [""])[max(0, (se.lineno or 1) - 1)]
-                return (f"[NG] 1 文字も書いていません（構文が壊れる）\n- {p.relative_to(root)}:{se.lineno}: {se.msg}\n"
-                        f"    {ln.strip()[:160]}")
+                return _ng("syntax", f"[NG] 1 文字も書いていません（構文が壊れる）\n- {p.relative_to(root)}:{se.lineno}: {se.msg}\n"
+                           f"    {ln.strip()[:160]}", _who(p))
             if not st["created"]:
                 undef = _pysym.undefined_names(st["orig"], st["cur"])
                 if undef:
                     # 確かめの往復を省くため、そのファイルの頭の import を添える（GAS マネージャーと同じ）
                     imps = [ln.strip() for ln in st["cur"].splitlines()[:60] if ln.startswith(("import ", "from "))][:12]
-                    return ("[NG] 1 文字も書いていません（未定義変数の疑い・NameError 防止）\n"
-                            + "\n".join(f"- {p.relative_to(root)}: {u}" for u in undef[:8])
-                            + (("\n[このファイルの import]\n  " + "\n  ".join(imps)) if imps else ""))
+                    return _ng("undef", "[NG] 1 文字も書いていません（未定義変数の疑い・NameError 防止）\n"
+                               + "\n".join(f"- {p.relative_to(root)}: {u}" for u in undef[:8])
+                               + (("\n[このファイルの import]\n  " + "\n  ".join(imps)) if imps else ""), _who(p))
         elif p.suffix == ".json":
             try:
                 _json.loads(st["cur"])
             except ValueError as je:
-                return f"[NG] 1 文字も書いていません（JSON が壊れる）\n- {p.relative_to(root)}: {je}"
+                return _ng("json", f"[NG] 1 文字も書いていません（JSON が壊れる）\n- {p.relative_to(root)}: {je}", _who(p))
 
     # 引数を変えた・消した関数の呼び元がまだ合うかを、書く前に確かめる（Serena の参照探しに学んだ・2026-12-10）
     caller_notes = []
@@ -2513,9 +2604,11 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
         except Exception as cc_err:
             cc_hard, caller_notes = [], [f"呼び元の確かめは飛ばしました（{type(cc_err).__name__}: {cc_err}）"]
         if cc_hard and not any(isinstance(x, dict) and x.get("force") for x in edits):
-            return ("[NG] 1 文字も書いていません（呼び元と合わなくなる）\n" + "\n".join(f"- {x}" for x in cc_hard)
-                    + "\n直し方: 呼び元も同じ回の edits で直すか、足した引数に既定値を付けて前の呼び方も通す。"
-                      'わかって進めるなら、どれか 1 本に "force": true')
+            return _ng("caller", "[NG] 1 文字も書いていません（呼び元と合わなくなる）\n" + "\n".join(f"- {x}" for x in cc_hard)
+                       + "\n直し方: 呼び元も同じ回の edits で直すか、足した引数に既定値を付けて前の呼び方も通す。"
+                         'わかって進めるなら、どれか 1 本に "force": true。\n今の頼みは道具が覚えている＝'
+                         '呼び元の直しだけなら py_fix(edits=[{"redo": 1}, {"file": …, "old": …, "new": …}])、'
+                         '進めるなら py_fix(edits=[{"redo": 1, "force": true}])')
         if cc_hard:
             caller_notes = ["force で進めた（合わない呼び元が残る）: " + " / ".join(cc_hard[:4])] + caller_notes
     bak_dir = bak_base / _time.strftime("%Y%m%d_%H%M%S")
@@ -2545,8 +2638,19 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
                 rows.append(f"{j1 + 1}" if j2 - j1 <= 1 else f"{j1 + 1}-{j2}")
         report.append(f"- {p.relative_to(root)}: {', '.join(rows[:8]) or '-'} 行目（+{plus} −{minus}）" + ("（新しく作った）" if st["created"] else ""))
     last_file.write_text(_json.dumps({"files": rec}, ensure_ascii=False), encoding="utf-8")
+    pend_file.unlink(missing_ok=True)
+    if run_tests is not None and _py_fix_test_args(test) is not None:
+        try:
+            import vbam_testpick as _tp
+            _tp.pretest_start(root)          # 公開の試験を、いま裏で始めておく
+        except Exception:                    # 始められなければ、公開が自分で回す
+            pass
+    if loose_notes:
+        info["loose"] = len(loose_notes)
 
     out = [f"[OK] 直しました（{len(plan)} ファイル・{len(edits)} か所）"] + report
+    if loose_notes:
+        out.append("写し違いを合わせた: " + " / ".join(loose_notes[:6]))
     if sym_notes:
         out.append("名前で: " + " / ".join(sym_notes[:6]))
     out.extend("[呼び元] " + x for x in caller_notes[:4])
@@ -2554,24 +2658,39 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
         out.append(_reload())
 
     args = _py_fix_test_args(test)
+    picked = None
     if args == "":
-        stems = {p.stem for p in plan if p.suffix == ".py"}
-        tests = []
-        for tf in sorted(root.glob("test_*.py")):
-            if tf.stem in stems:
-                tests.append(tf.name)
-                continue
-            try:
-                src = tf.read_text(encoding="utf-8", errors="replace")
-            except Exception:
-                continue
-            if any(_re.search(rf"^\s*(import|from)\s+[\w., ]*\b{_re.escape(s)}\b", src, _re.M) for s in stems):
-                tests.append(tf.name)
-        args = tests or None
-        if not tests:
-            out.append("試験: 直したモジュールを読み込む試験が無いので回していません（全部なら test=\"all\"）")
+        # 直した関数を通る試験だけを先に回す（モジュールを読み込む試験を丸ごと回すと、1 本の関数の直しで 800 本・2026-12-24）
+        import vbam_testpick as _tp
+        py_all = [(p.relative_to(root).as_posix(), st["orig"], st["cur"]) for p, st in plan.items() if p.suffix == ".py"]
+        try:
+            picked = _tp.pick(py_all, root)
+            info["fns"] = picked.get("funcs", [])
+            args = picked["ids"] or None
+        except Exception as pk_err:
+            args = _related_test_files(root, {p.stem for p in plan if p.suffix == ".py"}) or None
+            out.append(f"（試験を選ぶ所が落ちたので、ファイルごと回した: {type(pk_err).__name__}: {pk_err}）")
+        if not args:
+            out.append('試験: 直した所を通る試験はありません（全部なら test="all"）')
+    passed = True
     if args is not None and run_tests is not None:
-        out.append(run_tests(args))
+        t1 = _time.perf_counter()
+        res = run_tests(args)
+        passed = str(res).startswith("[OK]")
+        info.update(tests=len(args), tsec=round(_time.perf_counter() - t1, 1))
+        if not passed:
+            info["why"] = "test"
+        if picked and picked["total"] > len(args):
+            res = f"{res}\n（直した所を通る {picked['total']} 本のうち、近い {len(args)} 本を先に回した）"
+        out.append(res)
+    wants = _py_fix_test_args(test)          # None＝回さない・[]＝もう全部を回した
+    if passed and info.get("background") and wants is not None and wants != [] and run_tests is not None:
+        try:
+            import vbam_testpick as _tp
+            if _tp.bg_start(root):
+                out.append("全部の試験は裏で回しています（待たなくてよい。落ちたら次の返事か、会話の終わりに知らせる）")
+        except Exception as bg_err:
+            out.append(f"（全部の試験を裏で始められませんでした: {type(bg_err).__name__}: {bg_err}。test=\"all\" で確かめる）")
     out.append(f"（全体 {_time.perf_counter() - t0:.1f} 秒・戻すなら py_fix(undo=True)）")
     return "\n".join(x for x in out if x)
 

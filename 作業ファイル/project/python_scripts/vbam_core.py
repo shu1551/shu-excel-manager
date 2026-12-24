@@ -3021,8 +3021,12 @@ def stats_slow_summary(days=14, file_path=None):
 
 
 def cmd_stats(args):
-    """呼び出し台帳の集計: stats [--days N] [--top N] [--slow [N]] [--json]（Excel に触らない）"""
+    """呼び出し台帳の集計: stats [--days N] [--top N] [--slow [N]] [--json] / 道具の直しの速さ: stats --fix（Excel に触らない）"""
     import json
+    if getattr(args, 'fix', False):
+        import vbam_pytools
+        print(vbam_pytools.fix_stats_text(int(getattr(args, 'days', None) or 14)))
+        return True
     slow_arg = getattr(args, 'slow', False)
     is_slow_mode = (slow_arg is True) or (isinstance(slow_arg, str) and not slow_arg.isdigit())
     if is_slow_mode:
