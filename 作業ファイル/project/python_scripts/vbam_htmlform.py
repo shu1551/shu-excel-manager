@@ -2361,18 +2361,11 @@ def _find_table(xl, wb, ws, target):
     return rng, None, ws
 
 
-def cmd_html_form_from_table(args):
-    """表から HTML の入力フォームを作る: html-form-from-table [テーブル名|範囲|シート!範囲] [--name 名前] [--overwrite] [--png] [--test]"""
-    t0 = time.time()
-    xl, wb = get_workbook(None)
-    if not wb.Path:
-        print("エラー: ブックを一度保存してください（HTML はブックと同じフォルダに置き、マクロは ThisWorkbook.Path から開きます）")
-        return False
-    pos = list(args.posargs or [])
-    rng, lo_name, ws = _find_table(xl, wb, wb.ActiveSheet, pos[0] if pos else None)
+def read_table_shape(xl, wb, target):
+    """表の見立て（見出しの行・合計の行・欄・一覧の列）を辞書で返す。見つからなければ訳の文を返す"""
+    rng, lo_name, ws = _find_table(xl, wb, wb.ActiveSheet, target)
     if rng is None or rng.Rows.Count < 1 or rng.Cells.Count < 2:
-        print("エラー: 表の範囲が見つかりません（表の中のセルを選ぶか、テーブル名・番地・「シート!番地」を渡してください）")
-        return False
+        return "表の範囲が見つかりません（表の中のセルを選ぶか、テーブル名・番地・「シート!番地」を渡してください）"
 
     total_at, label = None, None
     if lo_name:
@@ -2401,8 +2394,7 @@ def cmd_html_form_from_table(args):
     from vbam_formbuild import analyze_table_columns
     cols_spec, _text_cols, meta = analyze_table_columns(ws, ana, bool(lo_name))
     if not cols_spec:
-        print("エラー: 入力する列がありません（全部の列が式でした）")
-        return False
+        return "入力する列がありません（全部の列が式でした）"
     values = {j + 1: [row[j] for row in body[:data_n] if j < len(row) and row[j] not in (None, '')]
               for j in range(last_col - first_col + 1)}
     fmts, list_cells = {}, {}
@@ -2421,6 +2413,52 @@ def cmd_html_form_from_table(args):
             pass
     fields = build_fields(cols_spec, list_cells, fmts, values)
 
+    try:                                 # 足したばかりのシートは、VBA の側を一度見るまで CodeName が空
+        code_name = ws.CodeName or next((c.Name for c in wb.VBProject.VBComponents if int(c.Type) == 100
+                                         and str(c.Properties('Name').Value) == ws.Name), '')
+    except Exception:
+        code_name = ''
+    columns = []
+    for j in range(last_col - first_col + 1):
+        head = ws.Cells(header_row, first_col + j).Value2
+        head = str(int(head)) if isinstance(head, float) and head.is_integer() else str(head if head is not None else '')
+        try:
+            fmt = str(ws.Cells(header_row + 1, first_col + j).NumberFormat or '')
+        except Exception:
+            fmt = ''
+        kind = {'date': '日付', 'datetime': '日時', 'time': '時刻', 'percent': '割合%'}.get(fmt_kind(fmt), '文字')
+        comma = re.search(r'#,##0(?:\.0+)?', fmt) if kind == '文字' else None
+        nums = [v for v in values[j + 1] if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        columns.append({
+            'offset': j + 1, 'header': head.replace('\r', '').replace('\n', ' ').replace('\t', ' ').strip(' '),
+            'kind': f'形:{comma.group(0)}' if comma else kind,
+            'right': bool(nums) and len(nums) == len(values[j + 1]) and kind in ('文字', '割合%'),
+            'texts': ['0000/00/00'] if kind in ('日付', '日時') else ['00:00'] if kind == '時刻'
+            else [f'{v:,.0f}' if isinstance(v, float) else str(v) for v in values[j + 1][:200]]})
+    return {'ws': ws, 'sheet': ws.Name, 'code_name': str(code_name), 'table': lo_name,
+            'address': str((rng if lo_name else ana).Address).replace('$', ''),
+            'header_row': header_row, 'first_col': first_col, 'last_col': last_col, 'data_n': data_n,
+            'total_row': header_row + 1 + total_at if total_at is not None else None, 'label': label,
+            'fields': fields, 'values': values, 'columns': columns,
+            'formulas': [columns[c - 1]['header'] for c in meta.get('formula_columns') or []],
+            'protected': bool(ws.ProtectContents)}
+
+
+def cmd_html_form_from_table(args):
+    """表から HTML の入力フォームを作る: html-form-from-table [テーブル名|範囲|シート!範囲] [--name 名前] [--overwrite] [--png] [--test]"""
+    t0 = time.time()
+    xl, wb = get_workbook(None)
+    if not wb.Path:
+        print("エラー: ブックを一度保存してください（HTML はブックと同じフォルダに置き、マクロは ThisWorkbook.Path から開きます）")
+        return False
+    pos = list(args.posargs or [])
+    shape = read_table_shape(xl, wb, pos[0] if pos else None)
+    if isinstance(shape, str):
+        print(f"エラー: {shape}")
+        return False
+    ws, lo_name, fields, label = shape['ws'], shape['table'], shape['fields'], shape['label']
+    header_row, first_col, last_col = shape['header_row'], shape['first_col'], shape['last_col']
+
     base = getattr(args, 'name', None) or lo_name or ws.Name
     ident = vba_ident(base)
     macro, module = f'{ident}をHTMLで入力', f'HF_{ident}'[:31]
@@ -2438,7 +2476,7 @@ def cmd_html_form_from_table(args):
             return False
         print(f"前の画面の控え: {_backup_file(html_path)}")
 
-    addr = str((rng if lo_name else ana).Address).replace('$', '')
+    addr = shape['address']
     vba = table_macro(module, macro, title, html_file, ws.Name, addr, fields, list_object=lo_name,
                       header_row=header_row, first_col=first_col, last_col=last_col, total=label)
     try:
@@ -2466,10 +2504,10 @@ def cmd_html_form_from_table(args):
     print(f"画面: {html_path}（{sum(f['control'] != 'auto' for f in fields)} 項目）")
     for f in fields:
         print(f"  - {f['name']}: {words[f['control']]}{' [必須]' if f['required'] else ''}")
-    if meta.get('formula_columns'):
-        print(f"  （式の列 {len(meta['formula_columns'])} 本は画面に出さず、上の行の式をそのまま使います）")
-    if total_at is not None:
-        print(f"合計の行: {header_row + 1 + total_at} 行目{f'（{label[1]}）' if label else ''}。空いた行が尽きたら、その上に差し込みます")
+    if shape['formulas']:
+        print(f"  （式の列 {len(shape['formulas'])} 本は画面に出さず、上の行の式をそのまま使います）")
+    if shape['total_row']:
+        print(f"合計の行: {shape['total_row']} 行目{f'（{label[1]}）' if label else ''}。空いた行が尽きたら、その上に差し込みます")
     if ws.ProtectContents:
         print("注意: このシートは保護されています。マクロは保護を外すまで書かずに知らせます")
     print(f"マクロ: {module}.{macro}（{'テーブル ' + lo_name if lo_name else '表 ' + ws.Name + '!' + addr} の空いた行に書く）"

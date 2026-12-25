@@ -586,6 +586,81 @@ def load_excel_addins_and_personal(xl):
         pass
 
 
+def _install_com_type_cache():
+    """Excel の物を受け取るたびの型の調べ直しを省く（2026-12-24 実測: 大きいフォームの変換 11.5 秒→5.5 秒・部品の読み取り 1.6→0.4 秒・出来上がりは同じ）。
+
+    late-binding の pywin32 は、受け取った物ごとに名前を型の情報へ問い直し、目次の無い型（_UserForm は 129 項目）は
+    丸ごと作り直す。型の番号（IID）が同じなら答えは同じなので、見つかった物だけ覚える（無かった名前は覚えない）。
+    pywin32 の中身が想定と違えば何もしないか、元の調べ方に戻る。"""
+    try:
+        from win32com.client import dynamic
+        cls = dynamic.CDispatch
+        # 読み直し（reload）で重ね掛けしないよう、元の手は dynamic の側に 1 回だけ控える
+        orig_add = getattr(dynamic, '_vbam_orig_add', None) or cls._LazyAddAttr_
+        orig_make = getattr(dynamic, '_vbam_orig_make', None) or dynamic.MakeOleRepr
+    except Exception:
+        return False
+    dynamic._vbam_orig_add, dynamic._vbam_orig_make = orig_add, orig_make
+    maps = ('mapFuncs', 'propMap', 'propMapGet', 'propMapPut')
+    # 型の番号が「ただの IDispatch」や空の物は、物ごとに中身が違いうるので覚えない
+    vague = ('{00000000-0000-0000-0000-000000000000}', '{00020400-0000-0000-C000-000000000046}')
+    known, full = {}, {}
+
+    def add(self, attr):
+        if self._lazydata_ is None:
+            return 0
+        try:
+            iid = self.__dict__.get('_vbam_iid')
+            if iid is None:    # LazyDispatchItem は作る途中で clsid を消すので、型の情報から取り直して物ごとに控える
+                iid = self.__dict__['_vbam_iid'] = str(self._lazydata_[0].GetTypeAttr()[0])
+            if iid in vague:
+                return orig_add(self, attr)
+            rep = self._olerepr_
+            got = known.get((iid, attr))
+            if got is not None:
+                for name, items in got:
+                    getattr(rep, name).update(items)
+                return 1
+            before = [set(getattr(rep, m)) for m in maps]
+        except Exception:
+            return orig_add(self, attr)
+        res = orig_add(self, attr)
+        if res:
+            new = [(m, {k: getattr(rep, m)[k] for k in set(getattr(rep, m)) - b}) for m, b in zip(maps, before)]
+            new = [(m, d) for m, d in new if d]
+            if new:
+                known[(iid, attr)] = new
+        return res
+
+    def clone(rep):
+        new = object.__new__(type(rep))
+        new.__dict__.update(rep.__dict__)
+        for m in maps:
+            setattr(new, m, dict(getattr(rep, m)))
+        return new
+
+    def make(IDispatch, typeinfo, typecomp):
+        if typeinfo is None or typecomp is not None:
+            return orig_make(IDispatch, typeinfo, typecomp)
+        try:
+            iid = str(typeinfo.GetTypeAttr()[0])
+        except Exception:
+            return orig_make(IDispatch, typeinfo, typecomp)
+        if iid in full:
+            return clone(full[iid])          # 物ごとに別の辞書（あとで足されても他へ移らない）
+        rep = orig_make(IDispatch, typeinfo, typecomp)
+        if iid not in vague and (rep.mapFuncs or rep.propMapGet):
+            full[iid] = clone(rep)
+        return rep
+
+    cls._LazyAddAttr_ = add
+    dynamic.MakeOleRepr = make
+    return True
+
+
+_install_com_type_cache()
+
+
 def _get_active_excel():
     """起動中の Excel.Application に late-binding で接続する(gencache 非経由)。
 
@@ -1221,10 +1296,12 @@ def _get_workbook_uncached(target_file_arg=None, load_addins=False, readonly=Fal
         raise Exception(
             "Excel が起動していません。\n"
             f"  ・Excel で対象ブックを開いてから再実行してください: {target_path}\n"
+            "  ・マクロを読むだけなら、閉じたまま list-file・get-file・grep-files で読めます。\n"
             "  ※ 道具は見えない Excel を自分で起こしません（アドインが外れる原因になるため）。")
     raise Exception(
         "対象ブックが Excel で開いていません。\n"
         f"  ・Excel で対象ブックを開いてから再実行してください: {target_path}\n"
+        "  ・マクロを読むだけなら、閉じたまま list-file・get-file・grep-files で読めます。\n"
         "  ※ 道具は見えない Excel を自分で起こしません（アドインが外れる原因になるため）。")
 
 

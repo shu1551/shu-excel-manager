@@ -1329,6 +1329,7 @@ _CAPABILITIES = {
         ("history", "マクロの本文の歴史（控え・_exports・写しの .xlsm から。COM不要）"),
         ("list-file", "閉じたブックのマクロ一覧（oletools・Excel を開かない）"),
         ("grep-files", "閉じたブック横断のコード検索（oletools・Excel を開かない）"),
+        ("get-file", "閉じたブック・書き出した .bas のプロシージャを見る（oletools・Excel を開かない）"),
         ("export-file", "閉じたブックのモジュールを .bas に書き出す（ファイルは作るがブックは無傷）"),
         ("read-range", "セル読み"), ("read-selection", "選択範囲読み"),
         ("sheet-info", "シート情報"), ("materials", "先回り材料（1シートの現物を1回で見る）"),
@@ -1377,6 +1378,8 @@ _CAPABILITIES = {
         ("html-form-test", "マクロを本物の窓で走らせ、渡した値で決定まで通して変わったセルを返す（既定は戻す・--keep）"),
         ("turbo-module", "VBA ターボ基盤（64bit 純 VBA WebView2 ランタイム TurboWV2）をブックに入れる・更新する"),
         ("turbo-from-userform", "UserForm を VBA ターボ（WebView2 専用・DPI/文字拡大率自動補正・開いたまま統一イベント）へ変換する"),
+        ("turbo-estimate", "UserForm もブックも変えずに、VBA ターボへの変換で通らない行・理由・直し方と全体の見立てを 1 枚で返す"),
+        ("turbo-from-table", "表から、検索・追加・修正ができる HTML フォーム（VBA ターボ）を作る（--embed・--theme・--png）"),
         ("turbo-build", "設計図 JSON からモダン HTML フォーム（Flex/Grid・CSS変数・UXフィードバック内蔵）を直接生成する"),
         ("turbo-palette", "複数テーマを一括撮影して比較シートPNGと全テーマWCAG監査表を生成する"),
         ("turbo-shot", "本物の WebView2 窓を描画・PrintWindow 撮影し、はみ出し・DPI 整合を実測検査する"),
@@ -1425,7 +1428,7 @@ _CAPABILITIES = {
         ("rehearse", "コピーに試し撃ち（本体は無傷。ただし任意コードは走る）"),
         ("test", "テスト Sub の一括実行"),
         ("pytest", "道具そのものの試験（pytest。Excel には触らないが、試験のコードは走る）"),
-        ("gate", "関所（コピーで構文検査＋テスト実行）"),
+        ("gate", "関所（開いているブックの中で構文検査＋全体コンパイル＋テスト実行。保存はしない）"),
         ("batch", "コマンド列の連続実行（中身しだい）"),
         ("shell", "対話セッション（中身しだい）"),
         ("shelf-run", "棚（表の整理）のマクロを選んで撃つ（何が起きるかは静的に読めない。撃つ前に控えを取り差分を返す）"),
@@ -1781,6 +1784,77 @@ def _select_addin_project(all_projects, sel):
     return found[0]
 
 
+_COMP_KIND = {1: '標準', 2: 'クラス', 3: 'フォーム', 100: 'シート/ブック'}
+
+
+def _scan_macros(proj, module=None, standard=False, with_info=False):
+    """プロジェクトの Sub／Function の名前を、モジュールの順に集める。
+
+    戻り値: (名前の並び, 詳しい情報, rows)。rows は画面用の [(モジュール, 種類, 初めて出た名前, 前のモジュールにもあった数)]。
+    """
+    pattern = re.compile(
+        r'^\s*(?:(?:Public|Private|Friend)\s+)?(?:Static\s+)?'
+        r'(?:Sub|Function)\s+([^\s\(\)]+)',
+        re.IGNORECASE | re.MULTILINE
+    )
+    macros, details, rows, seen = [], [], [], set()
+    for comp in proj.VBComponents:
+        if standard and comp.Type != 1:
+            continue
+        if module and comp.Name.lower() != module.lower():
+            continue
+        cm = comp.CodeModule
+        n = cm.CountOfLines
+        if n == 0:
+            continue
+        code = cm.Lines(1, n)
+        names = list(dict.fromkeys(m.group(1) for m in pattern.finditer(code)))
+        if not names:
+            continue
+        fresh = [x for x in names if x not in seen]
+        seen.update(fresh)
+        macros += fresh
+        rows.append((comp.Name, _COMP_KIND.get(comp.Type, f'Type={comp.Type}'), fresh, len(names) - len(fresh)))
+        if not with_info:
+            continue
+        lines = code.split('\r\n')
+        for name in fresh:
+            info = {'module': comp.Name, 'name': name}
+            try:
+                info['lines'] = cm.ProcCountLines(name, 0)
+                body_start = cm.ProcBodyLine(name, 0)
+                # 宣言の次行が先頭コメントならそれを1行だけ添える（機械的抽出）
+                if body_start < len(lines):
+                    first = lines[body_start].strip()   # body_start は1始まり＝宣言行、次行は index body_start
+                    if first.startswith("'"):
+                        info['comment'] = first.lstrip("'").strip()
+            except Exception:
+                pass
+            details.append(info)
+    return macros, details, rows
+
+
+def _print_macro_rows(rows, details=None):
+    """list の画面: モジュールごとに 1 行（details を渡す --detail は 1 本 1 行）。
+
+    前は 1 本 1 行の「MACRO:名前」で、1,120 本のブックの返事が 2 万 5 千字あった（2026-12-24）。
+    """
+    by = {}
+    for d in details or ():
+        by.setdefault(d['module'], []).append(d)
+    for mod, kind, names, same in rows:
+        head = f"[{kind}] {mod} {len(names) + same} 本"
+        note = f"（ほかのモジュールと同じ名前 {same} 本は省略）" if same else ""
+        if details is None:
+            print(f"{head}: {', '.join(names)}{note}")
+            continue
+        print(head + note)
+        for d in by.get(mod, ()):
+            extra = f" {d['lines']}行" if 'lines' in d else ""
+            cmt = f"  '{d['comment']}" if 'comment' in d else ""
+            print(f"  {d['name']}{extra}{cmt}")
+
+
 def cmd_list(args):
     """マクロ(プロシージャ)一覧"""
     load_addins = getattr(args, 'personal', False) or getattr(args, 'addin', False) or getattr(args, 'all', False)
@@ -1849,12 +1923,6 @@ def cmd_list(args):
                 return False
         target_projects.append(found)
 
-    pattern = re.compile(
-        r'^\s*(?:(?:Public|Private|Friend)\s+)?(?:Static\s+)?'
-        r'(?:Sub|Function)\s+([^\s\(\)]+)',
-        re.IGNORECASE | re.MULTILINE
-    )
-
     def get_project_display_name(p):
         try:
             if p.Filename:
@@ -1865,25 +1933,15 @@ def cmd_list(args):
 
     is_all = getattr(args, 'all', False)
     if is_all:
-        all_results = {}
+        all_results, all_rows = {}, {}
         for proj in target_projects:
-            macros = []
             proj_name = get_project_display_name(proj)
             try:
-                for comp in proj.VBComponents:
-                    if getattr(args, 'standard', False) and comp.Type != 1:
-                        continue
-                    cm = comp.CodeModule
-                    if cm.CountOfLines == 0:
-                        continue
-                    for m in pattern.finditer(cm.Lines(1, cm.CountOfLines)):
-                        name = m.group(1)
-                        if name not in macros:
-                            macros.append(name)
+                macros, _info, rows = _scan_macros(proj, standard=getattr(args, 'standard', False))
             except Exception as ex:
                 print(f"[DEBUG] Failed to access VBComponents of {proj_name}: {ex}", file=sys.stderr)
                 continue
-            all_results[proj_name] = macros
+            all_results[proj_name], all_rows[proj_name] = macros, rows
 
         if getattr(args, 'json', False):
             import json
@@ -1893,47 +1951,16 @@ def cmd_list(args):
         for p_name, macros in all_results.items():
             print(f"\n--- {p_name} ---")
             print(f"マクロ数: {len(macros)}")
-            for name in macros:
-                print(f"MACRO:{name}")
+            _print_macro_rows(all_rows[p_name])
         return True
 
     proj = target_projects[0]
     proj_name = get_project_display_name(proj)
     mod_filter = getattr(args, 'module_opt', None)
     detail = getattr(args, 'detail', False)
-    macros = []            # 従来互換の名前リスト
-    details = []           # --detail / --json 用
     try:
-        for comp in proj.VBComponents:
-            if getattr(args, 'standard', False) and comp.Type != 1:
-                continue
-            if mod_filter and comp.Name.lower() != mod_filter.lower():
-                continue
-            cm = comp.CodeModule
-            if cm.CountOfLines == 0:
-                continue
-            code = cm.Lines(1, cm.CountOfLines)
-            lines = code.split('\r\n')
-            for m in pattern.finditer(code):
-                name = m.group(1)
-                if name in macros:
-                    continue
-                macros.append(name)
-                if not (detail or getattr(args, 'json', False)):
-                    continue
-                info = {'module': comp.Name, 'name': name}
-                try:
-                    info['lines'] = cm.ProcCountLines(name, 0)
-                    start = cm.ProcStartLine(name, 0)
-                    body_start = cm.ProcBodyLine(name, 0)
-                    # 宣言の次行が先頭コメントならそれを1行だけ添える（機械的抽出）
-                    if body_start < len(lines):
-                        first = lines[body_start].strip()   # body_start は1始まり＝宣言行、次行は index body_start
-                        if first.startswith("'"):
-                            info['comment'] = first.lstrip("'").strip()
-                except Exception:
-                    pass
-                details.append(info)
+        macros, details, rows = _scan_macros(proj, module=mod_filter, standard=getattr(args, 'standard', False),
+                                             with_info=detail or getattr(args, 'json', False))
     except Exception as ex:
         print(f"エラー: VBComponentsへのアクセスに失敗しました: {ex}", file=sys.stderr)
         return False
@@ -1948,14 +1975,7 @@ def cmd_list(args):
 
     print(f"対象ブック: {proj_name}")
     print(f"マクロ数: {len(macros)}")
-    if detail:
-        for d in details:
-            extra = f", {d['lines']}行" if 'lines' in d else ""
-            cmt = f"  '{d['comment']}" if 'comment' in d else ""
-            print(f"MACRO:[{d['module']}] {d['name']}{extra}{cmt}")
-    else:
-        for name in macros:
-            print(f"MACRO:{name}")
+    _print_macro_rows(rows, details if detail else None)
     return True
 
 
@@ -2762,27 +2782,13 @@ def cmd_get(args):
     span = getattr(args, 'lines_opt', None)
     ctx = getattr(args, 'context_opt', None)
     for r in results:
-        print(f"モジュール  : {r['module']}")
-        print(f"プロシージャ: {r['name']}")
-        print(f"保存先      : {save_path}")
-        print("=" * 60)
-        if around or span:
-            body, note = proc_window(r['code'], around=around, span=span, ctx=6 if ctx is None else ctx)
-            print(body)
-            print("=" * 60)
-            print(note)
-            continue
-        print(r['code'])
-        print("=" * 60)
-        n = r['code'].count('\n') + 1
-        if n > 120:
-            print(f"（{n} 行。次からは --around 語 か --lines 40-80 で要る所だけ取れます。全文は保存先にあります）")
+        print_proc(r, around=around, span=span, ctx=ctx, saved=save_path)
     if len(results) > 1:
         print(f"（{len(results)}本を連結して保存しました。replace-procedure での書き戻しは1本ずつ）")
     return True
 
 
-def proc_window(code, around=None, span=None, ctx=6):
+def proc_window(code, around=None, span=None, ctx=6, saved=True):
     """プロシージャの本文から、語の前後・行の範囲だけを行番号つきで切り出す → (本文, 1 行の注記)（純 Python）。
 
     行番号はプロシージャの中の数（宣言の行が 1）。宣言の行はいつも見せる（どのプロシージャか・引数が分かるように）。
@@ -2815,7 +2821,31 @@ def proc_window(code, around=None, span=None, ctx=6):
     note = f"（全 {n} 行のうち {shown} 行を表示"
     if around:
         note += f"・「{around}」は {len(hits)} か所" if hits else f"・「{around}」は見つかりません（大小文字は区別しない）"
-    return '\n'.join(out), note + "。全文は保存先にあります。patch の --old には行番号を付けない）"
+    return '\n'.join(out), note + ("。全文は保存先にあります。patch の --old には行番号を付けない）" if saved else "）")
+
+
+def print_proc(r, around=None, span=None, ctx=None, saved=None):
+    """プロシージャ 1 本を画面に出す（get・get-file 共用）。
+
+    r = {module, name, code}（閉じたブックは start・end＝モジュールの中の行も）。saved は全文の保存先で、保存しない get-file は None。
+    """
+    print(f"モジュール  : {r['module']}" + (f"（{r['start']}〜{r['end']} 行）" if r.get('start') else ""))
+    print(f"プロシージャ: {r['name']}")
+    if saved:
+        print(f"保存先      : {saved}")
+    print("=" * 60)
+    if around or span:
+        body, note = proc_window(r['code'], around=around, span=span, ctx=6 if ctx is None else ctx, saved=bool(saved))
+        print(body)
+        print("=" * 60)
+        print(note)
+        return
+    print(r['code'])
+    print("=" * 60)
+    n = r['code'].count('\n') + 1
+    if n > 120:
+        print(f"（{n} 行。次からは --around 語 か --lines 40-80 で要る所だけ取れます"
+              + ("。全文は保存先にあります）" if saved else "）"))
 
 
 _PROC_MODULE_CACHE = {}
@@ -7714,7 +7744,7 @@ def _start_call_watchdog(seconds, owned_pid=None):
     """COM 呼び出し（Application.Run 等）の待ちに制限時間を付ける見張りスレッド（2026-08-23）。
 
     seconds 経過で:
-      owned_pid あり（rehearse / gate の演習用 Excel）: その EXCEL.EXE を強制終了する。
+      owned_pid あり（rehearse の演習用 Excel）: その EXCEL.EXE を強制終了する。
         固まっていた呼び出しは RPC エラーで即戻る（実測 3 秒）。ユーザーの Excel には触れない。
       owned_pid なし（ユーザーの生きている Excel）: CoCancelCall で「待つのをやめる」だけ。
         マクロは止まらない（外から止める手段が無い）。VBA が DoEvents 等で応答する状態なら
@@ -8372,7 +8402,7 @@ def burn_recent_note(recs, book, now=None, window_min=30):
             and now - float(r.get('_t') or 0) <= window_min * 60]
     if not hits:
         return ''
-    return (f"⚠ この {window_min} 分で {len(hits) + 1} 回目の焼き直しです（1 回約 20 秒）。確かめは写しで済ませ"
+    return (f"⚠ この {window_min} 分で {len(hits) + 1} 回目の焼き直しです（1 回約 20 秒）。確かめは焼かずに済ませ"
             "（gate --changed・shelf --words 直し.tsv --try 頼み）、焼くのは全部直してから最後に 1 回に")
 
 
@@ -8668,7 +8698,7 @@ def register_next_step(publisher=None):
     publisher = publisher or os.path.join(os.path.dirname(SCRIPT_DIR), 'publish', 'publish_all.py')
     if os.path.isfile(publisher):
         return ('次の手: ほかに直す所が無ければ公開を 1 回 → py publish\\publish_all.py -m "題" -m "本文"'
-                '（まだ直すなら写しで確かめ、焼くのは最後に 1 回）')
+                '（まだ直すなら焼かずに確かめ、焼くのは最後に 1 回）')
     return "次の手: 使う Excel でマクロを撃って確かめる（焼き直しは要りません。保存もしていません）"
 
 
@@ -9384,9 +9414,9 @@ def cmd_test(args):
     # --input-text は InputBox 系に値を入れて OK。
     _auto_dialog = getattr(args, 'auto_dialog', None)
     _dlg_watcher = _start_dialog_watcher(xl, _auto_dialog, getattr(args, 'input_text', None))
-    # --timeout: テスト全体の制限時間。gate（演習用 Excel）からは owned_pid 付きで呼ばれ、
-    # 時間切れはその Excel を強制終了＝固まった呼び出しが即戻る。生きている Excel には
-    # CoCancelCall で待つのをやめるだけ（マクロは止まらない・応答しない VBA には効かない）
+    # --timeout: テスト全体の制限時間。生きている Excel には CoCancelCall で待つのをやめるだけ
+    # （マクロは止まらない・応答しない VBA には効かない）。gate も 2026-10-29 から開いているブックで回すので同じ。
+    # owned_pid 付きで呼べば、その Excel を強制終了する＝固まった呼び出しが即戻る（今は付ける呼び元が無い）
     _owned_pid = getattr(args, 'owned_pid', None)
     _watchdog = _start_call_watchdog(getattr(args, 'timeout', None), owned_pid=_owned_pid)
 
@@ -10040,20 +10070,20 @@ def _close_new_blank_books(xl, before):
 
 
 def cmd_gate(args):
-    """関所（停止条件）: gate [excel_file] [絞り込み] [--module 名] [--addins] [--timeout 秒]
-                           [--auto-dialog ok] [--input-text 値] [--keep] [--json]
+    """関所（停止条件）: gate [excel_file] [絞り込み] [--module 名] [--changed] [--timeout 秒]
+                           [--auto-dialog ok] [--input-text 値] [--json]
 
     「直した。で、通ったのか？」を機械が一言で答える＝自動で回すときの停止条件（2026-08-23）。
-    流れ（本体には指一本触れない・rehearse と同じ作法）:
-      1. 対象ブックの「今この瞬間」のコピーを作る（SaveCopyAs＝未保存の変更込み）
-      2. 別インスタンス（DispatchEx・非表示）でコピーを開く（開く瞬間の Workbook_Open は起こさない）
-      3. コピーの中で check（構文検査）→ 全体コンパイル（VBE の「VBAProject のコンパイル」を押す）
+    流れ（2026-10-29 の指示書088 から、写しも別の Excel も使わず、開いているブックの中で回す。保存はしない）:
+      1. 対象ブックを掴む（閉じているブックを開く場合も、開く瞬間の Workbook_Open は起こさない）
+      2. check（構文検査）→ 全体コンパイル（VBE の「VBAProject のコンパイル」を押す）
          → test（「テスト」/test 始まりの引数なし Sub を一括実行）
+      3. テストが足したシートと空のブックを消す。テスト Sub が書き換えたセルは戻らない（本体に触れずに試すのは rehearse）
       4. 判定:  構文エラー 0 かつ 全体コンパイル OK かつ テスト 1 本以上 かつ 全部成功 → 通過（PASS・終了コード 0）
                それ以外は不通過（FAIL・終了コード 1）。テスト 0 本も FAIL＝合否を言えないものは通さない
-      5. 演習用 Excel を畳み、コピーを消す（--keep で残す）
-    時間切れ（--timeout・既定 120 秒）は演習用 Excel を強制終了して FAIL（ユーザーの Excel には触れない）。
+    時間切れ（--timeout・既定 120 秒）は待つのをやめて FAIL。マクロは止められず、返事をしない VBA（Do: Loop）では戻ってこない。
     --json は {"pass","book","check","compile","tests","timeout","seconds","reasons"} を1行で返す。
+    --addins・--keep は写しで回していた頃の引数で、受け取るだけで何もしない。
     ※ 全体コンパイルが入ったので「呼ばれないマクロの中のコンパイルエラー」も見る（2026-08-28）。
       ファイル出力・メール送信など外への副作用はテスト側が触れた分だけ起きる。
     """

@@ -1227,6 +1227,7 @@ def test_injection_route_ledger():
         ('vbam_vba.py', 'cmd_add_procedure'),         # validate_vba_code で識別子検査
         ('vbam_vba.py', 'cmd_import_module'),        # 2026-10-15: import-module。既存重複検査・控え・取込後の全体コンパイル確認つき
         ('vbam_vba.py', 'cmd_test'),                  # 機械固定名 VMT_n ハーネス＝安全
+        ('vbam_turbo.py', '_replace_event_class'),    # WithEvents の受け口クラス：名前は検査済みのモジュール名から・中の名前は元の UserForm にあった名前の写し＝新規名の流入なし
         # 2026-08-23: run-macro のハーネス（実行時エラーをダイアログにせず番号・説明で持ち帰る）。
         # 生成コードに埋めるのは呼び出し名だけで、check_vba_identifier を通し、さらに
         # 宣言（Sub/Function 名）と実在モジュール名に一致したときしか注入しない。固定名 VMR
@@ -1294,6 +1295,54 @@ def test_injection_route_ledger():
         "  ガード（check_vba_identifier / _find_invalid_procedure_names）を配線してから"
         "台帳に理由コメントつきで登録すること。")
     assert not gone, f"台帳にあるのに現物に無い注入経路（台帳の掃除が必要）: {sorted(gone)}"
+
+
+def test_com_type_cache_reuses_only_found_names(monkeypatch):
+    """型の覚え書き: 同じ型の同じ名前は調べ直さず、無かった名前は覚えない。丸ごと作る型は物ごとに別の写し"""
+    dynamic = pytest.importorskip('win32com.client.dynamic')
+    import vbam_core
+    calls, made = [], []
+
+    class Rep:
+        def __init__(self):
+            self.mapFuncs, self.propMap, self.propMapGet, self.propMapPut = {}, {}, {}, {}
+
+    class Info:
+        def GetTypeAttr(self):
+            return ('{11111111-2222-3333-4444-555555555555}',)
+
+    class Obj:
+        def __init__(self):
+            self._lazydata_, self._olerepr_ = (Info(), None), Rep()
+
+    def fake_add(self, attr):
+        calls.append(attr)
+        if attr != 'Name':
+            return 0
+        self._olerepr_.propMapGet['Name'] = 'ITEM'
+        return 1
+
+    def fake_make(idispatch, typeinfo, typecomp):
+        made.append(1)
+        rep = Rep()
+        rep.mapFuncs['Show'] = 'FUNC'
+        return rep
+
+    monkeypatch.setattr(dynamic, '_vbam_orig_add', fake_add, raising=False)
+    monkeypatch.setattr(dynamic, '_vbam_orig_make', fake_make, raising=False)
+    monkeypatch.setattr(dynamic.CDispatch, '_LazyAddAttr_', dynamic.CDispatch._LazyAddAttr_)
+    monkeypatch.setattr(dynamic, 'MakeOleRepr', dynamic.MakeOleRepr)
+    assert vbam_core._install_com_type_cache()
+
+    add, a, b = dynamic.CDispatch._LazyAddAttr_, Obj(), Obj()
+    assert add(a, 'Name') == 1 and add(b, 'Name') == 1 and b._olerepr_.propMapGet == {'Name': 'ITEM'}
+    assert add(a, 'Nothing') == 0 and add(b, 'Nothing') == 0
+    assert calls == ['Name', 'Nothing', 'Nothing']
+
+    first = dynamic.MakeOleRepr(None, Info(), None)
+    first.mapFuncs['extra'] = 1
+    second = dynamic.MakeOleRepr(None, Info(), None)
+    assert made == [1] and second.mapFuncs == {'Show': 'FUNC'}
 
 
 def test_copy_form_rejects_leading_underscore():
@@ -1644,6 +1693,60 @@ def test_close_form_is_wired():
 def test_rehearse_requires_macro_name(capsys):
     assert vm.cmd_rehearse(_ap.Namespace(posargs=[])) is False
     assert "使い方" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("left, stopped", [(0, True), (1, False)])
+def test_rehearse_folds_its_own_excel_quietly(monkeypatch, tmp_path, capsys, left, stopped):
+    """rehearse の片付け（2026-12-24）: 知らせとイベントを止めてから保存して閉じ、ブックが 1 つも残っていなければ、
+    Quit の後に自分で起こした Excel を止める（60 秒の待ち合いに当てない）。エラーは「番号: 説明」だけで報告する。"""
+    import types
+    import win32com.client
+    import win32process
+    import vbam_core as vc
+    import vbam_heavy as vh
+    import vbam_vba as vv
+    log = []
+
+    class Xl:
+        Hwnd = 1
+        Workbooks = types.SimpleNamespace(Open=lambda path, links: Wb(), Count=left)
+
+        def Run(self, entry):
+            self.DisplayAlerts = True                          # マクロが知らせを True に戻したまま終わる
+            return "ERR|5|VBAProject|0|左|右"
+
+        def Quit(self):
+            log.append(("Quit", self.DisplayAlerts, self.EnableEvents))
+
+    class Wb:
+        Name, Path = "試し.xlsm", ""
+
+        def SaveCopyAs(self, path):
+            open(path, "wb").close()
+
+        def Save(self):
+            log.append(("Save", xl.DisplayAlerts, xl.EnableEvents))
+
+        def Close(self, SaveChanges=False):
+            log.append(("Close", xl.DisplayAlerts, xl.EnableEvents))
+
+    xl = Xl()
+    xl.Application = xl
+    monkeypatch.setattr(win32com.client, "DispatchEx", lambda prog: xl)
+    monkeypatch.setattr(win32process, "GetWindowThreadProcessId", lambda hwnd: (0, 4242))
+    monkeypatch.setattr(vc, "is_fresh_instance", lambda app: True)
+    monkeypatch.setattr(vc, "_pid_is_excel", lambda pid: True)
+    monkeypatch.setattr(vh.os, "kill", lambda pid, sig: log.append(("kill", pid)))
+    monkeypatch.setattr(vv, "_compile_vbproject", lambda app, wb: {"ok": True})
+    for name, fake in {"get_workbook": lambda *a, **k: (None, Wb()), "_snapshot_doc": lambda wb: {},
+                       "_prepare_run_harness": lambda *a: {"entry": "x"}, "_remove_run_harness": lambda h: None,
+                       "_start_dialog_watcher": lambda *a: None, "cmd_progress_note": lambda *a: None,
+                       "cmd_snapshot_diff": lambda ns: True}.items():
+        monkeypatch.setattr(vh, name, fake)
+
+    assert vm.cmd_rehearse(_ap.Namespace(posargs=["落ちる"], out_opt=str(tmp_path / "写し.xlsm"), discard=True)) is False
+    assert "マクロ実行: 失敗  実行時エラー 5: 左|右\n" in capsys.readouterr().out
+    assert log == [("Save", False, False), ("Close", False, False), ("Quit", False, False)] + [("kill", 4242)] * stopped
 
 
 def test_new_commands_are_wired():
@@ -4432,6 +4535,7 @@ def test_generated_vba_never_reads_err_after_on_error_goto_0_20260920():
         if 'On Error GoTo 0' not in src:
             continue
         cleared = False                      # 直前の On Error GoTo 0 で Err が消えている区間か
+        jumps = set(_re.findall(r'On Error GoTo (?!0\b)(\w+)', src))      # エラーの飛び先の札。そこへ来たときの Err は生きている
         for raw in src.split('\n'):
             if raw.strip().startswith('#'):
                 continue
@@ -4440,7 +4544,8 @@ def test_generated_vba_never_reads_err_after_on_error_goto_0_20260920():
             if not t or t.startswith("'"):
                 continue
             if ('On Error Resume Next' in t or 'Err.Clear' in t
-                    or (t.startswith('On Error GoTo') and t != 'On Error GoTo 0')):
+                    or (t.startswith('On Error GoTo') and t != 'On Error GoTo 0')
+                    or (t.endswith(':') and t[:-1] in jumps)):
                 cleared = False              # ラベルへ飛ばす On Error GoTo は Err を残す
             elif t == 'On Error GoTo 0':
                 cleared = True

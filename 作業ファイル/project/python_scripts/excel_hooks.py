@@ -10,6 +10,7 @@
 道具を直す頼みでは、名前の出た関数の定義と当たる試験の 1 本（名前が出なければ直す所の候補）も先に差し込み、
 頼みの始まりと終わりの印を .py_turns.jsonl に残す（py_fix が頼みからの秒数を数える・vbam_pytools）。
 会話の終わりには、道具の直しの後に裏で回した全部の試験を確かめ、落ちていれば 1 度だけ続きを頼む（vbam_testpick・2026-12-24）。
+同じく終わりに、ブックの無い Excel が残っていれば、閉じてから終えるよう頼む（2026-12-25 試しの後に空の窓を残した）。
 
 登録: py excel_hooks.py --install（~/.claude/settings.json に足す・何度撃っても 1 つだけ）
 外す: py excel_hooks.py --uninstall
@@ -19,10 +20,13 @@ import io
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MARK = "excel_hooks.py"
+LEFT_STATE = HERE / "_last_excel_left.json"      # 頼みの始まりにもう空だった Excel を、会話ごとに控える（2026-12-25）
+HIDDEN, FRAME = "見えないまま", "窓だけ"
 SHEET_SECTION = "## 手の型（要点）"
 MACRO_SECTION = "## マクロの手の型（要点）"
 KEYWORDS = ["シート", "表", "セル", "ブック", "マクロ", "開いているファイル"]
@@ -133,6 +137,110 @@ def install(path=None, remove=False):
     return f"{'外しました' if remove else '登録しました'}: {path}（次の会話から効きます）"
 
 
+def empty_excels():
+    """ブックの窓が 1 つも見えていない Excel を {プロセス番号の字: 様子} で返す。
+
+    窓の名前だけを見る（COM で繋ぐと参照が増え、閉じた Excel が余計に終われなくなる）。
+    """
+    if sys.platform != "win32":
+        return {}
+    import ctypes
+    from ctypes import wintypes as wt
+    u = ctypes.WinDLL("user32")
+    proc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    u.EnumWindows.argtypes = [proc, wt.LPARAM]
+    u.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
+    u.FindWindowExW.restype = wt.HWND
+    u.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    u.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    u.IsWindowVisible.argtypes = [wt.HWND]
+    seen = {}                                   # pid -> [Excel の窓が見える, ブックの窓がある, ブックの窓が見える]
+
+    def look(h, _):
+        name = ctypes.create_unicode_buffer(16)
+        u.GetClassNameW(h, name, 16)
+        if name.value == "XLMAIN":
+            pid = wt.DWORD()
+            u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+            got = seen.setdefault(str(pid.value), [False, False, False])
+            got[0] = got[0] or bool(u.IsWindowVisible(h))
+            desk = u.FindWindowExW(h, None, "XLDESK", None)
+            book = u.FindWindowExW(desk, None, "EXCEL7", None) if desk else None
+            while book:
+                got[1] = True
+                got[2] = got[2] or bool(u.IsWindowVisible(book))
+                book = u.FindWindowExW(desk, book, "EXCEL7", None)
+        return True
+
+    u.EnumWindows(proc(look), 0)
+    out = {}
+    for pid, (frame, book, shown) in seen.items():
+        if frame and not shown:
+            out[pid] = FRAME
+        elif not frame and not book:            # 見えないがブックを持つ物は、道具が裏で使っている最中かもしれない
+            out[pid] = HIDDEN
+    return out
+
+
+def _left_read(path):
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _left_write(path, d):
+    for old in list(d)[:-20]:
+        del d[old]
+    try:
+        Path(path).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def left_mark(sid, path=LEFT_STATE):
+    """頼みの始まりの空の Excel を控える（使う人が開いたままの物を、後で自分の残し物と数えないため）。"""
+    if not sid:
+        return
+    d = _left_read(path)
+    told = (d.pop(sid, None) or {}).get("told", [])
+    d[sid] = {"before": empty_excels(), "told": told}
+    _left_write(path, d)
+
+
+def left_reason(data, path=LEFT_STATE, wait=3.0):
+    """空の Excel が残っていれば、終わる前に片付けるよう返す（同じ物は会話で 1 度だけ）。
+
+    この頼みの間に空の窓になった物と、窓の無いまま居座る物（使う人はわざわざ開かない）。
+    """
+    sid = str(data.get("session_id") or "")
+    if data.get("stop_hook_active") or not sid:
+        return ""
+    d = _left_read(path)
+    got = d.get(sid)
+    if got is None:
+        return ""
+
+    def fresh(now):
+        return {p: k for p, k in now.items()
+                if p not in got.get("told", []) and (k == HIDDEN or got.get("before", {}).get(p) != k)}
+
+    new = fresh(empty_excels())
+    if new and wait:
+        time.sleep(wait)                        # 閉じている途中の Excel は数秒で消える
+        still = fresh(empty_excels())
+        new = {p: k for p, k in still.items() if p in new}
+    if not new:
+        return ""
+    got["told"] = got.get("told", []) + sorted(new)
+    _left_write(path, d)
+    what = "・".join(f"プロセス番号 {p}（{k}）" for p, k in sorted(new.items()))
+    return (f"ブックの無い Excel が残っています: {what}。"
+            "自分の作業でブックを閉じた跡なら、0 件と確かめて Excel ごと閉じ、プロセスが消えたことまで見てから終える。"
+            "使う人が開いた物なら閉じずに、そのことを 1 行添えて終える。")
+
+
 def main(argv):
     if argv[:1] in (["--install"], ["--uninstall"]):
         print(install(remove=argv[0] == "--uninstall"))
@@ -144,14 +252,22 @@ def main(argv):
         vbam_pytools = None
     if kind == "done":
         try:
-            import vbam_testpick
-            why = vbam_testpick.stop_reason(json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace") or "{}"))
-            if why:                              # 直しが残っている＝この頼みはまだ終わっていない（終わりの印は次に付ける）
+            done = json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace") or "{}")
+        except Exception:
+            done = {}
+        for check in ("tests", "excel"):
+            try:
+                if check == "tests":
+                    import vbam_testpick
+                    why = vbam_testpick.stop_reason(done)
+                else:
+                    why = left_reason(done)
+            except Exception:
+                why = ""
+            if why:                              # 直し・片付けが残っている＝この頼みはまだ終わっていない（終わりの印は次に付ける）
                 sys.stdout.buffer.write(json.dumps({"decision": "block", "reason": why}, ensure_ascii=False).encode("utf-8"))
                 sys.stdout.flush()
                 return 0
-        except Exception:
-            pass
     try:
         vbam_pytools.mark(kind)
     except Exception:
@@ -161,6 +277,10 @@ def main(argv):
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace") or "{}")
         prompt = data.get("prompt", "")
+        try:
+            left_mark(str(data.get("session_id") or ""))
+        except Exception:
+            pass
         text = build(prompt)
     except Exception:
         return 0

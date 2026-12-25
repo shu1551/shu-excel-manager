@@ -213,6 +213,49 @@ def test_list_shortcuts_marks_same_key(monkeypatch, capsys):
     assert [("同じキーが 2 本" in ln) for ln in rows] == [True, True, False]
 
 
+def test_list_groups_names_by_module(monkeypatch, capsys):
+    """list はモジュールごとに 1 行（1 本 1 行の「MACRO:名前」は 1,120 本のブックで 2 万 5 千字あった・2026-12-24）"""
+    import json
+    from types import SimpleNamespace as NS
+    import vbam_vba as vv
+
+    class CM:
+        def __init__(self, code):
+            self.code, self.CountOfLines = code, len(code.split('\r\n')) if code else 0
+
+        def Lines(self, _a, _n):
+            return self.code
+
+        def ProcCountLines(self, _name, _kind):
+            return 3
+
+        def ProcBodyLine(self, name, _kind):
+            return next(i for i, ln in enumerate(self.code.split('\r\n'), 1) if name in ln)
+
+    def comp(name, kind, code):
+        return NS(Name=name, Type=kind, CodeModule=CM(code))
+
+    proj = NS(Filename='C:/x/本.xlsm', Name='VBAProject', VBComponents=[
+        comp('表', 1, "Sub 合計()\r\n    ' 足し算\r\nEnd Sub\r\nPrivate Function 平均()\r\nEnd Function"),
+        comp('入力', 3, 'Sub 平均()\r\nEnd Sub\r\nSub 開く()\r\nEnd Sub'), comp('空', 1, '')])
+    xl = NS(VBE=NS(VBProjects=[proj]))
+    monkeypatch.setattr(vv, 'get_workbook', lambda *a, **k: (xl, NS(FullName='C:/x/本.xlsm')))
+
+    def run(**kw):
+        ns = NS(posargs=[], personal=False, addin=False, all=False, standard=False, detail=False, json=False, module_opt=None)
+        ns.__dict__.update(kw)
+        assert vv.cmd_list(ns) is True
+        return capsys.readouterr().out
+
+    rows = '[標準] 表 2 本: 合計, 平均\n[フォーム] 入力 2 本: 開く（ほかのモジュールと同じ名前 1 本は省略）\n'
+    assert run() == '対象ブック: 本.xlsm\nマクロ数: 3\n' + rows
+    assert run(all=True).endswith('--- 本.xlsm ---\nマクロ数: 3\n' + rows)
+    assert run(module_opt='入力').endswith('マクロ数: 2\n[フォーム] 入力 2 本: 平均, 開く\n')
+    assert "[標準] 表 2 本\n  合計 3行  '足し算\n  平均 3行\n" in run(detail=True)
+    doc = json.loads(run(json=True))
+    assert doc['macros'] == ['合計', '平均', '開く'] and doc['details'][0]['module'] == '表'
+
+
 # ================================================================
 # backup-prune（系列ごとに新しい K 個は残す）
 # ================================================================

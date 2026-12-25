@@ -85,3 +85,22 @@ def test_stop_asks_to_go_on_only_when_background_tests_failed(monkeypatch, capsy
         out = capsysbinary.readouterr().out.decode("utf-8")
         assert (json.loads(out) == {"decision": "block", "reason": why}) if why else out == ""
     assert marks == ["done"]                             # 続きを頼んだ回は、まだ終わりの印を付けない
+
+
+def test_left_excel_is_reported_once_and_users_own_empty_window_is_not(monkeypatch, tmp_path):
+    state = tmp_path / "left.json"
+    now = {"10": eh.FRAME}                          # 頼みの前からある空の窓（使う人が開いた物）
+    monkeypatch.setattr(eh, "empty_excels", lambda: dict(now))
+    eh.left_mark("s1", state)
+    data = {"session_id": "s1"}
+    assert eh.left_reason(data, state, wait=0) == ""
+    now["20"] = eh.FRAME                            # この頼みの間に空になった
+    assert eh.left_reason({**data, "stop_hook_active": True}, state, wait=0) == ""
+    why = eh.left_reason(data, state, wait=0)
+    assert "20" in why and "10" not in why
+    assert eh.left_reason(data, state, wait=0) == ""    # 同じ物は 2 度言わない
+    now["10"] = eh.HIDDEN                           # 閉じても終われず、見えないまま居座る
+    eh.left_mark("s1", state)
+    assert "10" in eh.left_reason(data, state, wait=0)
+    assert eh.left_reason({"session_id": "知らない会話"}, state, wait=0) == ""
+    assert eh.left_reason({}, state, wait=0) == ""

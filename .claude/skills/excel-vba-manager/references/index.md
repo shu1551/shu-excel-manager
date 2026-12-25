@@ -6,7 +6,7 @@ SKILL.md の「よく使うコマンド」に無い手を探すときに読む�
 
 ```bash
 # --- VBA を読む・直す ---
-list [--detail] [--module 名] [--all] [--json]         # マクロ一覧（--module で絞る）
+list [--detail] [--module 名] [--all] [--json]         # マクロ一覧（モジュールごとに 1 行。--module で絞る・台本で読むなら --json）
 get <Sub名> | get <モジュール> <Sub名> | get A.x B.y     # コード取得 → _last_proc.vba（3 個以上は連結）
 replace-procedure -y [--module 名] [--code-file f]    # _last_proc.vba で置換（控え・自動保存）
 add-procedure <モジュール> -y / delete-procedure [モジュール] <Sub名> [Sub名…] -y   # 追加・削除（複数は控え 1 冊・保存 1 回）
@@ -27,9 +27,9 @@ reorder-macro <マクロ> <up|down|top|bottom|番号>         # メニュー表�
 list-backups [語] / restore <控え.bas> / backup-prune [--days 30] [--keep 1] [--force]   # 控えの一覧・復元・間引き（2026-09-16）
 repair <マクロ> [--module 名]                          # 修理の材料を 1 手で＝本文（_last_proc.vba にも保存）・入口・呼び元呼び先・コンパイルの落ちた行・check の error 級・控えとの差分（2026-09-17）
 versions <ブック名> [--dir 追加] / history <マクロ> [--book 名] [--deep]   # 同名ブックの写しを日時順に（最新との差・開いている印）・マクロ本文の歴史（同じ本文は畳む）。Excel を開かない（2026-09-17）
-list-file <path.xlsm> / grep-files "文字" <フォルダ|ファイル…> [--regex] [-i] / export-file <path.xlsm> [モジュール…] [--dir 先]   # 閉じたブックを読む（oletools＝Workbook_Open もアドインも起きない。50 冊でも 1 手・2026-09-17）
+list-file <path.xlsm> / grep-files "文字" <フォルダ|ファイル…> [--regex] [-i] / get-file <path.xlsm|.bas> <名前…> [--around 語] [--lines 40-80] / export-file <path.xlsm> [モジュール…] [--dir 先]   # 閉じたブックを読む（oletools＝Workbook_Open もアドインも起きない。50 冊でも 1 手・2026-09-17）
 check [excel_file] [--all-warnings] / check-bas <f.bas> [--fix] / rules  # 静的診断（VBM001〜014。ラベル無し・On Err・存在しない呼び先は error。VBM003 は件数だけ＝--all-warnings で行）
-compile / gate [絞り込み] [--timeout 秒] / test [絞り込み]   # 全体コンパイル（落ちた行を [モジュール] Sub:行: 本文 で名指し）・関所（コピーで check＋compile＋test）・テスト Sub 一括
+compile / gate [絞り込み] [--timeout 秒] / test [絞り込み]   # 全体コンパイル（落ちた行を [モジュール] Sub:行: 本文 で名指し）・関所（開いているブックで check＋compile＋test・保存しない）・テスト Sub 一括
 run-macro <マクロ> [引数…] [--input-text 値] [--raw]   # 実行（ハーネス経由＝実行時エラーが文字で返る）
 rehearse <マクロ> [--timeout 秒] [--addins]             # コピーに試し撃ちして差分報告（本体は無傷）
 call-graph [--macro 名] [--mermaid] / impact <マクロ> / wiring / docs   # 呼び出し関係・影響範囲・ボタン配線・取説
@@ -39,7 +39,7 @@ inspect-gui [マクロ] / capabilities [コマンド] / metrics / process [--kil
 close-form [題名] [--list] / vbe-reset [--check] / unstick [--fix] / close-vbe   # 表示中フォームを閉じる・中断モード解除・Excelの詰まり解除・VBEを閉じる
 form-to-vba <フォーム> [--all] [--add モジュール] [--verify]   # UserForm を作成マクロに変換
 html-form-from-table <表> [--png] [--test] / html-form-module [HTML] / html-form-shot <HTML> [名前=値] / html-form-test <マクロ> [名前=値] [--cancel]   # HTML の入力フォーム（Edge の小さな窓）
-turbo-from-userform <フォーム> [--embed] [--theme 名] / turbo-check <フォーム> / turbo-shot / turbo-test / turbo-palette / turbo-module / turbo-build   # UserForm を HTML の窓へ置き換える（VBA ターボ・WebView2・64bit。詳しくは excel-userform-builder の E.）
+turbo-estimate <フォーム>（変換の見積もり・何も書かない） / turbo-from-userform <フォーム> [--embed] [--theme 名] / turbo-check <フォーム> / turbo-shot / turbo-test / turbo-palette / turbo-module / turbo-build   # UserForm を HTML の窓へ置き換える（VBA ターボ・WebView2・64bit。詳しくは excel-userform-builder の E.）
 stats [--days 7] [--top 20] [--slow 8] / status         # 呼び出し台帳の集計・いま走っているコマンドと進み具合（COM 不要）
 stats --slow [--days 14]                                  # 遅い手を名指し（合計秒順・1.3倍悪化や目安超えに⚠・COM 不要・2026-10-29）
 <長い手> --bg                                          # MCP の vba() で行末に付けると待たずに job id（checkup・export-all・gate・rehearse・snapshot・docs）。段は status、結果は agent_status("job…")（2026-09-17）
@@ -65,7 +65,7 @@ shelf-run <名前> [--select 範囲] [--sheet 名] [--input-text 値]   # 棚の
 register-addin [ブック] [-y]              # 前に出ているブックを .xlam に焼き直してアドイン登録（別名 更新登録。
 #   アドインの VBA を直したら**人に頼まず自分でこれを撃つ**。焼く先・空のブック・表示中フォームは道具が確かめ、
 #   素の Run で撃って（ハーネスは xlam に焼き付く）、焼けた .xlam の日時と大きさを報告する（2026-09-23）
-#   焼く前に棚の当たり方の検査と gate（コピーでテスト Sub を全部撃つ・30 秒ほど）を回し、落ちたら焼かない
+#   焼く前に棚の当たり方の検査と gate --changed（前に焼いてから変わった所に関わるテスト Sub。全部は --all-tests）を回し、落ちたら焼かない
 #   （テスト Sub の無いブックは gate を飛ばす。飛ばすなら --no-check / --no-test・2026-10-21）
 sheet add|rename|copy|delete|activate|show|hide|very-hide|visibility|tab-color
 table create|list|delete|ref|column add|rename|format|filter|filter-values|filters|filter-clear|sort|sort-multi

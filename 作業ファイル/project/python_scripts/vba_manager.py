@@ -35,6 +35,7 @@ VBAマネージャー (アクティブブック対応版)
   history         <マクロ名> [--book 名] [--deep]      マクロ本文の歴史（控え・_exports・写し。同じ本文は畳む・COM不要）
   list-file       <path.xlsm>                        閉じたブックのマクロ一覧（Excel を開かない）
   grep-files      "文字" <フォルダ|ファイル…> [-i]     閉じたブック横断の検索（Excel を開かない）
+  get-file        <path.xlsm|.bas> <名前…>           閉じたブックのプロシージャを見る（--around 語・--lines 40-80 も）
   export-file     <path.xlsm> [--dir 先]             閉じたブックのモジュールを .bas に書き出す
 
 【棚（表の整理）を自由に使う（2026-09-23）】
@@ -81,7 +82,7 @@ VBAマネージャー (アクティブブック対応版)
   close-vbe                                         VBE ウィンドウを閉じる
   -- 予行演習・関所 --
   rehearse       [excel_file] <マクロ名> [引数...]   コピーに試し撃ちして差分を報告（本体は無傷。--timeout 秒）
-  gate           [excel_file] [絞り込み] [--timeout 秒]  関所＝停止条件。コピーで check＋全体コンパイル＋test して PASS/FAIL（終了コード 0/1。別名: 関所）
+  gate           [excel_file] [絞り込み] [--timeout 秒]  関所＝停止条件。開いているブックで check＋全体コンパイル＋test して PASS/FAIL（保存しない。終了コード 0/1。別名: 関所）
   compile        [excel_file]                          全体コンパイル。VBEの「VBAProjectのコンパイル」を押す＝呼ばれないマクロの中も見る（別名: 全体コンパイル）
   -- 保存・印刷 --
   save           [excel_file]                       上書き保存
@@ -149,7 +150,7 @@ from vbam_formtest import cmd_form_test  # noqa: F401,F403
 from vbam_htmlform import (cmd_html_form_module, cmd_html_form_from_table,  # noqa: F401  (2026-12-18 HTML のフォーム)
                            cmd_html_form_from_userform, cmd_html_form_shot, cmd_html_form_test, cmd_html_form_check)
 from vbam_turbo import (cmd_turbo_module, cmd_turbo_from_userform,  # noqa: F401  (2026-12-20 VBA ターボ WebView2 専用)
-                        cmd_turbo_build, cmd_turbo_palette, cmd_turbo_shot, cmd_turbo_test, cmd_turbo_check)
+                        cmd_turbo_build, cmd_turbo_from_table, cmd_turbo_palette, cmd_turbo_shot, cmd_turbo_test, cmd_turbo_check, cmd_turbo_estimate)
 from vbam_devtools import *  # noqa: F401,F403  (2026-09-16 職場向け VBA ツール作りの手)
 from vbam_lineage import *  # noqa: F401,F403  (2026-09-17 系譜と閉じたブック: versions・history・list-file・grep-files・export-file)
 from vbam_audit import *  # noqa: F401,F403  (2026-09-17 数式・データ総合診断エンジン)
@@ -581,6 +582,14 @@ def build_parser():
     p.add_argument("--max-files", dest="max_files", type=int, default=200, help="読むファイル数の上限（本・既定 200）")
     p.add_argument("--json", action="store_true", help="結果をJSON形式で出力")
 
+    # get-file <path.xlsm|.bas> <名前…> [--around 語] [--lines 40-80] [--context N] [--json]
+    p = sub.add_parser("get-file", help="閉じたブック・書き出した .bas のプロシージャを見る（oletools・Excel を開かない）")
+    p.add_argument("posargs", nargs="*")
+    p.add_argument("--around", dest="around_opt", default=None, help="この語を含む行の前後だけ返す（前後の行数は --context）")
+    p.add_argument("--lines", dest="lines_opt", default=None, help="プロシージャの中の行の範囲だけ返す（例 40-80・40）")
+    p.add_argument("--context", dest="context_opt", type=int, default=6, help="--around の前後の行数（既定 6）")
+    p.add_argument("--json", action="store_true", help="結果をJSON形式で出力")
+
     # export-file <path.xlsm> [--dir 先] [--json]
     p = sub.add_parser("export-file", help="閉じたブックのモジュールを .bas/.cls/.frm に書き出す（既定 _exports/<ブック>/<日時>/。.frx は無い）")
     p.add_argument("posargs", nargs="*")
@@ -629,7 +638,7 @@ def build_parser():
     p.add_argument("--module", dest="module", default=None, help="対象モジュールを限定")
     p.add_argument("--json", action="store_true", help="結果をJSON形式でも出力")
     p.add_argument("--in-place", dest="in_place", action="store_true",
-                   help="一時コピーを作らず本体でテストする（既定は一時コピーで回して捨てる）")
+                   help="本体でテストする（2026-10-29 からこれが既定。付けなくても同じ）")
     p.add_argument("--auto-dialog", dest="auto_dialog", default=None,
                    help="テスト中に出るMsgBox等を自動応答 ok|cancel|yes|no")
     p.add_argument("--input-text", dest="input_text", action="append", default=None,
@@ -653,24 +662,25 @@ def build_parser():
     p.add_argument("posargs", nargs="*")
     p.add_argument("--json", action="store_true", help="判定を JSON 1行で出力（pass/state/detail）")
 
-    # gate [excel_file] [絞り込み] [--module 名] [--addins] [--timeout 秒] [--keep] [--json]
-    # （関所＝停止条件。コピーで check＋test を走らせ PASS/FAIL を終了コード 0/1 で返す）
+    # gate [excel_file] [絞り込み] [--module 名] [--changed] [--timeout 秒] [--json]
+    # （関所＝停止条件。開いているブックで check＋全体コンパイル＋test を走らせ PASS/FAIL を終了コード 0/1 で返す）
     p = sub.add_parser("gate", aliases=["関所"],
-                       help="関所＝停止条件。本体のコピーで構文検査＋テストSub一括実行して PASS/FAIL"
-                            "（終了コード 0/1）。テスト0本は FAIL。時間切れは演習用 Excel を強制終了")
+                       help="関所＝停止条件。開いているブックの中で構文検査＋全体コンパイル＋テストSub一括実行して PASS/FAIL"
+                            "（終了コード 0/1）。保存はしないが、テストが書き換えたセルは戻らない。テスト0本は FAIL")
     p.add_argument("posargs", nargs="*")
     p.add_argument("--module", dest="module", default=None, help="テストの対象モジュールを限定")
     p.add_argument("--changed", action="store_true",
                    help="前に焼いて（register-addin）から変わったモジュールと、それを呼ぶテストだけ回す（2026-10-29）")
     p.add_argument("--addins", action="store_true",
-                   help="演習用Excelにアドイン・PERSONALを読み込む（アドインの関数を呼ぶテスト用）")
+                   help="写しで回していた頃の引数（2026-10-29 から開いているブックで回すので、付けても同じ）")
     p.add_argument("--timeout", dest="timeout", default=120,
-                   help="制限時間（秒・既定 120）。過ぎたら演習用 Excel を強制終了して FAIL")
+                   help="制限時間（秒・既定 120）。過ぎたら待つのをやめて FAIL。マクロ自体は止められない"
+                        "（VBA が応答する状態でだけ効く。Do: Loop の密なループには効かない）")
     p.add_argument("--auto-dialog", dest="auto_dialog", default=None,
                    help="テスト中に出るMsgBox等を自動応答 ok|cancel|yes|no")
     p.add_argument("--input-text", dest="input_text", action="append", default=None,
                    help="テスト中の InputBox にこの値を入れて OK で確定（複数回指定で出た順に1つずつ）")
-    p.add_argument("--keep", action="store_true", help="検分に使ったコピーを消さずに残す")
+    p.add_argument("--keep", action="store_true", help="写しで回していた頃の引数（付けても同じ）")
     p.add_argument("--json", action="store_true", help="判定を JSON 1行で出力（pass/reasons/tests…）")
 
     # replace-module [excel_file] <module_name> <bas_file>
@@ -783,7 +793,7 @@ def build_parser():
     p.add_argument("--no-check", action="store_true", dest="no_check",
                    help="焼く前の先撃ちの照合（問題集を VBA と Python の写しに撃って食い違いを止める）を飛ばす")
     p.add_argument("--no-test", action="store_true", dest="no_test",
-                   help="焼く前の gate（コピーでテスト Sub を撃つ）を飛ばす")
+                   help="焼く前の gate（テスト Sub を撃つ）を飛ばす")
     p.add_argument("--all-tests", action="store_true", dest="all_tests",
                    help="焼く前の gate でテスト Sub を全部撃つ（既定は前に焼いてから変わったモジュールに関わるテストだけ・2026-10-29）")
     p.add_argument("--why", dest="burn_why", default=None,
@@ -1119,20 +1129,33 @@ def build_parser():
     p.add_argument("--with-modules", dest="with_modules", action="store_true", help="元ブック専用の依存モジュールも一緒に写す")
     p.add_argument("--overwrite", action="store_true", help="既存の HTML を上書き（控えを取る）")
     p.add_argument("--embed", action="store_true", help="画面（HTML）をファイルに出さず、モジュールの中に持たせる")
-    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream/orange）")
+    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream/orange/gray）")
     p.add_argument("--clean-text", dest="clean_text", action="store_true", default=None, help="和文文字間の装飾スペース（例: 確　定 → 確定）を自動整形する")
     p.add_argument("--no-clean-text", dest="clean_text", action="store_false", help="装飾スペースの自動整形を無効にする")
     p.add_argument("--align", action="store_true", help="同一行・同列の1〜3ptガタつきとボタンサイズ差を自動整列する")
     p.add_argument("--pad", type=int, default=0, help="フォーム外周に呼吸の余白(px)を追加する")
+    p.add_argument("--font-up", dest="font_up", type=float, default=0, help="字を N ポイント大きく見せる（部品の大きさは変えない・切れる物だけ入る所まで）")
     p.add_argument("--png", action="store_true", help="変換直後に実窓を描画して写真を撮り、はみ出しを検査する")
     p.add_argument("--test", dest="test_flag", action="store_true", help="変換直後に本物の WebView2 窓で実機テストする")
     p.add_argument("--keep-callers", dest="keep_callers", action="store_true", help="フォームを呼んでいる側（フォーム名.Show など）は書き換えない")
+    p = sub.add_parser("turbo-estimate", help="UserForm もブックも変えずに、変換で通らない行・理由・直し方を 1 枚で返す（変換の見積もり）")
+    p.add_argument("posargs", nargs="*", help="<フォーム名>")
+    p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く形で見積もる")
+    p = sub.add_parser("turbo-from-table", help="表から、検索・追加・修正ができる HTML フォーム（VBA ターボ）を作る")
+    p.add_argument("posargs", nargs="*", help="[テーブル名|範囲|シート!範囲]（省略は選んでいるセルの表）")
+    p.add_argument("--name", default=None, help="出力名（既定はテーブル名かシート名）")
+    p.add_argument("--theme", default=None, help="見た目のテーマ（既定は blue。standard/compact/calm/dark/modern/wine/green/purple/brown/cream/orange/gray）")
+    p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く")
+    p.add_argument("--overwrite", action="store_true", help="既存の HTML を上書き（控えを取る）")
+    p.add_argument("--embed", action="store_true", help="画面（HTML）をファイルに出さず、モジュールの中に持たせる")
+    p.add_argument("--png", action="store_true", help="作った直後に実窓を撮影してはみ出しを検査する")
+    p.add_argument("--test", dest="test_flag", action="store_true", help="作った直後に本物の WebView2 窓で開け閉めを試す")
     p = sub.add_parser("turbo-build", help="設計図 JSON からモダン HTML フォーム（Flex/Grid・CSS変数・UXフィードバック内蔵）を直接生成する")
     p.add_argument("posargs", nargs="*", help="<設計図.json>（--sample 時は出力先.json）")
     p.add_argument("--sample", action="store_true", help="設計図 JSON のサンプルを書き出す")
     p.add_argument("--template", default="split", choices=["split", "grid", "stack", "sidebar", "wizard"], help="--sample で出力する業務テンプレート種別")
     p.add_argument("--name", default=None, help="出力名（既定は設計図の name）")
-    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream/orange）")
+    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream/orange/gray）")
     p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く")
     p.add_argument("--overwrite", action="store_true", help="既存の HTML を上書き（控えを取る）")
     p.add_argument("--embed", action="store_true", help="画面（HTML）をファイルに出さず、モジュールの中に持たせる")
@@ -1149,6 +1172,7 @@ def build_parser():
     p.add_argument("--no-clean-text", dest="clean_text", action="store_false", help="装飾スペースの自動整形を無効にする")
     p.add_argument("--align", action="store_true", help="1〜3ptガタつきを自動整列する")
     p.add_argument("--pad", type=int, default=0, help="フォーム外周に呼吸の余白(px)を追加する")
+    p.add_argument("--font-up", dest="font_up", type=float, default=0, help="字を N ポイント大きく見せる（部品の大きさは変えない・切れる物だけ入る所まで）")
     p = sub.add_parser("turbo-shot", help="本物の WebView2 窓を描画・撮影し、はみ出し・DPI 整合を実測検査する")
     p.add_argument("posargs", nargs="*", help="<フォーム名またはマクロ名>")
     p.add_argument("--out", dest="out_opt", default=None, help="画像の保存先（省略時 _last_turbo.png）")
@@ -1169,11 +1193,12 @@ def build_parser():
     p.add_argument("--name", default=None, help="出力名（既定はフォーム名）")
     p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く")
     p.add_argument("--with-modules", dest="with_modules", action="store_true", help="元ブック専用の依存モジュールも一緒に写す")
-    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream/orange）")
+    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream/orange/gray）")
     p.add_argument("--clean-text", dest="clean_text", action="store_true", default=None, help="和文文字間の装飾スペースを自動整形する")
     p.add_argument("--no-clean-text", dest="clean_text", action="store_false", help="装飾スペースの自動整形を無効にする")
     p.add_argument("--align", action="store_true", help="1〜3ptガタつきを自動整列する")
     p.add_argument("--pad", type=int, default=0, help="フォーム外周に呼吸の余白(px)を追加する")
+    p.add_argument("--font-up", dest="font_up", type=float, default=0, help="字を N ポイント大きく見せる（部品の大きさは変えない・切れる物だけ入る所まで）")
     p.add_argument("--out", dest="out_opt", default=None, help="画像の保存先（省略時 _last_turbo.png）")
     p.add_argument("--set", dest="set_vals", action="append", default=[], help="欄=値 を反映")
     p.add_argument("--click", action="append", default=[], help="クリックするコントロール名（複数可）")
@@ -2785,6 +2810,7 @@ def _raw_command_table():
         "history":           cmd_history,
         "list-file":         cmd_list_file,       # 2026-09-17 閉じたブック（oletools）
         "grep-files":        cmd_grep_files,
+        "get-file":          cmd_get_file,        # 2026-12-24 閉じたブックの 1 本を見る
         "export-file":       cmd_export_file,
         "run-macro":         cmd_run_macro,
         "rehearse":          cmd_rehearse,
@@ -2833,7 +2859,9 @@ def _raw_command_table():
         "html-form-test":    cmd_html_form_test,
         "turbo-module":      cmd_turbo_module,
         "turbo-from-userform": cmd_turbo_from_userform,
+        "turbo-estimate":    cmd_turbo_estimate,
         "turbo-build":       cmd_turbo_build,
+        "turbo-from-table":  cmd_turbo_from_table,
         "turbo-palette":     cmd_turbo_palette,
         "turbo-shot":        cmd_turbo_shot,
         "turbo-test":        cmd_turbo_test,

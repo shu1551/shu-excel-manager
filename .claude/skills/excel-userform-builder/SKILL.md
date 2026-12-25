@@ -174,6 +174,7 @@ UserForm を、Excel の中で開く HTML の窓に変換する。ランタイ�
 参照設定なし・クリップボード不使用）を道具がブックに入れる。64 ビット版の Excel と WebView2 ランタイム（Windows 11 には入っている）が要る。
 
 ```
+py vba_manager.py turbo-estimate <フォーム名>                         # 変換の見積もり（何も書かずに、通らない行・理由・直し方を 1 枚で返す）
 py vba_manager.py turbo-from-userform <フォーム名> --embed            # 変換して全体コンパイルまで（画面もモジュールの中に持つ）
 py vba_manager.py turbo-from-userform <フォーム名> --embed --theme blue --png
 py vba_manager.py turbo-shot <フォーム名>                             # 本物の窓を写真に・はみ出しを検査
@@ -181,6 +182,7 @@ py vba_manager.py turbo-test <フォーム名> --set 欄=値 --click ボタン�
 py vba_manager.py turbo-check <フォーム名>                            # 変換 → コンパイル → 写真 → 実機の動きを一度に
 py vba_manager.py turbo-palette <フォーム名>                          # 配色を並べた 1 枚の比較
 py vba_manager.py turbo-module                                        # TurboWV2 だけを入れる・新しくする
+py vba_manager.py turbo-from-table 受注!A3 --embed                    # 表から、検索・追加・修正ができる HTML フォームを作る（引数なしなら選んでいるセルの表）
 py vba_manager.py turbo-build --sample 設計図.json                    # UserForm なしで作るときの設計図の見本 → turbo-build 設計図.json
 ```
 
@@ -188,15 +190,36 @@ py vba_manager.py turbo-build --sample 設計図.json                    # UserF
   同じブックの標準・クラス・シートのモジュールで `フォーム名.Show`・`フォーム名.部品.Value = …` などと呼んでいる所は、窓の手に書き換える
   （変わる行だけ差し替える＝ショートカットキーは残る。前の中身は控えに取り、コンパイルが通らなければ戻す。書き換えないなら `--keep-callers`。`turbo-check`・`turbo-palette` は書き換えない）。
   返事の「手で直す所」だけは自分で直す。
+- **「変換できる？」「どこを直せばいい？」と聞かれたら、変換せずに `turbo-estimate`**。変換と同じ道を通るので、通らない行は本当に変換したときの知らせと同じ。
+  返事＝見立て・通らない行（手続き名・行番号・元の行・理由・直し方）・動かないイベント・写せない物・省く行・呼んでいる側で手で直す所。使っている子フォームの分も入る。
+  フォームもブックもファイルも変えない（保存していないブックでも撃てる。フォームは閉じておく）。別のブックのフォームでは、コンパイルして初めて分かる行が残ることがある。
+  `turbo-check` は、本当に変換して窓を開いて確かめる方。
 - 変換の前にブックを保存しておく。フォームは閉じておく（出ていると Designer が読めない）。
 - `--embed` を付けないと、画面はブックと同じフォルダの `フォーム名_turbo.html` になる（同じ名前があるときは `--overwrite`・控えを取る）。
-- `--theme` は standard（元の色）/ compact / calm / dark / modern / blue / wine / green / purple / brown / cream / orange。
+- `--theme` は standard（元の色）/ compact / calm / dark / modern / blue / wine / green / purple / brown / cream / orange / gray。
 - `--resident`（常駐）は元が ShowModal=False のフォームなら自動。`--with-modules` は元のブックだけにある依存モジュールも写す。
 - ブックには `TurboWV2` のほか、`ThisWorkbook` の `Workbook_BeforeClose` に片付けの 1 行が入る。開いたままの窓があるブックを
   マクロから閉じるときは、先に `TurboWV2.完全に片付ける` を呼ぶ。
 - Designer に焼いて残していた設定の欄は、見えないシート「フォームの設定」に移る。
 - 返事の「コメント化した行」は、そのままでは動かない所。1 本ずつ見る。
-- 生成したモジュールを手で直さず、直すのは道具（`vbam_turbo*.py`）の側。元のフォームを直して `--overwrite` で作り直せる。
+- 画像（Image・ボタンやラベルに貼った絵・`LoadPicture`）とスクロールバー、コードで決めた列幅・列数も写る。
+  写せなかった部品や絵は返事の「画面に写せなかった物」に並ぶ（TreeView などの追加の部品）。
+- 窓は、使う人が動かした場所を覚え、次もそこに開く（ブックとフォームごと。Excel を閉じても残る。画面の外になるときはいつもの所）。コードで `Me.Left`・`Me.Top` を決めている所は、コードの場所が先。
+- 20 行以上で枠に収まらない一覧（ListBox）には、上に「絞り込み」の欄が自動で付く（元の VBA は変えない。空白で区切ると両方を含む行・全角半角とひらがなカタカナは同じ扱い・Ctrl+F で欄へ・Esc で空に戻す）。
+  絞っても `ListIndex` などの番号は元のまま。フォームが自分の検索欄で絞っている一覧には付けない。
+- UserForm から変換したモジュールは手で直さず、直すのは道具（`vbam_turbo*.py`）の側。元のフォームを直して `--overwrite` で作り直せる。
+- **表の入力・検索・修正のフォームを頼まれたら `turbo-from-table`**。表題・合計の行・式の列・表示形式・入力規則を見て欄を決める（返事に並ぶ）。
+  - 左の一覧で選べばその行の修正、選んでいなければ追加。「保存」は変えた欄だけを書き、式の入ったセルには書かない。追加は合計の行の上に入る。
+  - 開いている間に行が入れ替わった・見出しが変わったときは、書かずに知らせる。列を足した・消したら、同じ命令で作り直す（書き足した処理は残る）。
+  - [必須] は、今の表で空きが無い列に付く。行を消す手は付けていない。
+- `turbo-build` の設計図で使える欄の `type`: text / textarea / number / date / password / combo（候補から選ぶか打つ）/ select / radio / checkbox / listbox / preview。
+  - date は「2026/4/1」の形の字でやり取りする（手で打つ・カレンダー・全角や 20260401 もそろえる）。初めの値に「今日」が書ける。number は全角と桁区切りを数の形にそろえる。読めない字は赤字で知らせ、保存を止める。
+  - radio・combo・select は `options` に字を並べる。radio の値は `TB_文字("名前")` で選んだ字が取れる。
+  - どの欄・ボタンにも `"enabled": false`・`"visible": false` が書ける。VBA からは `TB_使える "名前", False`・`TB_見せる "名前", True`・`TB_リスト設定 "名前", 配列`（select・combo・radio の選択肢の入れ替え）。使えない欄・見えない欄は、必須でも入力を求めない。
+- `turbo-build`（設計図から HTML フォームを直接作る）で出来たモジュールは、`モダン初期化` と `欄名_Change`・`ボタン名_Click` などに処理を書き足して使う。
+  - 設計図を直して作り直しても、書き足した処理・自分で足した Sub や宣言・ショートカットキーは残る。前のモジュールの控えも取り、コンパイルが通らなければ前に戻す。
+  - 部品を設計図から外すと、その処理は文だけ残り、返事に並ぶ。開くマクロや `TB_` の下請けに書き足した分は引き継がず、返事で知らせる。
+  - 設計図の種類・名前・初期値の間違いは、場所を付けて止まる。使える種類は text / textarea / select / checkbox / listbox / preview。
 ### 作業前に：表示中のフォームは Designer が取れない
 フォームが画面に出ていると、そのフォームの Designer に触れない＝配置の取得も変更もできない。
 **人に「閉じてください」と頼まず、自分で閉じる。**

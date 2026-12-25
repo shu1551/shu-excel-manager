@@ -5,6 +5,7 @@
   history <マクロ名> [--book 名] [--deep]      そのマクロの本文の歴史（backups の控え・_exports・--deep で写しの .xlsm）。同じ本文は畳む
   list-file <path.xlsm>                        閉じたブックのマクロ一覧
   grep-files "文字" <フォルダ|ファイル…>        閉じたブック横断のコード検索（[ファイル名][モジュール] プロシージャ:行: 本文）
+  get-file <path.xlsm|.bas> <名前…>            閉じたブック・書き出した .bas のプロシージャを見る（--around 語・--lines 40-80 も）
   export-file <path.xlsm> [--dir 先]           閉じたブックのモジュールを .bas/.cls/.frm に書き出す（.frx は無い）
 
 中身は oletools（olevba）で読む＝Excel を開かない。Workbook_Open もアドインも起きない・50 冊でも 1 手・COM 不要。
@@ -12,6 +13,7 @@
 9/16 に同じ欠陥をもう一度直した＝「取り違え 0」のための手。
 行番号は VBE の CodeModule と同じ（書き出しの頭の VERSION／Begin…End／Attribute 行を外して数える）。
 """
+import difflib
 import os
 import re
 import sys
@@ -25,7 +27,7 @@ from vbam_core import SCRIPT_DIR, BACKUP_DIR, _reject_extra_args, smart_path_res
 # 根の logger に rich の handler を付けているので、そのままだと出力に何十行も混ざる（2026-09-17 versions で 187,000 字）。
 for _name in ('olevba', 'oletools', 'oletools.olevba', 'olefile', 'oletools.common', 'oletools.thirdparty'):
     logging.getLogger(_name).setLevel(logging.ERROR)
-from vbam_vba import _split_procedures, _proc_of_index
+from vbam_vba import _split_procedures, _proc_of_index, print_proc
 from vbam_devtools import _module_diff, _read_bas_text, _proc_body_from_bas
 
 _BOOK_EXTS = ('.xlsm', '.xlam', '.xls', '.xlsb', '.xla', '.xlt', '.xltm')
@@ -87,6 +89,17 @@ def _read_closed_modules(path):
     当てるので日本語のモジュール名・本文もそのまま（2026-09-17 にポスター.xlsm 23 本・0.03 秒で確認）。
     mtime と size をキーにキャッシュし、同一ファイルの再パースをゼロ秒にする。
     """
+    if path.lower().endswith(_MODULE_EXTS):
+        # 書き出し（CP932）は olevba に渡すと日本語が化け、探しても 0 件になる（2026-12-24 実測）。自分で読む
+        with open(path, 'rb') as f:
+            raw = f.read()
+        try:
+            code = raw.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            code = raw.decode('cp932', errors='replace')
+        m = re.search(r'^Attribute VB_Name = "([^"]+)"', code, re.M)
+        name = m.group(1) if m else os.path.splitext(os.path.basename(path))[0]
+        return [(name, os.path.splitext(path)[1].lower(), code)]
     try:
         norm = os.path.normcase(os.path.abspath(path))
         st = os.stat(path)
@@ -326,7 +339,7 @@ def cmd_versions(args):
     if hidden:
         oldest = time.strftime('%m/%d %H:%M', time.localtime(os.path.getmtime(hidden[-1])))
         print(f"  … 他 {len(hidden)} 冊の控え（backups・{oldest} まで。読んでいない。--all で全部、--max N で冊数）")
-    print("  中身を見る: list-file <パス> ／ 差分: export-file <パス> → diff-module <モジュール> <書き出した .bas>")
+    print("  中身を見る: list-file <パス>・get-file <パス> 名前 ／ 差分: export-file <パス> → diff-module <モジュール> <書き出した .bas>")
     return True
 
 
@@ -493,7 +506,7 @@ def cmd_list_file(args):
     for r in rows:
         names = ", ".join(r['procs'][:8]) + (f" 他{len(r['procs']) - 8}" if len(r['procs']) > 8 else "")
         print(f"  [{r['type']}] {r['module']:<20} {r['lines']:>5} 行  {len(r['procs']):>3} 本  {names}")
-    print("  中身: grep-files \"文字\" <このファイル> ／ 書き出し: export-file <このファイル>")
+    print("  中身: get-file <このファイル> 名前 ／ 探す: grep-files \"文字\" <このファイル> ／ 書き出し: export-file <このファイル>")
     return True
 
 
@@ -503,10 +516,11 @@ def _expand_targets(targets):
     for t in targets:
         p = smart_path_resolve(t) or t
         if os.path.isdir(p):
-            for nm in sorted(os.listdir(p)):
-                fp = os.path.join(p, nm)
-                if os.path.isfile(fp) and _is_book_file(nm):
-                    files.append(os.path.abspath(fp))
+            names = sorted(nm for nm in os.listdir(p) if os.path.isfile(os.path.join(p, nm)))
+            # ブックが 1 冊も無いフォルダ（書き出し先）は、書き出した .bas を読む
+            picked = ([nm for nm in names if _is_book_file(nm)]
+                      or [nm for nm in names if nm.lower().endswith(_MODULE_EXTS)])
+            files.extend(os.path.abspath(os.path.join(p, nm)) for nm in picked)
         elif os.path.isfile(p):
             files.append(os.path.abspath(p))
         else:
@@ -598,6 +612,91 @@ def cmd_grep_files(args):
     return True
 
 
+def _closed_procs(mods):
+    """閉じたブックのプロシージャ → [{module, name, start, end, code}]。開いているブックの get と同じ範囲・VBE と同じ行番号。
+
+    前の End と次の宣言の間のコメントは、VBE の決まりで分ける＝空行があれば最初の空行から下が次の分で、その上は前の分。
+    空行が無ければ全部が次の分。#If〜#End If の行もコメントと同じ扱い（2026-12-24 に本物の Excel で並び 72 通りを測った）。
+    """
+    out = []
+    for module, _ext, raw in mods:
+        lines = _strip_export_header(raw)
+        procs = _split_procedures(lines)
+        cuts = []
+        for p in procs:
+            top = p['start']
+            while top and (not lines[top - 1].strip() or lines[top - 1].lstrip().lower().startswith(("'", '#', 'rem '))):
+                top -= 1
+            cuts.append(next((i for i in range(top, p['start']) if not lines[i].strip()), top))
+        for p, a, b in zip(procs, cuts, cuts[1:] + [len(lines)]):
+            while not lines[a].strip():
+                a += 1
+            while not lines[b - 1].strip():
+                b -= 1
+            out.append({'module': module, 'name': p['name'], 'start': a + 1, 'end': b, 'code': '\n'.join(lines[a:b])})
+    return out
+
+
+def cmd_get_file(args):
+    """閉じたブック・書き出した .bas のプロシージャを見る: get-file <パス> <名前…> [--around 語] [--lines 40-80] [--json]
+
+    名前は get と同じく「名前」「モジュール 名前」「モジュール.名前」で、いくつ並べてもよい。見るだけ＝_last_proc.vba には書かない。
+    """
+    rest = [str(t) for t in args.posargs or []]
+    if len(rest) < 2:
+        print("使い方: get-file <path.xlsm|.bas> <名前 | モジュール.名前>… [--around 語] [--lines 40-80] [--json]")
+        return False
+    # grep-files と同じで、名前とパスの順が逆でも受ける
+    at = next((i for i, t in enumerate(rest) if t.lower().endswith(_BOOK_EXTS + _MODULE_EXTS)), 0)
+    path = _resolve_book(rest.pop(at))
+    if path is None:
+        return False
+    base = os.path.basename(path)
+    try:
+        mods = _read_closed_modules(path)
+    except Exception as ex:
+        print(f"エラー: 読めませんでした: {ex}")
+        return False
+    procs = _closed_procs(mods)
+    modules = {name.lower(): name for name, _ext, _raw in mods}
+    if len(rest) == 2 and rest[0].lower() in modules:
+        rest = ['.'.join(rest)]
+    as_json = getattr(args, 'json', False)
+    found = []
+    for token in rest:
+        mod, _dot, name = token.partition('.')
+        if not name or mod.lower() not in modules:
+            mod, name = '', token
+        hits = [p for p in procs if p['name'].lower() == name.lower()]
+        own = [p for p in hits if p['module'].lower() == mod.lower()]
+        hits = own or hits
+        where = list(dict.fromkeys(p['module'] for p in hits))
+        if not hits:
+            print(f"エラー: プロシージャ '{name}' は {base} にありません")
+            close = difflib.get_close_matches(name, list(dict.fromkeys(p['name'] for p in procs)), n=3, cutoff=0.6)
+            if close:
+                print(f"  もしかして: {' / '.join(close)}")
+            print("  一覧は list-file、語で探すなら grep-files")
+            return False
+        if len(where) > 1:
+            print(f"エラー: '{name}' は複数のモジュールにあります: {', '.join(where)}")
+            print(f"  モジュールを付けてください。例: get-file <パス> {where[0]}.{name}")
+            return False
+        if mod and not own and not as_json:
+            print(f"（'{name}' は {modules[mod.lower()]} ではなく {where[0]} にありました）")
+        # Property Get／Let は同じ名前が並ぶ＝まとめて 1 本として見せる
+        found.append({'module': where[0], 'name': hits[0]['name'], 'start': hits[0]['start'], 'end': hits[-1]['end'],
+                      'code': '\n\n'.join(p['code'] for p in hits)})
+    if as_json:
+        print(json.dumps({"success": True, "file": base, "path": path, "procs": found}, ensure_ascii=False), file=sys.stdout)
+        return True
+    print(f"閉じたまま読みました: {base}（Excel は開いていない）")
+    for r in found:
+        print_proc(r, around=getattr(args, 'around_opt', None), span=getattr(args, 'lines_opt', None),
+                   ctx=getattr(args, 'context_opt', None))
+    return True
+
+
 def cmd_export_file(args):
     """閉じたブックのモジュールを書き出す: export-file <path.xlsm> [モジュール名…] [--dir 先] [--json]
 
@@ -660,4 +759,4 @@ def cmd_export_file(args):
 __all__ = ['_strip_export_header', '_read_closed_modules', '_read_closed_book', '_module_type_label', '_stamp_of',
            '_version_dirs', '_find_versions', '_versions_rows', '_diff_against_latest', '_history_files',
            '_history_versions', '_expand_targets',
-           'cmd_versions', 'cmd_history', 'cmd_list_file', 'cmd_grep_files', 'cmd_export_file']
+           'cmd_versions', 'cmd_history', 'cmd_list_file', 'cmd_grep_files', 'cmd_get_file', 'cmd_export_file']

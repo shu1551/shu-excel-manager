@@ -2582,7 +2582,7 @@ def cmd_rehearse(args):
       1. 対象ブックの「今この瞬間」のコピーを作る（SaveCopyAs＝未保存の変更込み）
       2. 別インスタンス（DispatchEx・非表示）でコピーを開く
          （健診モードと同じく、開く瞬間の Workbook_Open は起こさない。
-           実行中のイベント（Worksheet_Change 等）は本番同様に生かす）
+           実行中のイベント（Worksheet_Change 等）は本番同様に生かす。撃った後の保存と片付けでは起こさない）
       3. 実行前 snapshot → マクロ実行（ダイアログ安全解除は run-macro と同じく常設）
          → 実行後 snapshot
       4. snapshot-diff で「何が変わるか」を事実で報告し、結果コピーを保存して畳む
@@ -2594,6 +2594,7 @@ def cmd_rehearse(args):
     """
     import gc
     import json
+    import signal
     import tempfile
     import vbam_core
 
@@ -2683,6 +2684,14 @@ def cmd_rehearse(args):
     dlg_note = ""
     timed_out = False
     wb2 = None
+
+    def _hush():
+        """片付けの間は、知らせもイベントも止める（2026-12-24）。マクロが DisplayAlerts を True に戻して別のブックを残すと、
+        保存の確認の窓を出したまま Excel が残り、BeforeClose で知らせを出すブックでは、閉じる所で命令ごと止まっていた。"""
+        with contextlib.suppress(Exception):
+            xl2.DisplayAlerts = False
+            xl2.EnableEvents = False
+
     try:
         xl2.Visible = "--visible" in sys.argv or "-v" in sys.argv
         xl2.DisplayAlerts = False
@@ -2735,10 +2744,8 @@ def cmd_rehearse(args):
                 if ret.startswith("OK|"):
                     result = ret[3:] or None
                 elif ret.startswith("ERR|"):
-                    parts = ret.split("|", 2)
                     run_ok = False
-                    run_err = (f"実行時エラー {parts[1] if len(parts) > 1 else '?'}: "
-                               f"{parts[2] if len(parts) > 2 else ''}")
+                    run_err = str(_parse_harness_err(ret))     # run-macro と同じ読み手（源と行番号を説明に混ぜない）
                 else:
                     result = ret
             else:
@@ -2765,6 +2772,7 @@ def cmd_rehearse(args):
             with open(after_path, 'w', encoding='utf-8') as f:
                 json.dump(doc_after, f, ensure_ascii=False, indent=2)
 
+            _hush()
             try:
                 wb2.Save()                     # 結果コピーは検分できる形で残す
             except Exception as e:
@@ -2777,16 +2785,24 @@ def cmd_rehearse(args):
         if run_err is None:
             run_err = str(e)
     finally:
+        _hush()
         if wb2 is not None:
             try:
                 wb2.Close(SaveChanges=False)
             except Exception:
                 pass
             wb2 = None
+        emptied = False
         try:
             xl2.Quit()
+            emptied = int(xl2.Workbooks.Count) == 0
         except Exception:
             pass
+        # ブックが全部閉じたのを見てから、参照を手放す前に、自分で起こした Excel を止める（2026-12-24）。起こして数秒で閉じた
+        # Excel は、最後の参照を手放す所で 60 秒止まることがある（中のサインインの確認と終わりの処理が待ち合う・cleanup_excel と同じ手）
+        if emptied and vbam_core._pid_is_excel(pid):
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGTERM)
         xl2 = None
         # 自前で畳めたので安全網から外す。外せたときだけ参照も手放す
         # （外せなかった場合は cleanup_excel 側が参照ごと始末する）

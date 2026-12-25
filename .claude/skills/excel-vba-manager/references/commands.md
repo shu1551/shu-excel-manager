@@ -11,7 +11,8 @@ cd <SCRIPTS>   # vba_manager.py のあるフォルダへ。不明なら Glob **/
 py vba_manager.py list
 #  オプション: --standard（標準モジュールのみ）--personal（PERSONAL.XLSB）--addin（アドイン）
 #              --all（全ブック横断）--json（機械可読出力）
-#              --detail（所属モジュール・行数・先頭コメント付き）--module 名（対象モジュール限定）
+#              --detail（1 本 1 行・行数・先頭コメント付き）--module 名（対象モジュール限定）
+#  返事はモジュールごとに 1 行（2026-12-24）。台本で名前を読み取るなら --json
 
 # 全モジュール横断のVBAコード検索（どのマクロが何を使っているか調べる）
 py vba_manager.py grep "ActiveSheet"                  # [モジュール] プロシージャ:行番号: 該当行
@@ -133,7 +134,7 @@ py vba_manager.py run-macro 範囲を聞く --input-text 太郎 --input-text B2:
 py vba_manager.py rehearse <マクロ名> [引数...] [--auto-dialog ok] [--input-text 値] [--addins] [--timeout 秒] [--out path] [--discard] [--max N]
 py vba_manager.py 予行演習 <マクロ名>            # 日本語別名（同じもの）
 #  流れ: SaveCopyAs（未保存の変更込みの「今この瞬間」）→ 別インスタンスでコピーを開く
-#  （Workbook_Openは起こさない）→ 前snapshot → 実行 → 後snapshot → snapshot-diff報告。
+#  （Workbook_Openは起こさない。撃った後に保存して閉じるときのイベントも）→ 前snapshot → 実行 → 後snapshot → snapshot-diff報告。
 #  マクロが途中で落ちても、そこまでの変化を差分で報告する（それも収穫）。
 #  実行は run-macro と同じハーネス経由（2026-08-23）＝実行時エラーは「実行時エラー 番号: 説明」で返る（引数付きは素の Run）。
 #  --timeout 秒 を過ぎたら演習用 Excel を強制終了して「時間切れ」で報告（本体は無傷・固まらない）。
@@ -154,18 +155,18 @@ py vba_manager.py テスト                     # 日本語別名（同じもの
 #    InputBox を出すコードには --input-text 値（値を入れて OK で先へ進む。無ければキャンセルで閉じるだけ）。
 
 # 関所＝停止条件（2026-08-23）。「直した。で、通ったのか？」を機械が一言で答える＝自動で回すときの終わり方
-py vba_manager.py gate [excel_file] [絞り込み] [--module 名] [--addins] [--timeout 秒] [--auto-dialog ok] [--input-text 値] [--keep] [--json]
+py vba_manager.py gate [excel_file] [絞り込み] [--module 名] [--changed] [--timeout 秒] [--auto-dialog ok] [--input-text 値] [--json]
 py vba_manager.py 関所                       # 日本語別名（同じもの）
-#  流れ: SaveCopyAs（未保存の変更込み）→ 別インスタンスでコピーを開く（Workbook_Open は起こさない）
+#  流れ: 開いているブックの中で回す（2026-10-29 から、写しも別の Excel も使わない。保存はしない）
 #  → check（構文検査）→ **全体コンパイル** → test（テスト Sub 一括）→ 判定。
-#    本体には指一本触れず、演習用 Excel は畳んでコピーも消す（--keep で残す）。
+#    テストが足したシートと空のブックは消すが、テスト Sub が書き換えたセルは戻らない。本体に触れずに試すのは rehearse。
 #  判定: 構文エラー 0 かつ 全体コンパイル OK かつ テスト 1 本以上 かつ 全部成功 → 通過（PASS・終了コード 0）。
 #    それ以外は不通過（FAIL・終了コード 1）。
-#  **テスト 0 本は FAIL**（合否を言えないものは通さない）。時間切れ（既定 120 秒）は演習用 Excel を強制終了して FAIL。
+#  **テスト 0 本は FAIL**（合否を言えないものは通さない）。時間切れ（既定 120 秒）は待つのをやめて FAIL（下の「制限時間」）。
 #  --json は {"pass","book","check":{errors,warnings},"compile":{ok,state,detail},"tests":{…},"timeout","seconds","reasons"} の1行。
 #  回し方: 書く → gate → FAIL の理由（failed の error／構文エラー／コンパイルエラー）を読んで直す → gate … PASS で止まる。
 #  ⚠ テスト Sub が触る外への副作用（ファイル出力・送信）は止められない。
-#  ⚠ 演習用 Excel は素の環境（アドイン無し）。アドインの関数を呼ぶテストは --addins。
+#  --addins・--keep は写しで回していた頃の引数。今は付けても何も変わらない。
 
 # 全体コンパイル（2026-08-28）。check が見ない「呼ばれないマクロの中」まで見る唯一の手
 py vba_manager.py compile [excel_file] [--json]
@@ -183,8 +184,8 @@ py vba_manager.py 全体コンパイル               # 日本語別名（同じ
 #  「見られなかった」を「落ちた」にしないため＝gate が全部 FAIL になるのを避ける。
 
 # 制限時間（2026-08-23・--timeout 秒。付けないときは従来どおり無制限）
-#  rehearse / gate: 演習用（自分で起こした）Excel を強制終了して即戻る。本体は無傷。無人で回す経路はこちら。
-#  run-macro / test: 生きている Excel は殺せないので「待つのをやめる」だけ（CoCancelCall）。VBA が DoEvents 等で
+#  rehearse: 演習用（自分で起こした）Excel を強制終了して即戻る。本体は無傷。無人で回す経路はこちら。
+#  run-macro / test / gate: 生きている Excel は殺せないので「待つのをやめる」だけ（CoCancelCall）。VBA が DoEvents 等で
 #    応答する状態でだけ効き、`Do: Loop` の密なループには効かない（実測）。マクロ自体は止まらない＝報告にその旨が出る。
 #    止めるのは人（Esc／vbe-reset）。
 
@@ -310,8 +311,10 @@ py vba_manager.py history <マクロ名> [--book ブック名] [--deep] [--max N
 # 閉じたブックを読む（2026-09-17・Excel を開かない＝Workbook_Open もアドインも起きない。50 冊でも 1 手）
 py vba_manager.py list-file <path.xlsm> [--json]            # モジュール（種別・行数）とプロシージャ名。.xlsx は「マクロ無し」
 py vba_manager.py grep-files "文字" <フォルダ|ファイル…> [--regex] [-i] [--max N]   # [ファイル名][モジュール] プロシージャ:行: 本文（行番号は VBE と同じ）
+py vba_manager.py get-file <path.xlsm|.bas> <名前 | モジュール.名前>… [--around 語] [--lines 40-80] [--json]   # プロシージャを見る（2026-12-24）。見るだけ＝_last_proc.vba には書かない
 py vba_manager.py export-file <path.xlsm> [モジュール…] [--dir 先]   # .bas/.cls/.frm に書き出す（モジュール名を続けるとそれだけ）（既定 _exports/<ブック>/<日時>/。.frx は無い）
 #  .xlsb も読める（vbaProject.bin）。フォームのコードは .frm として出るがレイアウト（.frx）は付かない
+#  4 つとも書き出した .bas／.cls／.frm（CP932）もそのまま読める。読むのは保存済みの中身＝開いて直しかけのブックは get で見る
 
 # コマンド列を1接続で連続実行（一括作業の高速化。実測: 18本export 数分→約2秒級）
 py vba_manager.py batch cmds.txt                       # 1行=1コマンド。#始まりと空行は無視

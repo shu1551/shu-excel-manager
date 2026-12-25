@@ -838,6 +838,7 @@ def vba(command: str) -> str:
       → "add-procedure Module1 -y" → "compile" → "run-macro 名前"。直すのは replace_procedure / patch_procedure。
     マクロの直し: 長いプロシージャは丸ごと取らず get_procedure(around="語")（--lines 40-80 も）→ patch_procedure →
       "compile" と "run-macro 名前" を同じ返事に。名前の定義・使う所・呼び元は "grep 名前 --where" 1 回。
+      閉じたブックや書き出した .bas の中は台本を書かず "grep-files 語 パス"・"get-file パス 名前"（list-file も）。
       当たったブックは返事の頭の「対象:」（list-open は要らない）。確かめは "gate --changed"、register-addin は最後に 1 回。
     表示中のフォームは人に頼まず "close-form" で閉じてから直す。確認を出すコマンドは -y を付ける。長い手（checkup・gate・rehearse 等）は行末 "--bg" で job id
       → agent_status。"reload" は道具の .py を読み直す。引数は vba_help（外れれば使い方が返る）。

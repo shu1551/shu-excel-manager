@@ -175,6 +175,50 @@ def test_grep_files_reports_missing_targets_and_regex(capsys):
     assert "[図形一覧form] 名前_Click:" in out and "On Err GoTo koko" in out          # 練習台の欠陥②
 
 
+def test_grep_files_reads_cp932_source_files(tmp_path, capsys):
+    """書き出した .bas（CP932）は olevba に渡すと日本語が化けて 0 件になっていた（2026-12-24）"""
+    p = tmp_path / '棚の写し.bas'
+    p.write_bytes('Attribute VB_Name = "表の整理"\r\nSub 合計行を足す()\r\n    x = 1\r\nEnd Sub\r\n'.encode('cp932'))
+    for target in (str(p), str(tmp_path)):
+        ns = argparse.Namespace(posargs=['合計行', target], regex=False, ignore_case=False, max_hits=None, json=False)
+        assert lg.cmd_grep_files(ns) is True
+        assert '[棚の写し.bas][表の整理] 合計行を足す:1: Sub 合計行を足す()' in capsys.readouterr().out
+
+
+def test_get_file_shows_one_procedure(tmp_path, capsys, monkeypatch):
+    """閉じたブック・書き出した .bas の 1 本を見る（宣言の上のコメントも・行番号は VBE と同じ・2026-12-24）"""
+    p = tmp_path / '棚.bas'
+    p.write_bytes(('Attribute VB_Name = "棚"\r\nDim a\r\n\r\n\' 合計を足す\r\nSub 合計()\r\n    x = 1\r\n    y = 2\r\nEnd Sub\r\n'
+                   '\'==== 区切り ====\r\n\r\nSub 平均()\r\nEnd Sub\r\n\r\n\' 大きい方\r\n\r\nSub 最大()\r\nEnd Sub\r\n').encode('cp932'))
+
+    def run(*pos, **kw):
+        ns = argparse.Namespace(posargs=list(pos), around_opt=None, lines_opt=None, context_opt=None, json=False)
+        ns.__dict__.update(kw)
+        return lg.cmd_get_file(ns), capsys.readouterr().out
+
+    ok, out = run(str(p), '合計')
+    assert ok and 'モジュール  : 棚（3〜8 行）' in out and "' 合計を足す\nSub 合計()" in out
+    assert '平均' not in out and '保存先' not in out
+    ok, out = run('合計', str(p), around_opt='y =', context_opt=0)       # 順が逆でも・語の前後だけ
+    assert ok and '4:     y = 2' in out and 'x = 1' not in out and '保存先' not in out
+    ok, out = run(str(p), '合計額')
+    assert not ok and 'もしかして: 合計' in out
+    ok, out = run(str(p), '合計', '平均', '最大', json=True)
+    got = {x['name']: x for x in json.loads(out)['procs']}
+    # End のすぐ下の区切りは前の分、空行より下のコメントは次の分（VBE の分け方を本物の Excel で測った）
+    assert ok and got['合計']['code'].endswith("End Sub\n'==== 区切り ====")
+    assert got['平均']['code'] == 'Sub 平均()\nEnd Sub'
+    assert got['最大']['code'] == "' 大きい方\n\nSub 最大()\nEnd Sub" and (got['最大']['start'], got['最大']['end']) == (13, 16)
+
+    two = [('甲', '.bas', 'Sub 同じ()\r\nEnd Sub\r\n'), ('乙', '.bas', 'Sub 同じ()\r\nEnd Sub\r\nSub 乙だけ()\r\nEnd Sub\r\n')]
+    monkeypatch.setattr(lg, '_read_closed_modules', lambda path: two)
+    ok, out = run(str(p), '同じ')
+    assert not ok and '甲, 乙' in out and '甲.同じ' in out
+    assert run(str(p), '乙', '同じ')[0] and run(str(p), '乙.同じ', '乙だけ')[0]
+    ok, out = run(str(p), '甲.乙だけ')
+    assert ok and '甲 ではなく 乙' in out
+
+
 @pytest.mark.core
 @_needs_fixture
 def test_versions_lists_copies_newest_first_with_diff_note(tmp_path, monkeypatch, capsys):
@@ -258,13 +302,15 @@ def test_expand_targets_folders_files_and_missing(tmp_path):
 def test_lineage_commands_are_wired():
     table = vm._command_table()
     for name, fn in (("versions", lg.cmd_versions), ("history", lg.cmd_history), ("list-file", lg.cmd_list_file),
-                     ("grep-files", lg.cmd_grep_files), ("export-file", lg.cmd_export_file)):
+                     ("grep-files", lg.cmd_grep_files), ("get-file", lg.cmd_get_file), ("export-file", lg.cmd_export_file)):
         assert vm.raw_command(table[name]) is fn, name
     p = vm.build_parser()
     ns = p.parse_args(["history", "集計", "--book", "Book", "--deep", "--max", "10"])
     assert ns.book_opt == "Book" and ns.deep is True and ns.max_hits == 10
     ns = p.parse_args(["grep-files", "x", "a", "b", "-i", "--regex"])
     assert ns.posargs == ["x", "a", "b"] and ns.ignore_case and ns.regex
+    ns = p.parse_args(["get-file", "a.bas", "合計", "--around", "x", "--lines", "3-5"])
+    assert ns.posargs == ["a.bas", "合計"] and ns.around_opt == "x" and ns.lines_opt == "3-5"
     ns = p.parse_args(["versions", "ポスター", "--dir", "a", "--dir", "b", "--all"])
     assert ns.dir_opt == ["a", "b"] and ns.all is True and ns.max_hits is None
 

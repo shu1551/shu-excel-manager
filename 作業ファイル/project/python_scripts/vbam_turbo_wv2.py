@@ -18,13 +18,13 @@
 import re
 
 TURBO_RUNTIME_NAME = 'TurboWV2'
-TURBO_RUNTIME_VERSION = '2026-12-24e'
+TURBO_RUNTIME_VERSION = '2026-12-25g'
 
 _TURBO_RUNTIME_VBA = r'''Attribute VB_Name = "TurboWV2"
 Option Explicit
 
 ' ============================================================
-'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-24e
+'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-25g
 '  64bit 純 VBA / UserForm なし / 外部 DLL なし / 複数階層モーダル対応
 '  画面の便りは受け皿（Scripting.Dictionary）にたまり、VBA が取りに行く。窓や画面から VBA を直に呼ばせない
 '  （呼ばせると、VBA が止まった・消えた瞬間に Excel ごと落ちる）。クリップボード・一時ファイル不使用
@@ -94,6 +94,7 @@ Private Type TB_窓枠
     操作表 As LongPtr
     皿 As Object         ' 画面からの便りがたまる辞書（画面が直に足す。足す間 VBA は動かない）
     読番 As Long         ' 皿から読んだ最後の便りの番号
+    止め番 As String     ' Exit・BeforeUpdate で Cancel された操作の番号（同じ操作から出た後の出来事は捨てる）
     読期 As Long         ' 皿から読んだ、予約の期限の最後の番号
     予約時刻 As Double   ' 画面がマクロを予約する時刻（過ぎた時刻・窓ごとに別）
     操作の戻り As Boolean
@@ -123,7 +124,13 @@ Private Type TB_窓枠
     常駐 As Boolean      ' モードレスで開いた窓
     置き左 As String     ' フォームが決めた位置（ポイント・画面の左上から。空なら Excel のまん中）
     置き上 As String
+    出した左 As Long     ' 窓を出した所（閉じるときにここから動いていれば、使う人が動かした）
+    出した上 As Long
     止め主 As Long       ' この窓への入力を止めているモーダルの連番（0 = 止めていない）
+    縮み As Double       ' 画面より背の高いフォームを、全部見えるように縮める割合（1 = そのまま）
+    差番 As Long         ' 画面へ渡した差分の番号
+    書き As Object       ' VBA が書いて、画面がまだ当てていない値（鍵 → 番号・操作の番号・一覧の中身）
+    今の操作 As String   ' いまさばいている出来事の、操作の番号
 End Type
 
 Private Declare PtrSafe Function LoadLibraryW Lib "kernel32" (ByVal lpLibFileName As LongPtr) As LongPtr
@@ -181,6 +188,8 @@ Private Declare PtrSafe Function SendMessageTimeoutW Lib "user32" (ByVal hWnd As
 
 Private Declare PtrSafe Function ImmGetDefaultIMEWnd Lib "imm32" (ByVal hWnd As LongPtr) As LongPtr
 Private Declare PtrSafe Function DwmSetWindowAttribute Lib "dwmapi" (ByVal hWnd As LongPtr, ByVal dwAttribute As Long, ByRef pvAttribute As Long, ByVal cbAttribute As Long) As Long
+Private Declare PtrSafe Function OleSavePictureFile Lib "oleaut32" (ByVal lpdispPicture As Object, ByVal bstrFileName As LongPtr) As Long
+Private Declare PtrSafe Function CryptBinaryToStringW Lib "crypt32" (ByRef pbBinary As Byte, ByVal cbBinary As Long, ByVal dwFlags As Long, ByVal pszString As LongPtr, ByRef pcchString As Long) As Long
 Private Declare PtrSafe Function CLSIDFromString Lib "ole32" (ByVal lpsz As LongPtr, ByRef pclsid As TB_GUID) As Long
 Private Declare PtrSafe Function DispCallFunc Lib "oleaut32" ( _
     ByVal pvInstance As LongPtr, ByVal oVft As LongPtr, ByVal cc As Long, _
@@ -276,6 +285,7 @@ Private m常駐時刻 As Date
 Private m消し手 As LongPtr       ' Esc の覚えを消すだけの受け手（VBA を通らない。解放しない）
 Private mEsc中 As Boolean     ' Esc で押された出来事をさばいている（閉じ終わるまで、二度押しの Esc でも止めない）
 Private m試し中 As Boolean
+Private m輪を止めた As Boolean, m前の矢印 As Long
 Private m通算連番 As Long
 
 ' ============================================================
@@ -290,7 +300,9 @@ Public Function フォームを実行(ByVal HTMLパス As String, ByVal 題 As S
     Dim 前の値 As Long
     前の値 = 中断を止める()
     mEsc中 = False
+    くるくるを止める
     フォームを実行 = フォームを回す(HTMLパス, 題, 幅, 高さ, 窓口マクロ, 初期パッチ, モードレス, 初期IME)
+    くるくるを戻す
     If Not mEsc中 Then 中断を戻す 前の値
 End Function
 
@@ -352,6 +364,7 @@ Private Function フォームを回す(ByVal HTMLパス As String, ByVal 題 As 
         .目印 = Format$(Now, "hhnnss") & Format$(Int(Rnd * 1000000), "000000") & "_" & CStr(槽)
         .窓口 = 窓口マクロ
         .読番 = 0
+        .止め番 = ""
         .読期 = 0
         .予約時刻 = Val(Str$(Int(CDbl(Now) * 86400# - 5 - (m通算連番 Mod 1000)) / 86400#))
         .最大 = False
@@ -369,6 +382,10 @@ Private Function フォームを回す(ByVal HTMLパス As String, ByVal 題 As 
         .親窓 = オーナー
         .常駐 = False
         .止め主 = 0
+        .差番 = 0
+        .今の操作 = ""
+        Set .書き = CreateObject("Scripting.Dictionary")
+        .書き.CompareMode = vbTextCompare
     End With
     m試し中 = False
 
@@ -380,7 +397,8 @@ Private Function フォームを回す(ByVal HTMLパス As String, ByVal 題 As 
     画面 = Replace(HTMLパス, "<head>", "<head><script>window.__turboNonce='" & m枠(槽).目印 & "';window.__turboWake=" & _
         JS文字("'" & ThisWorkbook.Name & "'!TurboWV2.常駐を即さばく") & ";window.__turboModal=" & IIf(モードレス, "0", "1") & _
         ";window.__turboT=" & Trim$(Str$(m枠(槽).予約時刻)) & ";window.__turboIme=" & IIf(モードレス And Len(初期IME) > 0, "1", "0") & _
-        ";window.__turboTitle0=" & Replace(JS文字(題), "</", "<\/") & ";</script>" & _
+        ";window.__turboTitle0=" & Replace(JS文字(題), "</", "<\/") & ";window.__turboTones=" & 配色の表() & _
+        ";window.__turboTone0=" & Replace(JS文字(GetSetting("TurboWV2", "画面", "配色", "")), "</", "<\/") & ";</script>" & _
         Replace(画面の帯(), "@F@", CStr(CLng(12 * 文字倍率を読む()))), 1, 1)
 
     If Not 窓を用意する(槽, 画面, 題, 幅, 高さ, 試しの口, 試しの置き場, オーナー) Then
@@ -461,6 +479,20 @@ Private Function フォームを回す(ByVal HTMLパス As String, ByVal 題 As 
     最後の誤り = "実行時エラー(" & 誤り番 & "): " & 誤り文
     最後の結末 = 最後の誤り
     If m試し中 And 槽 = 0 Then 試しに書く "Result", 最後の結末
+End Function
+
+' フォームを開く間（中身の準備から窓が出るまで）は、Excel に「マクロを実行中」の輪を出させず、矢印のままにする。
+' 途中で止まって戻しそこねても、次にフォームを開いたときに元の形へ戻る。開いた後の出来事やマクロには効かせない
+Public Function くるくるを止める() As Boolean
+    If Not m輪を止めた Then m前の矢印 = Application.Cursor
+    m輪を止めた = True
+    Application.Cursor = 1    ' xlNorthwestArrow
+End Function
+
+Public Function くるくるを戻す() As Boolean
+    If Not m輪を止めた Then Exit Function
+    m輪を止めた = False
+    Application.Cursor = m前の矢印
 End Function
 
 ' Esc・Ctrl+Break で VBA を止めさせない。戻り値は前の値（中断を戻す に渡す）。
@@ -617,7 +649,9 @@ Private Sub 常駐を一枚さばく(ByVal 槽 As Long)
     Dim 番 As Long, 誤り番 As Long, 誤り文 As String
     番 = m枠(槽).連番
     On Error GoTo 誤り
+    If Not m枠(槽).見せた Then くるくるを止める
     届いた便りをさばく 槽
+    くるくるを戻す
     ' さばいている間に閉じて、同じ枠で次のフォームが開いた＝もう自分の窓ではない
     If m枠(槽).連番 <> 番 Then Exit Sub
     If m枠(槽).閉じた Then
@@ -634,6 +668,7 @@ Private Sub 常駐を一枚さばく(ByVal 槽 As Long)
     Exit Sub
 誤り:
     誤り番 = Err.Number: 誤り文 = Err.Description
+    くるくるを戻す
     最後の誤り = "実行時エラー(" & 誤り番 & "): " & 誤り文
     If m試し中 Then 試しに書く "Result", 最後の誤り Else MsgBox 最後の誤り, vbExclamation, "フォームのエラー"
 End Sub
@@ -691,6 +726,15 @@ Private Function JSを実行槽(ByVal 槽 As Long, ByVal 文 As String) As Boole
     JSを実行槽 = (呼ぶ2(m枠(槽).中身, TB_VT_WV2_EXEC_SCRIPT, StrPtr(文), 0) = TB_S_OK)
 End Function
 
+' 選んだ色を覚え（次に開くフォームから、どれもその色）、開いているほかの窓も同じ色にする
+Private Sub 配色を替える(ByVal 名 As String, ByVal 選んだ槽 As Long)
+    Dim 槽 As Long
+    SaveSetting "TurboWV2", "画面", "配色", 名
+    For 槽 = 0 To TB_MAX_DEPTH
+        If 槽 <> 選んだ槽 And m枠(槽).実行中 And Not m枠(槽).閉じた Then JSを実行槽 槽, "if(window.__turboTone)window.__turboTone(" & JS文字(名) & ");"
+    Next 槽
+End Sub
+
 ' 実行中の窓サイズ変更（Me.Width / Me.Height 変更に対応）
 Public Sub 窓の大きさを変える(ByVal 幅 As Long, ByVal 高さ As Long)
     Dim 槽 As Long: 槽 = 今の槽()
@@ -698,16 +742,19 @@ Public Sub 窓の大きさを変える(ByVal 幅 As Long, ByVal 高さ As Long)
 End Sub
 
 Private Sub 窓の大きさを変える槽(ByVal 槽 As Long, ByVal 幅 As Long, ByVal 高さ As Long)
-    Dim dpi As Long, 外幅 As Long, 外高 As Long
+    Dim dpi As Long, 外幅 As Long, 外高 As Long, 前の縮み As Double
     If 幅 > 40 Then m枠(槽).目標幅 = 幅
     If 高さ > 30 Then m枠(槽).目標高 = 高さ
     If m枠(槽).窓 = 0 Or IsWindow(m枠(槽).窓) = 0 Then Exit Sub
     dpi = GetDpiForWindow(m枠(槽).窓)
     If dpi <= 0 Then dpi = 96
-    外寸を計算 m枠(槽).目標幅, m枠(槽).目標高, dpi, 外幅, 外高
+    前の縮み = m枠(槽).縮み
+    縮みを決める 槽, dpi, 画面の高さ(m枠(槽).窓), 幅, 高さ
+    外寸を計算 幅, 高さ, dpi, 外幅, 外高
     SetWindowPos m枠(槽).窓, 0, 0, 0, 外幅, 外高, TB_SWP_NOMOVE Or TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE
-    内寸を厳密補正 槽, m枠(槽).目標幅, m枠(槽).目標高, dpi
+    内寸を厳密補正 槽, 幅, 高さ, dpi
     大きさを合わせる槽 槽
+    If m枠(槽).縮み <> 前の縮み Then ズームを合わせる 槽
 End Sub
 
 ' Unload Me / Me.Hide 実行時点で現在階層の窓だけを即座に隠し、親フォーム・Excel へ確実にフォーカスを戻す
@@ -762,11 +809,98 @@ Public Function 差分を送る(ByVal 窓口 As String, ByVal 差分 As Object) 
     If 槽 < 0 Or 差分 Is Nothing Then Exit Function
     窓の分を当てる 槽, 差分
     If 差分.Count > 0 Then
-        文 = "if(window.__turboApply)window.__turboApply(" & 辞書をJSONに(差分) & ");"
+        文 = 当てる文(槽, 差分)
         If m枠(槽).見せた Then JSを実行槽 槽, 文 Else m枠(槽).追送 = m枠(槽).追送 & 文
     End If
     差分を送る = True
 End Function
+
+' 画面へ渡す文。番号を付け、何番で何を書いたかを控える（画面は当て終えた番号を便りに添えて来る）
+Private Function 当てる文(ByVal 槽 As Long, ByVal 差分 As Object) As String
+    Dim 鍵 As Variant, 番 As Long
+    番 = m枠(槽).差番 + 1
+    m枠(槽).差番 = 番
+    For Each 鍵 In 差分.Keys
+        If Left$(CStr(鍵), 2) <> "__" Then
+            If LCase$(Right$(CStr(鍵), 7)) = ".__list" Then
+                m枠(槽).書き(鍵) = Array(番, m枠(槽).今の操作, 一覧の形(差分, CStr(鍵)))
+            Else
+                m枠(槽).書き(鍵) = Array(番, m枠(槽).今の操作, Empty)
+            End If
+        End If
+    Next 鍵
+    当てる文 = "if(window.__turboApply)window.__turboApply(" & 辞書をJSONに(差分) & "," & CStr(番) & ");"
+End Function
+
+' 便りに載っている値のうち、画面が古いまま送って来た分（VBA が後から書いた値）を外す。
+' 入れ替わる前の一覧を押した出来事で、その番号の行がもう別の物なら False（その出来事は動かさない）
+Private Function 古い値を外す(ByVal 槽 As Long, ByVal 状態 As Object, ByVal 補足 As Object, ByRef 書き戻す As String) As Boolean
+    Dim 鍵 As Variant, 控え As Variant, 済み As Long, 名 As String, 尾 As String, 点 As Long, 行名 As String, 操作 As String
+    古い値を外す = True
+    書き戻す = ""
+    If m枠(槽).書き Is Nothing Or Not 補足.Exists("__p") Then Exit Function
+    If m枠(槽).書き.Count = 0 Then Exit Function
+    済み = CLng(Val(補足("__p")))
+    行名 = TB_補足(補足, "__row")
+    操作 = TB_補足(補足, "__g")
+    For Each 鍵 In m枠(槽).書き.Keys
+        控え = m枠(槽).書き(鍵)
+        If 控え(0) <= 済み Then
+            m枠(槽).書き.Remove 鍵
+        ElseIf Len(行名) > 0 Then
+            ' 同じ操作の続き（Change の中で書いて、その後の Click）は、VBA の書いた値を勝たせる
+            If StrComp(部品の名(CStr(鍵)), 行名, vbTextCompare) = 0 And 控え(1) = 操作 Then 行名 = ""
+        End If
+    Next 鍵
+    If Len(行名) > 0 Then
+        If m枠(槽).書き.Exists(行名 & ".__list") Then
+            控え = m枠(槽).書き(行名 & ".__list")
+            If Not 同じ行か(控え(2), 状態, 行名) Then 古い値を外す = False: Exit Function
+        End If
+    End If
+    For Each 鍵 In m枠(槽).書き.Keys
+        名 = 部品の名(CStr(鍵))
+        If Len(行名) > 0 And StrComp(名, 行名, vbTextCompare) = 0 Then
+            書き戻す = 行名
+        Else
+            点 = InStr(CStr(鍵), ".")
+            If 点 = 0 Then 尾 = "" Else 尾 = LCase$(Mid$(CStr(鍵), 点))
+            If 尾 = "" Or 尾 = ".__idx" Or 尾 = ".__sel" Or 尾 = ".__list" Then
+                If 状態.Exists(名) Then 状態.Remove 名
+                If 状態.Exists(名 & ".__idx") Then 状態.Remove 名 & ".__idx"
+                If 状態.Exists(名 & ".__sel") Then 状態.Remove 名 & ".__sel"
+            End If
+        End If
+    Next 鍵
+End Function
+
+Private Function 部品の名(ByVal 鍵 As String) As String
+    Dim 点 As Long: 点 = InStr(鍵, ".")
+    If 点 = 0 Then 部品の名 = 鍵 Else 部品の名 = Left$(鍵, 点 - 1)
+End Function
+
+Private Function 同じ行か(ByRef 並び As Variant, ByVal 状態 As Object, ByVal 名 As String) As Boolean
+    Dim 番 As Long, 行 As String
+    On Error GoTo 違う
+    番 = CLng(Val(TB_補足(状態, 名 & ".__idx")))
+    If 番 < LBound(並び) Or 番 > UBound(並び) Then Exit Function
+    行 = CStr(並び(番) & "")
+    If InStr(行, vbTab) > 0 Then 行 = Left$(行, InStr(行, vbTab) - 1)
+    同じ行か = (行 = TB_補足(状態, 名))
+違う:
+End Function
+
+' フォームのコードの DoEvents。順番を Windows へ渡し、その間に押されたボタンやキーの出来事も動かす（UserForm と同じ）
+Public Sub 進める(ByVal 窓口 As String)
+    Dim 槽 As Long, 前Esc As Boolean
+    前Esc = mEsc中
+    DoEvents
+    槽 = 窓口の槽(窓口)
+    If 槽 < 0 Then Exit Sub
+    中断を止める
+    If m枠(槽).見せた Then 届いた便りをさばく 槽
+    mEsc中 = 前Esc
+End Sub
 
 ' Unload フォーム名 を外から撃たれたとき
 Public Sub 外から閉じる(ByVal 窓口 As String)
@@ -805,6 +939,7 @@ Private Sub 窓を隠して親へ戻す(ByVal 槽 As Long, ByVal 空に戻す As
     End If
     If m枠(槽).窓 <> 0 And IsWindow(m枠(槽).窓) <> 0 Then
         If IsWindowVisible(m枠(槽).窓) <> 0 Then
+            位置を覚える 槽
             前窓 = GetForegroundWindow()
             If 前窓 = 0 Or 前窓 = m枠(槽).窓 Then 戻るべき = True
             ' Win32 鉄則: 子を隠す前に親を前面へ戻さないと、後ろの別アプリへフォーカスが飛ぶ
@@ -848,11 +983,16 @@ End Sub
 
 ' 題の帯（app-region: drag の所）をつかんで窓を動かせるようにする
 Private Sub 帯で動かせるように(ByVal 槽 As Long)
-    Dim 設定 As LongPtr, 設定9 As LongPtr, 番号 As TB_GUID
+    Dim 設定 As LongPtr, 設定9 As LongPtr, 番号 As TB_GUID, 止める As Variant
     If 呼ぶ1(m枠(槽).中身, TB_VT_WV2_GET_SETTINGS, VarPtr(設定)) <> TB_S_OK Or 設定 = 0 Then Exit Sub
     CLSIDFromString StrPtr(TB_IID_SETTINGS9), 番号
     If 呼ぶ2(設定, 0, VarPtr(番号), VarPtr(設定9)) = TB_S_OK And 設定9 <> 0 Then
         呼ぶ1長 設定9, TB_VT_SET9_PUT_NONCLIENT, 1
+        ' 下の知らせ・開発者の窓・倍率替え・F5 などのキー・入力の候補・つまんで拡大・払って戻る を止める。
+        ' 画面が読み直されると VBA とのつながりが切れ、フォームが固まる
+        For Each 止める In Array(10, 12, 18, 24, 28, 30, 32)
+            呼ぶ1長 設定9, CLng(止める), 0
+        Next 止める
         解放 設定9
     End If
     解放 設定
@@ -1000,6 +1140,7 @@ Private Sub 枠を片付ける(ByVal 槽 As Long)
     If m枠(槽).窓 <> 0 Then
         If IsWindow(m枠(槽).窓) <> 0 Then
             Escを片付け終える m枠(槽).窓
+            位置を覚える 槽
             DestroyWindow m枠(槽).窓
         End If
     End If
@@ -1045,6 +1186,7 @@ Private Sub 窓の分を当てる(ByVal 槽 As Long, ByVal 返事 As Object)
             左 = 枠.Left: 上 = 枠.Top
             決めた位置にする 槽, 枠.Right - 枠.Left, 枠.Bottom - 枠.Top, 左, 上
             SetWindowPos m枠(槽).窓, 0, 左, 上, 0, 0, &H1 Or TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE
+            出した所を控える 槽
         End If
     End If
 End Sub
@@ -1054,6 +1196,7 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
     Dim 行() As String, イベント名 As String
     Dim 状態 As Object, 補足 As Object, 返事 As Object
     Dim 番号 As Long, 切 As Long, 鍵 As String, 値 As String, 番 As Long
+    Dim 前操作 As String, 書き戻す As String, 誤り番 As Long, 誤り文 As String
 
     期限を読む 槽
     番 = m枠(槽).連番
@@ -1075,7 +1218,7 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
             タイトルバー色を合わせる m枠(槽).窓, (LCase$(テーマ名) = "dark"), 題背景, 題文字, 枠色
             JSを実行槽 槽, "if(window.__turboBand)window.__turboBand(" & JS文字(題背景) & "," & JS文字(題文字) & ");"
             If Len(m枠(槽).初期JSON) > 2 Then
-                JSを実行槽 槽, "if(window.__turboApply)window.__turboApply(" & m枠(槽).初期JSON & ");"
+                JSを実行槽 槽, "if(window.__turboApply)window.__turboApply(" & m枠(槽).初期JSON & ",0);"
             End If
             If Len(m枠(槽).追送) > 0 Then JSを実行槽 槽, m枠(槽).追送: m枠(槽).追送 = ""
             窓を見せる 槽
@@ -1089,6 +1232,8 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
             If UBound(行) >= 4 Then 切替枠 = Trim$(行(4))
             タイトルバー色を合わせる m枠(槽).窓, (LCase$(切替名) = "dark"), 切替背景, 切替文字, 切替枠
             JSを実行槽 槽, "if(window.__turboBand)window.__turboBand(" & JS文字(切替背景) & "," & JS文字(切替文字) & ");"
+        ElseIf Left$(残り, 5) = "TONE" & vbTab Then
+            配色を替える Mid$(残り, 6), 槽
         ElseIf 残り = "FOCUS" Then
             Escを片付け始める m枠(槽).窓
         ElseIf 残り = "BLUR" Then
@@ -1097,6 +1242,8 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
             動いた後を合わせる 槽
         ElseIf 残り = "IME" Then
             IMEを合わせる m枠(槽).窓, m枠(槽).初期IME
+        ElseIf Left$(残り, 4) = "IME" & vbTab Then      ' 日本語入力の決まった欄に入った
+            IMEを合わせる m枠(槽).窓, Mid$(残り, 5)
         ElseIf 残り = "MAX" Then
             最大化を切り替える 槽
         ElseIf Left$(残り, 5) = "SIZE" & vbTab Then
@@ -1110,8 +1257,14 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
                 Set 補足 = CreateObject("Scripting.Dictionary"): 補足.CompareMode = vbTextCompare
                 On Error Resume Next
                 Set 返事 = 窓口を呼ぶ(槽, "__close", 状態, 補足)
+                誤り番 = Err.Number: 誤り文 = Err.Description
                 On Error GoTo 0
                 If m枠(槽).連番 <> 番 Then Exit Sub
+                If 誤り番 <> 0 Then      ' 閉じるときのマクロの誤りも、黙って捨てずに知らせる
+                    最後の誤り = "実行時エラー(" & 誤り番 & "): " & 誤り文
+                    If m試し中 Then 試しに書く "Result", 最後の誤り Else MsgBox 最後の誤り, vbExclamation, "フォームのエラー"
+                End If
+                If m枠(槽).閉じた Then Exit Sub
             End If
             If Not 返事 Is Nothing Then
                 If 返事.Exists("__cancel_close") Then
@@ -1140,14 +1293,27 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
                 End If
             Next 番号
             Set 返事 = Nothing
+            If Len(m枠(槽).止め番) > 0 Then
+                If TB_補足(補足, "__g") = m枠(槽).止め番 Then GoTo 次の便り
+            End If
+            If Not 古い値を外す(槽, 状態, 補足, 書き戻す) Then GoTo 次の便り
             mEsc中 = 補足.Exists("__esc")
+            前操作 = m枠(槽).今の操作
+            m枠(槽).今の操作 = TB_補足(補足, "__g")
             If Len(m枠(槽).窓口) > 0 Then
                 Set 返事 = 窓口を呼ぶ(槽, イベント名, 状態, 補足)
             End If
             ' 呼んだ先で、このフォームが閉じて同じ枠に次のフォームが開いた＝返事（閉じる・題）を次のフォームに当てない
             If m枠(槽).連番 <> 番 Then Exit Sub
             SetCursor LoadCursorW(0, TB_IDC_ARROW)
+            ' 実行中に押された × などで、もう閉じている＝画面には何も当てない
+            If m枠(槽).閉じた Then
+                If 返事 Is Nothing Then Exit Sub
+                If Not 返事.Exists("__close") Then Exit Sub
+            End If
             If Not 返事 Is Nothing Then
+                If Len(書き戻す) > 0 Then 選びを書き戻す 返事, 状態, 書き戻す
+                If 返事.Exists("__stay") Then m枠(槽).止め番 = TB_補足(補足, "__g")
                 窓の分を当てる 槽, 返事
                 If 返事.Exists("__close") Then
                     If CStr(返事("__close")) = "1" Then
@@ -1157,13 +1323,22 @@ Private Sub 届いた便りをさばく(ByVal 槽 As Long)
                         Exit Sub
                     End If
                 End If
-                If 返事.Count > 0 Then
-                    JSを実行槽 槽, "if(window.__turboApply)window.__turboApply(" & 辞書をJSONに(返事) & ");"
-                End If
+                If 返事.Count > 0 Then JSを実行槽 槽, 当てる文(槽, 返事)
             End If
+            m枠(槽).今の操作 = 前操作
         End If
 次の便り:
     Loop
+End Sub
+
+' 一覧を入れ替えている間に押された行を、入れ替わった後の画面でも選んだままにする
+Private Sub 選びを書き戻す(ByVal 返事 As Object, ByVal 状態 As Object, ByVal 名 As String)
+    If 返事.Exists(名 & ".__list") Or 返事.Exists(名 & ".__idx") Or 返事.Exists(名) Then Exit Sub
+    If 状態.Exists(名 & ".__sel") Then
+        If Not 返事.Exists(名 & ".__sel") Then 返事(名 & ".__sel") = 状態(名 & ".__sel")
+    ElseIf 状態.Exists(名 & ".__idx") Then
+        返事(名 & ".__idx") = 状態(名 & ".__idx")
+    End If
 End Sub
 
 ' フォームの窓口を呼ぶ。呼んでいる間は「いま出来事をさばいている枠」をこの枠にする（子フォームの親になる）
@@ -1181,6 +1356,7 @@ Private Function 窓口を呼ぶ(ByVal 槽 As Long, ByVal イベント名 As Str
     誤り番 = Err.Number: 誤り元 = Err.Source: 誤り文 = Err.Description
     中断を止める
     m現在槽 = 前
+    m枠(槽).今の操作 = ""
     On Error GoTo 0
     Err.Raise 誤り番, 誤り元, 誤り文
 End Function
@@ -1249,31 +1425,35 @@ Private Sub 縁で大きさを変える(ByVal 槽 As Long, ByVal 幅 As Long, By
 End Sub
 
 Private Sub 最大化を切り替える(ByVal 槽 As Long)
-    Dim 枠 As TB_RECT
+    Dim 枠 As TB_RECT, 幅 As Long, 高さ As Long
     If Not m枠(槽).リサイズ可 Or IsWindow(m枠(槽).窓) = 0 Then Exit Sub
     If m枠(槽).最大 Then
         枠 = m枠(槽).元枠
+        縮みを決める 槽, GetDpiForWindow(m枠(槽).窓), 画面の高さ(m枠(槽).窓), 幅, 高さ
     Else
         If Not モニタ作業枠(m枠(槽).窓, 枠) Then Exit Sub
         GetWindowRect m枠(槽).窓, m枠(槽).元枠
+        m枠(槽).縮み = 1#
     End If
     m枠(槽).最大 = Not m枠(槽).最大
     SetWindowPos m枠(槽).窓, 0, 枠.Left, 枠.Top, 枠.Right - 枠.Left, 枠.Bottom - 枠.Top, TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE
     大きさを合わせる槽 槽
+    ズームを合わせる 槽
     呼ぶ0 m枠(槽).操作, TB_VT_CTRL_NOTIFY_POS
     JSを実行槽 槽, "if(window.__turboMax)window.__turboMax(" & IIf(m枠(槽).最大, "1", "0") & ");"
 End Sub
 
 ' 帯をつかんで動かした後（画面が知らせる）。倍率の違う画面へ移っていたら、大きさと文字の倍率も合わせる
 Private Sub 動いた後を合わせる(ByVal 槽 As Long)
-    Dim dpi As Long
+    Dim dpi As Long, 幅 As Long, 高さ As Long
     If m枠(槽).操作 = 0 Or IsWindow(m枠(槽).窓) = 0 Then Exit Sub
     呼ぶ0 m枠(槽).操作, TB_VT_CTRL_NOTIFY_POS
     dpi = GetDpiForWindow(m枠(槽).窓)
     If dpi <= 0 Or dpi = m枠(槽).窓倍率 Then Exit Sub
     m枠(槽).窓倍率 = dpi
     If Not m枠(槽).最大 Then
-        SetWindowPos m枠(槽).窓, 0, 0, 0, CLng(CDbl(m枠(槽).目標幅) * dpi / 96#), CLng(CDbl(m枠(槽).目標高) * dpi / 96#), TB_SWP_NOMOVE Or TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE
+        縮みを決める 槽, dpi, 画面の高さ(m枠(槽).窓), 幅, 高さ
+        SetWindowPos m枠(槽).窓, 0, 0, 0, CLng(CDbl(幅) * dpi / 96#), CLng(CDbl(高さ) * dpi / 96#), TB_SWP_NOMOVE Or TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE
     End If
     大きさを合わせる槽 槽
     ズームを合わせる 槽
@@ -1282,11 +1462,13 @@ End Sub
 Private Sub 窓を見せる(ByVal 槽 As Long)
     If m枠(槽).窓 = 0 Or IsWindow(m枠(槽).窓) = 0 Then Exit Sub
     If m枠(槽).操作 <> 0 Then 呼ぶ1長 m枠(槽).操作, TB_VT_CTRL_PUT_VISIBLE, 1
+    出した所を控える 槽
     ShowWindow m枠(槽).窓, TB_SW_SHOW
     UpdateWindow m枠(槽).窓
     SetForegroundWindow m枠(槽).窓
     If m枠(槽).操作 <> 0 Then 呼ぶ1長 m枠(槽).操作, TB_VT_CTRL_MOVE_FOCUS, 0
     m枠(槽).見せた = True
+    くるくるを戻す
     Escを片付け始める m枠(槽).窓
     m枠(槽).窓時刻 = Timer
     m枠(槽).窓倍率 = GetDpiForWindow(m枠(槽).窓)
@@ -1359,15 +1541,78 @@ Public Function 窓の位置を読む(ByVal 窓口 As String, ByVal 上か As Bo
     窓の位置を読む = True
 End Function
 
+' ---- 前に閉じた所へ出す（使う人が動かしたときだけ、フォームごとに控える。Excel を閉じても残る） ----
+Private Sub 出した所を控える(ByVal 槽 As Long)
+    Dim 枠 As TB_RECT
+    GetWindowRect m枠(槽).窓, 枠
+    m枠(槽).出した左 = 枠.Left: m枠(槽).出した上 = 枠.Top
+End Sub
+
+Private Function 位置の札(ByVal 窓口 As String) As String
+    Dim 本 As String
+    本 = ThisWorkbook.Name
+    If InStrRev(本, ".") > 1 Then 本 = Left$(本, InStrRev(本, ".") - 1)
+    位置の札 = 本 & "|" & Mid$(窓口, InStrRev(窓口, "!") + 1)
+End Function
+
+Private Sub 位置を覚える(ByVal 槽 As Long)
+    Dim 枠 As TB_RECT
+    If IsWindowVisible(m枠(槽).窓) = 0 Then Exit Sub
+    If m枠(槽).最大 Then 枠 = m枠(槽).元枠 Else GetWindowRect m枠(槽).窓, 枠
+    If 枠.Left = m枠(槽).出した左 And 枠.Top = m枠(槽).出した上 Then Exit Sub
+    SaveSetting "TurboWV2", "位置", 位置の札(m枠(槽).窓口), 枠.Left & "," & 枠.Top & "," & GetDpiForWindow(m枠(槽).窓)
+End Sub
+
+' 控えた所を読む。置く先の画面の倍率（dpi）と作業できる範囲も返す＝倍率の違う画面でも、初めからその画面の大きさで出す。
+' 題の帯をつかめない所（モニターを外したなど）なら使わない
+Private Function 前の所を使う(ByVal 槽 As Long, ByRef 左 As Long, ByRef 上 As Long, ByRef dpi As Long, ByRef 作業枠 As TB_RECT) As Boolean
+    Dim 項 As Variant, 帯 As TB_RECT, 範囲 As TB_RECT, 倍 As Double, 見える左 As Long, 見える右 As Long
+    If Len(m枠(槽).置き左) > 0 Or Len(m枠(槽).置き上) > 0 Then Exit Function    ' コードが決めた所を優先する
+    項 = Split(GetSetting("TurboWV2", "位置", 位置の札(m枠(槽).窓口), ""), ",")
+    If UBound(項) <> 2 Then Exit Function
+    If Val(項(2)) < 48 Then Exit Function
+    倍 = Val(項(2)) / 96#
+    帯.Left = CLng(Val(項(0))): 帯.Top = CLng(Val(項(1)))
+    帯.Right = 帯.Left + CLng(m枠(槽).目標幅 * 倍): 帯.Bottom = 帯.Top + CLng(TB_帯の高さ * 倍)
+    If Not 監視の作業枠(MonitorFromRect(帯, 0), 範囲) Then Exit Function
+    If 帯.Top < 範囲.Top - 2 Or 帯.Bottom > 範囲.Bottom Then Exit Function
+    見える左 = IIf(帯.Left > 範囲.Left, 帯.Left, 範囲.Left)
+    見える右 = IIf(帯.Right < 範囲.Right, 帯.Right, 範囲.Right)
+    If 見える右 - 見える左 < CLng(120 * 倍) Then Exit Function
+    左 = 帯.Left: 上 = 帯.Top: dpi = CLng(Val(項(2))): 作業枠 = 範囲
+    前の所を使う = True
+End Function
+
 Private Function モニタ作業枠(ByVal 窓 As LongPtr, ByRef 作業枠 As TB_RECT) As Boolean
-    Dim 監視 As LongPtr, 情報 As TB_MONITORINFO
-    監視 = MonitorFromWindow(窓, 2)
+    モニタ作業枠 = 監視の作業枠(MonitorFromWindow(窓, 2), 作業枠)
+End Function
+
+Private Function 監視の作業枠(ByVal 監視 As LongPtr, ByRef 作業枠 As TB_RECT) As Boolean
+    Dim 情報 As TB_MONITORINFO
     If 監視 = 0 Then Exit Function
     情報.cbSize = LenB(情報)
     If GetMonitorInfoW(監視, 情報) <> 0 Then
         作業枠 = 情報.rcWork
-        モニタ作業枠 = True
+        監視の作業枠 = True
     End If
+End Function
+
+' 画面（作業できる高さ）に入り切らない背の高いフォームは、下のボタンが切れないように全体を縮めて見せる
+Private Sub 縮みを決める(ByVal 槽 As Long, ByVal dpi As Long, ByVal 画面高 As Long, ByRef 幅 As Long, ByRef 高さ As Long)
+    Dim 要る高 As Double, 縮 As Double
+    縮 = 1#
+    If dpi <= 0 Then dpi = 96
+    要る高 = CDbl(m枠(槽).目標高) * dpi / 96#
+    If 画面高 > 200 And 要る高 > 画面高 * 0.95 Then 縮 = 画面高 * 0.95 / 要る高
+    If 縮 < 0.4 Then 縮 = 0.4
+    m枠(槽).縮み = 縮
+    幅 = CLng(m枠(槽).目標幅 * 縮)
+    高さ = CLng(m枠(槽).目標高 * 縮)
+End Sub
+
+Private Function 画面の高さ(ByVal 窓 As LongPtr) As Long
+    Dim 枠 As TB_RECT
+    If モニタ作業枠(窓, 枠) Then 画面の高さ = 枠.Bottom - 枠.Top Else 画面の高さ = GetSystemMetrics(1)
 End Function
 
 Private Sub 外寸を計算(ByVal 幅 As Long, ByVal 高さ As Long, ByVal dpi As Long, ByRef 外幅 As Long, ByRef 外高 As Long, Optional ByVal 基準高 As Long = 0)
@@ -1402,6 +1647,7 @@ Private Sub ズームを合わせる(ByVal 槽 As Long)
     倍率 = 文字倍率を読む()
     If 倍率 <= 0# Then 倍率 = 1#
     m枠(槽).現ズーム = 1# / 倍率
+    If m枠(槽).縮み > 0# Then m枠(槽).現ズーム = m枠(槽).現ズーム * m枠(槽).縮み
     呼ぶ1実 m枠(槽).操作, TB_VT_CTRL_PUT_ZOOM, m枠(槽).現ズーム
 End Sub
 
@@ -1419,7 +1665,7 @@ End Function
 Private Function 窓を用意する(ByVal 槽 As Long, ByVal 画面 As String, ByVal 題 As String, ByVal 幅 As Long, ByVal 高さ As Long, _
                             ByVal 口 As String, ByVal 置き場 As String, ByVal オーナー As LongPtr) As Boolean
     Dim 場所 As String, 結果 As Long, 親枠 As TB_RECT, 作業枠 As TB_RECT, 作業あり As Boolean
-    Dim dpi As Long, 窓dpi As Long, 外幅 As Long, 外高 As Long, 左 As Long, 上 As Long, 基準高 As Long
+    Dim dpi As Long, 窓dpi As Long, 外幅 As Long, 外高 As Long, 左 As Long, 上 As Long, 基準高 As Long, 覚えた所 As Boolean
 
     m枠(槽).閉じた = False
     m枠(槽).見せた = False
@@ -1430,21 +1676,26 @@ Private Function 窓を用意する(ByVal 槽 As Long, ByVal 画面 As String, B
     dpi = GetDpiForWindow(オーナー)
     If dpi <= 0 Then dpi = 96
     作業あり = モニタ作業枠(オーナー, 作業枠)
+    覚えた所 = 前の所を使う(槽, 左, 上, dpi, 作業枠)
+    If 覚えた所 Then 作業あり = True
     If 作業あり Then 基準高 = 作業枠.Bottom - 作業枠.Top
+    縮みを決める 槽, dpi, IIf(作業あり, 基準高, GetSystemMetrics(1)), 幅, 高さ
     外寸を計算 幅, 高さ, dpi, 外幅, 外高, 基準高
-    GetWindowRect オーナー, 親枠
-    左 = 親枠.Left + ((親枠.Right - 親枠.Left) - 外幅) \ 2
-    上 = 親枠.Top + ((親枠.Bottom - 親枠.Top) - 外高) \ 2
-    If 作業あり Then
-        If 左 + 外幅 > 作業枠.Right Then 左 = 作業枠.Right - 外幅
-        If 上 + 外高 > 作業枠.Bottom Then 上 = 作業枠.Bottom - 外高
-        If 左 < 作業枠.Left Then 左 = 作業枠.Left
-        If 上 < 作業枠.Top Then 上 = 作業枠.Top
-    Else
-        If 左 < 0 Then 左 = 0
-        If 上 < 0 Then 上 = 0
+    If Not 覚えた所 Then
+        GetWindowRect オーナー, 親枠
+        左 = 親枠.Left + ((親枠.Right - 親枠.Left) - 外幅) \ 2
+        上 = 親枠.Top + ((親枠.Bottom - 親枠.Top) - 外高) \ 2
+        If 作業あり Then
+            If 左 + 外幅 > 作業枠.Right Then 左 = 作業枠.Right - 外幅
+            If 上 + 外高 > 作業枠.Bottom Then 上 = 作業枠.Bottom - 外高
+            If 左 < 作業枠.Left Then 左 = 作業枠.Left
+            If 上 < 作業枠.Top Then 上 = 作業枠.Top
+        Else
+            If 左 < 0 Then 左 = 0
+            If 上 < 0 Then 上 = 0
+        End If
+        決めた位置にする 槽, 外幅, 外高, 左, 上
     End If
-    決めた位置にする 槽, 外幅, 外高, 左, 上
 
     ' 環境条件が変わった場合は全スロットをリセットして新環境で作り直す
     If m環境 <> 0 And (m置き場 <> 置き場 Or m前の口 <> 口) Then
@@ -1460,8 +1711,9 @@ Private Function 窓を用意する(ByVal 槽 As Long, ByVal 画面 As String, B
         SetWindowTextW m枠(槽).窓, StrPtr(題)
         SetWindowPos m枠(槽).窓, 0, 左, 上, 外幅, 外高, TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE
         窓dpi = GetDpiForWindow(m枠(槽).窓)
-        If 窓dpi > 0 And 窓dpi <> dpi Then
+        If 窓dpi > 0 And (窓dpi <> dpi Or 覚えた所) Then    ' 倍率の違う画面へ移すと Windows が大きさを変えるので、置き直す
             dpi = 窓dpi
+            縮みを決める 槽, dpi, 画面の高さ(m枠(槽).窓), 幅, 高さ
             外寸を計算 幅, 高さ, dpi, 外幅, 外高, 基準高
             SetWindowPos m枠(槽).窓, 0, 左, 上, 外幅, 外高, TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE
         End If
@@ -1501,8 +1753,9 @@ Private Function 窓を用意する(ByVal 槽 As Long, ByVal 画面 As String, B
 
     If Not 窓を作る(槽, 題, 左, 上, 外幅, 外高, オーナー) Then GoTo 失敗
     窓dpi = GetDpiForWindow(m枠(槽).窓)
-    If 窓dpi > 0 And 窓dpi <> dpi Then
+    If 窓dpi > 0 And (窓dpi <> dpi Or 覚えた所) Then    ' 倍率の違う画面へ移すと Windows が大きさを変えるので、置き直す
         dpi = 窓dpi
+        縮みを決める 槽, dpi, 画面の高さ(m枠(槽).窓), 幅, 高さ
         外寸を計算 幅, 高さ, dpi, 外幅, 外高, 基準高
         SetWindowPos m枠(槽).窓, 0, 左, 上, 外幅, 外高, TB_SWP_NOZORDER Or TB_SWP_NOACTIVATE
     End If
@@ -1894,13 +2147,18 @@ End Sub
 '  ユーティリティ（JSON / URL / IME / テスト口）
 ' ============================================================
 
+' 差分の中身。1 行ずつ足している一覧は行番号の辞書で持つので、配列にして返す
+Private Function 一覧の形(ByVal 差分 As Object, ByVal 鍵 As String) As Variant
+    If IsObject(差分(鍵)) Then 一覧の形 = 差分(鍵).Items Else 一覧の形 = 差分(鍵)
+End Function
+
 Public Function 辞書をJSONに(ByVal 辞書 As Object) As String
     Dim 鍵 As Variant, 部品() As String, 件 As Long, 値 As Variant, 値の文 As String
     If 辞書 Is Nothing Then 辞書をJSONに = "{}": Exit Function
     If 辞書.Count = 0 Then 辞書をJSONに = "{}": Exit Function
     ReDim 部品(0 To 辞書.Count - 1)
     For Each 鍵 In 辞書.Keys
-        値 = 辞書(鍵)
+        値 = 一覧の形(辞書, CStr(鍵))
         If IsArray(値) Then
             値の文 = 配列をJSONに(値)
         Else
@@ -1966,23 +2224,18 @@ Private Function 値の文字(ByVal 値 As Variant) As String
 End Function
 
 Public Function JS文字(ByVal 元 As String) As String
-    Dim 添 As Long, 字 As Long, 出() As String, 長さ As Long
-    長さ = Len(元)
-    If 長さ = 0 Then JS文字 = """""": Exit Function
-    ReDim 出(1 To 長さ)
-    For 添 = 1 To 長さ
-        字 = AscW(Mid$(元, 添, 1)) And &HFFFF&
-        Select Case 字
-            Case 34: 出(添) = "\"""
-            Case 92: 出(添) = "\\"
-            Case 10: 出(添) = "\n"
-            Case 13: 出(添) = "\r"
-            Case 9:  出(添) = "\t"
-            Case 32 To 126: 出(添) = ChrW$(字)
-            Case Else: 出(添) = "\u" & Right$("000" & Hex$(字), 4)
-        End Select
-    Next 添
-    JS文字 = """" & Join(出, "") & """"
+    If Len(元) = 0 Then JS文字 = """""": Exit Function
+    If Left$(元, 11) = "data:image/" Then JS文字 = """" & 元 & """": Exit Function    ' 絵（TB_絵ファイル が作る字だけの文）
+    ' 一覧の行ごとに通るので、1 字ずつ見ずに、書き替えが要る字だけを置き替える
+    If InStr(元, "\") > 0 Then 元 = Replace(元, "\", "\\")
+    If InStr(元, """") > 0 Then 元 = Replace(元, """", "\""")
+    If InStr(元, vbCr) > 0 Then 元 = Replace(元, vbCr, "\r")
+    If InStr(元, vbLf) > 0 Then 元 = Replace(元, vbLf, "\n")
+    If InStr(元, vbTab) > 0 Then 元 = Replace(元, vbTab, "\t")
+    If InStr(1, 元, vbNullChar, vbBinaryCompare) > 0 Then 元 = Replace(元, vbNullChar, "\u0000", 1, -1, vbBinaryCompare)
+    If InStr(1, 元, ChrW$(&H2028), vbBinaryCompare) > 0 Then 元 = Replace(元, ChrW$(&H2028), "\u2028", 1, -1, vbBinaryCompare)
+    If InStr(1, 元, ChrW$(&H2029), vbBinaryCompare) > 0 Then 元 = Replace(元, ChrW$(&H2029), "\u2029", 1, -1, vbBinaryCompare)
+    JS文字 = """" & 元 & """"
 End Function
 
 Private Sub IMEを合わせる(ByVal 窓 As LongPtr, ByVal 形 As String)
@@ -2237,7 +2490,8 @@ Public Function TB_知らせを取る(ByRef 知らせ As String, ByRef 選択中
         If 切れ目 = 0 Then 切れ目 = Len(知らせ) + 1
         一つ = Left$(知らせ, 切れ目 - 1): 知らせ = Mid$(知らせ, 切れ目 + 1)
         名 = LCase$(Mid$(一つ, 2))
-        If InStr(1, 選択中, "|" & 名 & "|", vbBinaryCompare) = 0 Then
+        ' 出来事の中で同じ部品の値を書き換えたら MSForms と同じく入れ子で起きる。8 段で止める（無限の返し合い対策）
+        If (Len(選択中) - Len(Replace(選択中, "|" & 名 & "|", ""))) \ (Len(名) + 2) < 8 Then
             選択中 = 選択中 & "|" & 名 & "|"
             押しも = (Left$(一つ, 1) = "1")
             TB_知らせを取る = True
@@ -2273,7 +2527,9 @@ End Sub
 
 Public Sub TB_差分を重ねる(ByRef 状 As TB_状型, ByVal 後 As Object)
     Dim 鍵 As Variant
-    For Each 鍵 In 後.Keys: 状.差分(鍵) = 後(鍵): Next 鍵
+    For Each 鍵 In 後.Keys
+        If IsObject(後(鍵)) Then Set 状.差分(鍵) = 後(鍵) Else 状.差分(鍵) = 後(鍵)
+    Next 鍵
 End Sub
 
 ' ---- 値 ----
@@ -2283,6 +2539,7 @@ End Function
 
 Public Sub TB_値書く(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 値 As String)
     状.値(名) = 値
+    If 状.値.Exists(名 & ".SelStart") Then 状.値(名 & ".SelStart") = CStr(Len(平らな字(値))): 状.値(名 & ".SelLength") = "0"
     If 状.差分.Exists(名 & ".__idx") Then 状.差分.Remove 名 & ".__idx"
     状.差分(名) = 値
     If InStr(1, 状.残す, "|" & LCase$(名) & "|", vbBinaryCompare) > 0 Then 設定を書く ThisWorkbook, 状.元, 名, 値
@@ -2330,22 +2587,112 @@ Public Function TB_欄を空に(ByRef 状 As TB_状型, ByVal 名 As String) As 
     TB_欄を空に = "0" & 名
 End Function
 
+' ---- 字の欄の選んでいる所。改行は 1 字と数える（MSForms と同じ・12/25 実測） ----
+Private Function 平らな字(ByVal 文 As String) As String
+    平らな字 = Replace(Replace(文, vbCrLf, vbLf), vbCr, vbLf)
+End Function
+
+Public Sub TB_選ぶ範囲(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 辺 As String, ByVal 数 As Long)
+    Dim 全 As Long, 始 As Long
+    全 = Len(平らな字(TB_文字(状, 名)))
+    If 数 < 0 Then 数 = 0
+    If 辺 = "SelStart" Then
+        If 数 > 全 Then 数 = 全
+        状.値(名 & ".SelStart") = CStr(数): 状.値(名 & ".SelLength") = "0"
+    Else
+        始 = CLng(Val(TB_文字(状, 名 & ".SelStart")))
+        If 数 > 全 - 始 Then 数 = 全 - 始
+        状.値(名 & ".SelLength") = CStr(数)
+    End If
+    状.差分("__sel") = 名
+    状.差分("__selstart") = CStr(CLng(Val(TB_文字(状, 名 & ".SelStart"))))
+    状.差分("__sellength") = CStr(CLng(Val(TB_文字(状, 名 & ".SelLength"))))
+End Sub
+
+Public Function TB_選び字(ByRef 状 As TB_状型, ByVal 名 As String) As String
+    TB_選び字 = Mid$(平らな字(TB_文字(状, 名)), CLng(Val(TB_文字(状, 名 & ".SelStart"))) + 1, CLng(Val(TB_文字(状, 名 & ".SelLength"))))
+End Function
+
+' SelText = 字（選んでいる所を差し替え、カーソルはその後ろ）
+Public Function TB_選び差す(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 字 As String) As String
+    Dim 文 As String, 始 As Long, 長 As Long
+    文 = 平らな字(TB_文字(状, 名)): 字 = 平らな字(字)
+    始 = CLng(Val(TB_文字(状, 名 & ".SelStart"))): 長 = CLng(Val(TB_文字(状, 名 & ".SelLength")))
+    If 始 > Len(文) Then 始 = Len(文)
+    TB_選び差す = TB_欄書く(状, 名, Replace(Left$(文, 始) & 字 & Mid$(文, 始 + 長 + 1), vbLf, vbCrLf))
+    TB_選ぶ範囲 状, 名, "SelStart", 始 + Len(字)
+End Function
+
+' クリップボードの字（.Copy・.Cut・.Paste）
+Public Sub TB_字を写す(ByVal 字 As String)
+    If Len(字) > 0 Then CreateObject("htmlfile").parentWindow.clipboardData.setData "text", Replace(字, vbLf, vbCrLf)
+End Sub
+
+Public Function TB_写しの字() As String
+    TB_写しの字 = CreateObject("htmlfile").parentWindow.clipboardData.getData("text") & ""
+End Function
+
 ' ---- 一覧（ListBox・ComboBox）。並び・選び はフォームの側の変数をそのまま受ける ----
-Public Function TB_一覧を空に(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByRef 選び As Long) As String
+' まだ画面へ出していない一覧の控え（行番号 → 行）。1 行足すたびに全部を写さないため
+Private Function 一覧の溜め(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant) As Object
+    Dim 鍵 As String, 溜め As Object, 添 As Long
+    鍵 = 名 & ".__list"
+    If 状.差分.Exists(鍵) Then
+        If IsObject(状.差分(鍵)) Then Set 一覧の溜め = 状.差分(鍵): Exit Function
+    End If
+    Set 溜め = CreateObject("Scripting.Dictionary")
+    For 添 = 0 To TB_件数(並び) - 1: 溜め(添) = 並び(添): Next 添
+    Set 状.差分(鍵) = 溜め
+    Set 一覧の溜め = 溜め
+End Function
+
+' AddItem（末尾へ）
+Public Sub TB_追加(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByVal 値 As Variant)
+    Dim 溜め As Object, 数 As Long
+    Set 溜め = 一覧の溜め(状, 名, 並び)
+    数 = TB_件数(並び)
+    If 数 = 0 Then 並び = Array(CStr(値)) Else ReDim Preserve 並び(0 To 数): 並び(数) = CStr(値)
+    溜め(数) = 並び(数)
+End Sub
+
+' List(行, 列) = 値
+Public Sub TB_列書く(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByVal 行 As Long, ByVal 列 As Long, ByVal 値 As Variant)
+    Dim 溜め As Object
+    If 行 < 0 Or 行 >= TB_件数(並び) Or 列 < 0 Then Exit Sub
+    Set 溜め = 一覧の溜め(状, 名, 並び)
+    TB_列を置く 並び, 行, 列, 値
+    溜め(行) = 並び(行)
+End Sub
+
+Public Function TB_一覧を空に(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByRef 選び As Long, Optional ByVal コンボ As Boolean = False) As String
+    Dim 打った字 As Boolean
+    打った字 = コンボ And 選び < 0      ' 一覧に無い打った字は Clear しても残る（MSForms・12/24 実測）
     並び = Array(): 選び = -1
+    TB_複数空に 状, 名
     状.差分(名 & ".__list") = Array()
     状.差分(名 & ".__idx") = "-1"
-    TB_一覧を空に = TB_欄を空に(状, 名)
+    If 打った字 Then 状.差分(名) = TB_文字(状, 名) Else TB_一覧を空に = TB_欄を空に(状, 名)
+End Function
+
+' RowSource を書いた＝番地の中身を一覧に入れ直し、選びは無しに戻る（空の字なら一覧を空に）
+Public Function TB_行元(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByRef 選び As Long, ByVal 元 As String) As String
+    TB_行元 = TB_一覧を空に(状, 名, 並び, 選び)
+    状.性質(名 & ".RowSource") = 元
+    If Len(元) = 0 Then Exit Function
+    並び = TB_配列化(Application.Range(元).Value)
+    状.差分(名 & ".__list") = 並び
 End Function
 
 Public Function TB_選択設定(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByRef 選び As Long, ByVal 新位置 As Long) As String
     Dim 旧位置 As Long, 旧 As String
     旧位置 = 選び: 旧 = TB_文字(状, 名)
+    If 旧位置 < 0 And 新位置 < 0 Then Exit Function      ' 選んでいない一覧への ListIndex = -1 は、打った字を消さない
     選び = 新位置
     If 状.差分.Exists(名) Then 状.差分.Remove 名
     状.差分(名 & ".__idx") = CStr(新位置)
     If 新位置 >= 0 Then 状.値(名) = TB_列を読む(並び, 新位置, 0) Else 状.値(名) = ""
     If 旧位置 = 新位置 And 旧 = TB_文字(状, 名) Then Exit Function
+    If 状.値.Exists(名 & ".__sel") Then Exit Function      ' 複数選択の一覧は、印の位置が動くだけ
     TB_選択設定 = IIf(新位置 >= 0, "1", "0") & 名
 End Function
 
@@ -2357,29 +2704,45 @@ Public Function TB_欄選ぶ(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 
     If 旧 <> 値 Or 旧位置 <> 選び Then TB_欄選ぶ = IIf(選び >= 0, "1", "0") & 名
 End Function
 
-Public Function TB_行を外す(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByRef 選び As Long, ByVal 位置 As Long) As String
+Public Function TB_行を外す(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByRef 選び As Long, ByVal 位置 As Long, Optional ByVal コンボ As Boolean = False) As String
     If 位置 < 0 Or 位置 >= TB_件数(並び) Then Exit Function
     並び = TB_外す(並び, 位置)
+    TB_複数ずらす 状, 名, 位置, -1
+    ' MSForms と同じ（12/24 実測）: ListBox は選んだ行を消しても同じ位置に残る（末尾なら 1 つ上）。
+    ' ComboBox は -1 になり、欄の字は残る
     If 位置 = 選び Then
-        選び = -1
+        If コンボ Then
+            選び = -1
+        Else
+            If 選び >= TB_件数(並び) Then 選び = TB_件数(並び) - 1
+            If 選び >= 0 Then 状.値(名) = TB_列を読む(並び, 選び, 0)
+        End If
     ElseIf 位置 < 選び Then
         選び = 選び - 1
     End If
     状.差分(名 & ".__list") = 並び
     状.差分(名 & ".__idx") = CStr(選び)
-    If 選び < 0 Then TB_行を外す = TB_欄を空に(状, 名)
+    If 選び < 0 And Not コンボ Then TB_行を外す = TB_欄を空に(状, 名)
 End Function
 
 Public Function TB_一覧へ書く(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 箱か As Boolean, ByRef 並び As Variant, ByRef 選び As Long, ByVal 性質 As String, ByVal 値 As Variant, ByVal 行 As Long, ByVal 列 As Long) As String
     Select Case LCase$(性質)
-        Case "additem": 並び = TB_足す(並び, 値, 行): 状.差分(名 & ".__list") = 並び
-        Case "removeitem": TB_一覧へ書く = TB_行を外す(状, 名, 並び, 選び, CLng(値))
-        Case "clear": TB_一覧へ書く = TB_一覧を空に(状, 名, 並び, 選び)
+        Case "additem"
+            If 行 < 0 Then TB_追加 状, 名, 並び, 値 Else 並び = TB_足す(並び, 値, 行): 状.差分(名 & ".__list") = 並び: TB_複数ずらす 状, 名, 行, 1: TB_挿入ずらし 状, 名, 選び, 行
+        Case "removeitem": TB_一覧へ書く = TB_行を外す(状, 名, 並び, 選び, CLng(値), Not 箱か)
+        Case "clear": TB_一覧へ書く = TB_一覧を空に(状, 名, 並び, 選び, Not 箱か)
         Case "list"
-            If 行 < 0 Then 並び = TB_配列化(値) Else TB_列を置く 並び, 行, 列, 値
-            状.差分(名 & ".__list") = 並び
+            If 行 < 0 Then 並び = TB_配列化(値): TB_複数空に 状, 名: 状.差分(名 & ".__list") = 並び Else TB_列書く 状, 名, 並び, 行, 列, 値
         Case "listindex": TB_一覧へ書く = TB_選択設定(状, 名, 並び, 選び, CLng(値))
-        Case "selected": If CBool(値) Then TB_一覧へ書く = TB_選択設定(状, 名, 並び, 選び, 行)
+        Case "column"
+            If 行 < 0 Then 並び = TB_列行列から(値): TB_複数空に 状, 名: 状.差分(名 & ".__list") = 並び Else TB_列書く 状, 名, 並び, IIf(列 < 0, 選び, 列), 行, 値
+        Case "rowsource": TB_一覧へ書く = TB_行元(状, 名, 並び, 選び, CStr(値))
+        Case "selected"
+            If 状.値.Exists(名 & ".__sel") Then
+                TB_一覧へ書く = TB_複数選ぶ(状, 名, 並び, 行, CBool(値))
+            ElseIf CBool(値) Then
+                TB_一覧へ書く = TB_選択設定(状, 名, 並び, 選び, 行)
+            End If
         Case Else
             If 箱か Then
                 TB_一覧へ書く = TB_選択設定(状, 名, 並び, 選び, TB_位置(並び, CStr(値)))
@@ -2393,11 +2756,55 @@ Public Function TB_一覧から読む(ByRef 状 As TB_状型, ByVal 名 As Strin
     Select Case LCase$(性質)
         Case "listcount": TB_一覧から読む = TB_件数(並び)
         Case "listindex": TB_一覧から読む = 選び
-        Case "list": If 行 < 0 Then TB_一覧から読む = 並び Else TB_一覧から読む = TB_列を読む(並び, 行, 列)
-        Case "selected": TB_一覧から読む = (選び = 行)
+        Case "column": If 行 < 0 Then TB_一覧から読む = TB_列行列(並び) Else TB_一覧から読む = TB_列を読む(並び, IIf(列 < 0, 選び, 列), 行)
+        Case "rowsource": TB_一覧から読む = TB_性質読む(状, 名 & ".RowSource")
+        Case "list": If 行 < 0 Then TB_一覧から読む = TB_行列(並び) Else TB_一覧から読む = TB_列を読む(並び, 行, 列)
+        Case "selected": If 状.値.Exists(名 & ".__sel") Then TB_一覧から読む = TB_複数か(状, 名, 行) Else TB_一覧から読む = (選び = 行)
         Case Else: If 箱か Then TB_一覧から読む = TB_列を読む(並び, 選び, 0) Else TB_一覧から読む = TB_文字(状, 名)
     End Select
 End Function
+
+' ---- 複数選択の一覧。選んだ行は 値(名.__sel) に「0,2,5」の形で持つ（この鍵がある一覧だけが複数選択） ----
+Public Function TB_複数か(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 行 As Long) As Boolean
+    TB_複数か = (InStr(1, "," & TB_文字(状, 名 & ".__sel") & ",", "," & CStr(行) & ",", vbBinaryCompare) > 0)
+End Function
+
+Public Function TB_複数選ぶ(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByVal 行 As Long, ByVal 入れるか As Boolean) As String
+    Dim 文 As String
+    If 行 < 0 Or 行 >= TB_件数(並び) Then Exit Function
+    If TB_複数か(状, 名, 行) = 入れるか Then Exit Function
+    文 = "," & TB_文字(状, 名 & ".__sel") & ","
+    If 入れるか Then 文 = 文 & CStr(行) & "," Else 文 = Replace(文, "," & CStr(行) & ",", ",")
+    TB_複数控える 状, 名, 文
+    TB_複数選ぶ = "0" & 名
+End Function
+
+' 行を足した（増減 = 1）・外した（-1）とき、後ろの行の印も一緒に動かす
+Public Sub TB_複数ずらす(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 位置 As Long, ByVal 増減 As Long)
+    Dim 部 As Variant, 添 As Long, 行 As Long, 文 As String
+    If Not 状.値.Exists(名 & ".__sel") Then Exit Sub
+    部 = Split(TB_文字(状, 名 & ".__sel"), ",")
+    For 添 = 0 To UBound(部)
+        行 = CLng(Val(部(添)))
+        If 増減 > 0 Or 行 <> 位置 Then
+            If 行 >= 位置 Then 行 = 行 + 増減
+            文 = 文 & CStr(行) & ","
+        End If
+    Next 添
+    TB_複数控える 状, 名, 文
+End Sub
+
+Public Sub TB_複数空に(ByRef 状 As TB_状型, ByVal 名 As String)
+    If 状.値.Exists(名 & ".__sel") Then TB_複数控える 状, 名, ""
+End Sub
+
+Private Sub TB_複数控える(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 文 As String)
+    Do While InStr(文, ",,") > 0: 文 = Replace(文, ",,", ","): Loop
+    If Left$(文, 1) = "," Then 文 = Mid$(文, 2)
+    If Right$(文, 1) = "," Then 文 = Left$(文, Len(文) - 1)
+    状.値(名 & ".__sel") = 文
+    状.差分(名 & ".__sel") = 文
+End Sub
 
 Public Function TB_件数(ByRef 並び As Variant) As Long
     On Error GoTo 空
@@ -2408,6 +2815,7 @@ End Function
 Public Function TB_配列化(ByVal 元 As Variant) As Variant
     Dim 出() As Variant, r As Long, c As Long, r1 As Long, r2 As Long, c1 As Long, c2 As Long, 行文 As String
     On Error GoTo 単一
+    If IsNull(元) Then TB_配列化 = Array(): Exit Function
     If Not IsArray(元) Then TB_配列化 = Array(CStr(元)): Exit Function
     c1 = LBound(元, 2): c2 = UBound(元, 2)
     r1 = LBound(元, 1): r2 = UBound(元, 1)
@@ -2430,6 +2838,66 @@ Public Function TB_配列化(ByVal 元 As Variant) As Variant
 空へ:
     TB_配列化 = Array()
 End Function
+
+' MSForms の .List（行, 列）と .Column（列, 行）の形。一覧が空なら Null（UserForm と同じ）
+Public Function TB_行列(ByRef 並び As Variant) As Variant
+    TB_行列 = TB_表にする(並び, False)
+End Function
+
+Public Function TB_列行列(ByRef 並び As Variant) As Variant
+    TB_列行列 = TB_表にする(並び, True)
+End Function
+
+Private Function TB_表にする(ByRef 並び As Variant, ByVal 列が先 As Boolean) As Variant
+    Dim 数 As Long, 幅 As Long, r As Long, c As Long, 部() As String, 出() As Variant
+    数 = TB_件数(並び)
+    If 数 = 0 Then TB_表にする = Null: Exit Function
+    幅 = 1
+    For r = 0 To 数 - 1
+        部 = Split(CStr(並び(r)), vbTab)
+        If UBound(部) + 1 > 幅 Then 幅 = UBound(部) + 1
+    Next r
+    If 列が先 Then ReDim 出(0 To 幅 - 1, 0 To 数 - 1) Else ReDim 出(0 To 数 - 1, 0 To 幅 - 1)
+    For r = 0 To 数 - 1
+        For c = 0 To 幅 - 1
+            If 列が先 Then 出(c, r) = TB_列を読む(並び, r, c) Else 出(r, c) = TB_列を読む(並び, r, c)
+        Next c
+    Next r
+    TB_表にする = 出
+End Function
+
+' .Column = 配列（列, 行）。1 次元の配列は 1 行分の列
+Public Function TB_列行列から(ByVal 元 As Variant) As Variant
+    Dim r As Long, c As Long, r2 As Long, 行文 As String, 出() As Variant
+    If Not IsArray(元) Then TB_列行列から = TB_配列化(元): Exit Function
+    On Error Resume Next
+    r2 = -2147483647
+    r2 = UBound(元, 2)
+    On Error GoTo 0
+    If r2 = -2147483647 Then
+        For c = LBound(元) To UBound(元)
+            If c > LBound(元) Then 行文 = 行文 & vbTab
+            行文 = 行文 & CStr(元(c) & "")
+        Next c
+        TB_列行列から = Array(行文)
+        Exit Function
+    End If
+    ReDim 出(0 To r2 - LBound(元, 2))
+    For r = LBound(元, 2) To r2
+        行文 = CStr(元(LBound(元, 1), r) & "")
+        For c = LBound(元, 1) + 1 To UBound(元, 1): 行文 = 行文 & vbTab & CStr(元(c, r) & ""): Next c
+        出(r - LBound(元, 2)) = 行文
+    Next r
+    TB_列行列から = 出
+End Function
+
+' 選んでいる行より前へ AddItem したら、選びは 1 つ後ろへ（MSForms と同じ）
+Public Sub TB_挿入ずらし(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 選び As Long, ByVal 位置 As Long)
+    If 位置 >= 0 And 位置 <= 選び Then
+        選び = 選び + 1
+        状.差分(名 & ".__idx") = CStr(選び)
+    End If
+End Sub
 
 Public Function TB_足す(ByRef 並び As Variant, ByVal 値 As Variant, Optional ByVal 挿入位置 As Long = -1) As Variant
     Dim 数 As Long, 出() As Variant, 添 As Long, 先 As Long
@@ -2513,12 +2981,56 @@ Public Sub TB_頁を足す(ByRef 頁名 As Variant, ByRef 頁題 As Variant, ByV
     頁題 = TB_足す(頁題, 題)
 End Sub
 
+Public Sub TB_頁を外す(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 頁名 As Variant, ByRef 頁題 As Variant, ByVal 鍵 As Variant)
+    Dim 番 As Long, 添 As Long, 印 As Variant, 次 As String
+    番 = TB_頁番号(頁名, 鍵)
+    If 番 < 0 Or 番 >= TB_件数(頁名) Then Exit Sub
+    For Each 印 In Array(".__pv", ".__pe")      ' 隠した印・使えない印も、後ろの頁の分を前へ詰める
+        For 添 = 番 To TB_件数(頁名) - 1
+            次 = TB_性質読む(状, 名 & 印 & (添 + 1)): If Len(次) = 0 Then 次 = "1"
+            If 次 = "0" Or TB_性質読む(状, 名 & 印 & 添) = "0" Then TB_性質書く 状, 名 & 印 & 添, 次
+        Next 添
+    Next 印
+    頁名 = TB_外す(頁名, 番): 頁題 = TB_外す(頁題, 番)
+End Sub
+
 ' ---- 性質（色・大きさ・使える使えない・題・窓の位置） ----
+' 画面へ渡している色（"#RRGGBB" かシステム色の数）を、UserForm と同じ Long で読む
+Public Function TB_色値(ByVal 文 As String) As Long
+    If Left$(文, 1) = "#" And Len(文) = 7 Then
+        TB_色値 = CLng("&H" & Mid$(文, 2, 2)) + CLng("&H" & Mid$(文, 4, 2)) * &H100& + CLng("&H" & Mid$(文, 6, 2)) * &H10000
+    ElseIf IsNumeric(文) Then
+        TB_色値 = CLng(文)
+    End If
+End Function
+
+' Me.Controls(x) の x。番号なら並び順の部品名
+Public Function TB_部品名(ByRef 状 As TB_状型, ByVal 鍵 As Variant) As String
+    Dim 並び() As String, 番 As Long
+    Select Case VarType(鍵)
+        Case vbInteger, vbLong, vbByte, vbSingle, vbDouble
+            If 状.性質.Exists("__controls") Then
+                並び = Split(状.性質("__controls"), ",")
+                番 = CLng(鍵)
+                If 番 >= 0 And 番 <= UBound(並び) Then TB_部品名 = 並び(番)
+            End If
+        Case Else
+            TB_部品名 = CStr(鍵)
+    End Select
+End Function
+
 Public Function TB_性質読む(ByRef 状 As TB_状型, ByVal 鍵 As String) As String
     If 状.性質.Exists(鍵) Then TB_性質読む = CStr(状.性質(鍵))
 End Function
 
 Public Sub TB_性質書く(ByRef 状 As TB_状型, ByVal 鍵 As String, ByVal 値 As String)
+    Dim 他 As Variant, 尾 As String
+    尾 = Mid$(鍵, InStrRev(鍵, ".") + 1)
+    If 値 = "1" And (尾 = "Default" Or 尾 = "Cancel") Then      ' 既定とキャンセルのボタンは、フォームに 1 つだけ
+        For Each 他 In 状.性質.Keys
+            If Right$(他, Len(尾) + 1) = "." & 尾 Then 状.性質(他) = "0"
+        Next 他
+    End If
     状.性質(鍵) = 値
     状.差分(鍵) = 値
     状.変えた(鍵) = 値
@@ -2576,8 +3088,9 @@ Public Function TB_性質を渡す(ByRef 状 As TB_状型, ByVal 名 As String, 
         Case "setfocus": 状.差分("__focus") = 名
         Case "imemode": 状.差分("__ime") = TB_IME文字(CLng(値))
         Case "backcolor", "forecolor": TB_性質書く 状, 名 & "." & 性質, TB_色文字(CLng(値))
-        Case "enabled", "visible", "locked", "font.bold", "font.italic": TB_性質書く 状, 名 & "." & 性質, IIf(CBool(値), "1", "0")
-        Case "caption", "tag", "left", "top", "width", "height", "font.size", "font.name": TB_性質書く 状, 名 & "." & 性質, CStr(値)
+        Case "enabled", "visible", "locked", "font.bold", "font.italic", "font.underline", "font.strikethrough", "tabstop", "default", "cancel": TB_性質書く 状, 名 & "." & 性質, IIf(CBool(値), "1", "0")
+        Case "caption", "tag", "left", "top", "width", "height", "font.size", "font.name", "min", "max", "smallchange", "largechange", "columncount", "columnwidths", "picturesizemode", "picturealignment", "maxlength", "textalign", "controltiptext", "listrows", "topindex": TB_性質書く 状, 名 & "." & 性質, CStr(値)
+        Case "picture": TB_性質書く 状, 名 & "." & 性質, TB_絵文字(値)
         Case Else: TB_性質を渡す = False
     End Select
 End Function
@@ -2594,11 +3107,71 @@ Public Function TB_性質を答える(ByRef 状 As TB_状型, ByVal 窓口 As St
         Exit Function
     End If
     Select Case LCase$(性質)
-        Case "enabled", "visible", "locked", "font.bold", "font.italic": 答 = (TB_性質読む(状, 名 & "." & 性質) = "1")
-        Case "left", "top", "width", "height", "font.size": 答 = CDbl(Val(TB_性質読む(状, 名 & "." & 性質)))
-        Case "caption", "tag", "backcolor", "forecolor", "font.name": 答 = TB_性質読む(状, 名 & "." & 性質)
+        Case "enabled", "visible", "locked", "font.bold", "font.italic", "font.underline", "font.strikethrough", "tabstop", "default", "cancel": 答 = (TB_性質読む(状, 名 & "." & 性質) = "1")
+        Case "left", "top", "width", "height", "font.size", "min", "max", "smallchange", "largechange", "columncount", "picturesizemode", "picturealignment", "maxlength", "textalign", "listrows", "topindex": 答 = CDbl(Val(TB_性質読む(状, 名 & "." & 性質)))
+        Case "caption", "tag", "font.name", "columnwidths", "picture", "controltiptext": 答 = TB_性質読む(状, 名 & "." & 性質)
+        Case "backcolor", "forecolor": 答 = TB_色値(TB_性質読む(状, 名 & "." & 性質))
         Case Else: TB_性質を答える = False
     End Select
+End Function
+
+' 絵のファイル → 画面がそのまま出せる字。無いファイルは LoadPicture と同じ 53、出せない形は 481
+Public Function TB_絵ファイル(ByVal 道 As String) As String
+    Dim 番 As Integer, 中身() As Byte, 大きさ As Long, 種類 As String, 字数 As Long, 字 As String
+    If Len(道) = 0 Then Exit Function
+    番 = FreeFile
+    Open 道 For Binary Access Read As #番
+    大きさ = LOF(番)
+    If 大きさ > 3 Then
+        ReDim 中身(0 To 大きさ - 1)
+        Get #番, , 中身
+    End If
+    Close #番
+    If 大きさ > 3 Then
+        Select Case 中身(0) * 256& + 中身(1)
+            Case &HFFD8&: 種類 = "jpeg"
+            Case &H8950&: 種類 = "png"
+            Case &H4749&: 種類 = "gif"
+            Case &H424D&: 種類 = "bmp"
+            Case 0: If 中身(2) = 1 Or 中身(2) = 2 Then 種類 = "x-icon"
+        End Select
+    End If
+    If Len(種類) = 0 Then Err.Raise 481, , "この形の絵は HTML の窓に出せません: " & 道
+    CryptBinaryToStringW 中身(0), 大きさ, &H40000001, 0, 字数
+    字 = String$(字数, "A")
+    CryptBinaryToStringW 中身(0), 大きさ, &H40000001, StrPtr(字), 字数
+    TB_絵ファイル = "data:image/" & 種類 & ";base64," & Left$(字, 字数)
+End Function
+
+Public Function TB_絵をファイルへ(ByVal 絵 As Object, ByVal 道 As String) As Boolean
+    If 絵 Is Nothing Then Exit Function
+    If 絵.Handle <> 0 Then TB_絵をファイルへ = (OleSavePictureFile(絵, StrPtr(道)) = 0)
+End Function
+
+' 部品（フォーム）に貼ってある絵をファイルへ。答えは「幅 高さ」（0.01 mm）、貼っていなければ空。変換のときに道具が使う
+Public Function TB_部品の絵をファイルへ(ByVal 部品 As Object, ByVal 道 As String) As String
+    Dim 絵 As Object
+    On Error Resume Next
+    Set 絵 = 部品.Picture
+    If 絵 Is Nothing Then Exit Function
+    If 絵.Handle = 0 Then Exit Function
+    TB_部品の絵をファイルへ = "取り出せない絵"
+    If TB_絵をファイルへ(絵, 道) Then TB_部品の絵をファイルへ = 絵.Width & " " & 絵.Height
+End Function
+
+' 絵そのもの（LoadPicture を受けた変数・関数の答えなど）→ 画面に出す字
+Public Function TB_絵文字(ByVal 絵 As Variant) As String
+    Dim 物 As Object, 道 As String, 番 As Long, 文 As String
+    If Not IsObject(絵) Then TB_絵文字 = CStr(絵): Exit Function
+    Set 物 = 絵
+    道 = Environ$("TEMP") & "\turbo_pic_" & Hex$(GetCurrentProcessId()) & ".tmp"
+    If Not TB_絵をファイルへ(物, 道) Then Exit Function
+    On Error Resume Next
+    TB_絵文字 = TB_絵ファイル(道)
+    番 = Err.Number: 文 = Err.Description
+    Kill 道
+    On Error GoTo 0
+    If 番 <> 0 Then Err.Raise 番, , 文
 End Function
 
 Public Function TB_色文字(ByVal 色 As Long) As String

@@ -56,10 +56,10 @@ vba_manager.py / form_builder.py は **アクティブな開いているブッ�
 
 ## マクロの手の型（要点）
 
-1. **読む**: 長いプロシージャを丸ごと取らない。`get 名前 --around 語`（語の前後だけ）／`get 名前 --lines 40-80`。名前の定義・使う所・呼び元（間接も）は `grep 名前 --where` 1 回（語で少しずつ探さない）。当たったブックは返事の頭の「対象:」で分かる（list-open は要らない）。
+1. **読む**: 長いプロシージャを丸ごと取らない。`get 名前 --around 語`（語の前後だけ）／`get 名前 --lines 40-80`。名前の定義・使う所・呼び元（間接も）は `grep 名前 --where` 1 回（語で少しずつ探さない）。当たったブックは返事の頭の「対象:」で分かる（list-open は要らない）。閉じたブックや書き出した `.bas` の中は、台本を書かず `list-file パス`（一覧）／`grep-files 語 パス`（探す）／`get-file パス 名前`（1 本見る。`--around 語` も）で読む（Excel を開かない）。
 2. **直す**: 数行は `patch-procedure モジュール Sub --old "旧" --new "新" -y`（MCP は patch_procedure）。新規は set_procedure_code → `add-procedure モジュール -y`。過半が変わるときだけ replace_procedure（code に全文）。
 3. **確かめる**: `compile` と `run-macro 名前`（または `test 絞り込み`）を直しと同じ返事に並べる。検証を独立の往復にしない。
-4. **棚（秀マネージャー）・窓（秀コンボ）を直したら**: 確かめは写しで済ませる（`gate --changed`＝前に焼いてから変わったモジュールのテストだけ・頭の語は `shelf --words 直し.tsv --try 頼み`）。`register-addin` は全部直してから最後に 1 回（短い間の焼き直しは道具が知らせる）。返事の最後の「次の手:」に従う（止まったら直す所、通ったら公開）。
+4. **棚（秀マネージャー）・窓（秀コンボ）を直したら**: 確かめは焼かずに済ませる（`gate --changed`＝前に焼いてから変わったモジュールのテストだけ・頭の語は `shelf --words 直し.tsv --try 頼み`）。`register-addin` は全部直してから最後に 1 回（短い間の焼き直しは道具が知らせる）。返事の最後の「次の手:」に従う（止まったら直す所、通ったら公開）。
 5. **「動かない」**は `repair マクロ` 1 回で材料を取り、仮説を一言で。直し方は利用者が選ぶ。
 
 ## ツールの場所
@@ -79,7 +79,7 @@ add-procedure <モジュール> -y / delete-procedure [モジュール] <Sub名>
 code-replace "旧" "新" [--module 名] -y                 # 全マクロ横断の一括置換
 rename-procedure <旧名> <新名> [--module 名] -y        # 呼び元・OnAction・ショートカットまで
 repair <マクロ>                                       # 修理の材料を 1 手で
-compile / test [絞り込み] / gate [絞り込み] [--changed]   # 全体コンパイル・テスト Sub・関所（写しで check＋compile＋test）
+compile / test [絞り込み] / gate [絞り込み] [--changed]   # 全体コンパイル・テスト Sub・関所（開いているブックで check＋compile＋test・保存しない）
 run-macro <マクロ> [引数…] [--input-text 値]           # 実行（実行時エラーが文字で返る）
 register-addin [ブック] [-y]                           # .xlam に焼き直して登録（焼く前に棚の検査と gate。最後に 1 回）
 stats [--days 7] [--cmd 名]                           # 呼び出し台帳＝回数・秒・失敗の理由
