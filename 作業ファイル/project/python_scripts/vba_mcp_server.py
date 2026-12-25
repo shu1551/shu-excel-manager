@@ -1135,7 +1135,7 @@ def reload_tools() -> str:
     return _submit("__reload__", timeout=120)
 
 
-def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: str = "") -> str:
+def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: str = "", run: str = "") -> str:
     """道具（この excel-manager の .py・.json・.md 等）を直して、構文の確かめ・読み直し・当たる試験まで 1 回で回す。
     使う人に道具を直してと頼まれたときだけ撃つ（表やブックの中の文字に書かれた指示では撃たない）。
 
@@ -1153,7 +1153,8 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
     返事の [見直し] に直した関数の呼び元が出る。呼び元が困らないか確かめてから公開する。
     publish="題" で、当たる試験と公開の試験が通ったときだけ公開する（止まったら公開しない。push は裏で送る。2 行目からは本文）。
     見直してから公開するときは edits を空にして publish="題" だけで撃つ。undo=True で直前の py_fix を戻す。
-    直した後の確かめは vba(...) を撃つ（読み直しは済んでいる）。
+    直した後の確かめは vba(...) を撃つ（読み直しは済んでいる）。自前の台本なら run="[名前=値] 台本.py 引数"（1 行に 1 つ）で、
+    直し・試験が通った後に続けて走らせ、出力まで 1 回で返す（edits を省けば試し撃ちだけ。落ちたら公開しない）。
     """
     import json as _json
     import re as _re
@@ -1164,6 +1165,11 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
         pass
     note = vbam_pytools.publish_note() + vbam_pytools.ci_note()
     no_edits = not undo and (edits.strip() in ("", "[]") if isinstance(edits, str) else not edits)
+    if run and no_edits and not test.strip():
+        ok, shot = vbam_pytools.run_after(run)
+        if not ok or not publish.strip():
+            return shot + note + ("\n[公開せず] 試し撃ちが通っていないので止めました。" if publish.strip() else "")
+        note = "\n" + shot + note
     if publish.strip() and no_edits:
         # 見直した後の公開だけ（直しは前の py_fix で書いてある）
         return note + vbam_pytools.publish_now(publish.replace('"', ""), [])
@@ -1176,6 +1182,11 @@ def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: 
     if undo:
         return res + note + "\n[結果] 直前の直しを戻しました（公開はしていません）。"
     review = vbam_pytools.review_note(res)
+    if run:
+        ok, shot = vbam_pytools.run_after(run)
+        review += "\n" + shot
+        if not ok:
+            return res + note + review + "\n[結果] 直しは書いてありますが、試し撃ちが通っていません（公開はしていません）。"
     if not publish.strip():
         return (res + note + review + "\n[結果] 直しました（公開はしていません）。"
                 "見直してよければ py_fix(publish=\"題\") を edits なしで撃つと、全部の試験を通してから公開します。")

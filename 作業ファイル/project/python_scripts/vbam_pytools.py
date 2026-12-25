@@ -791,6 +791,44 @@ def review_note(res: str, root: Path = HERE) -> str:
     return py_symbols.review_note(res, root)
 
 
+def run_after(run, root: Path = HERE, timeout: int = 110) -> tuple[bool, str]:
+    """直した後の試し撃ち（py_fix の run）。1 行に 1 つ「[名前=値 …] 台本.py 引数…」を順に走らせ、(全部通ったか, 出力) を返す。
+    台本の道は絶対か、道具のフォルダ・その親から。走らせる場所は台本のフォルダ。落ちたら続きは撃たない（2026-12-25）。"""
+    import shlex
+    import vbam_testpick
+    lines = run if isinstance(run, list) else str(run).splitlines()
+    out = []
+    for line in [str(x).strip() for x in lines if str(x).strip()]:
+        try:
+            words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in shlex.split(line, posix=False)]
+        except ValueError as e:
+            return False, "\n".join(out + [f"[NG] 試し撃ちの書き方が違います（{e}）: {line}"])
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+        while words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]):
+            k, v = words.pop(0).split("=", 1)
+            env[k] = v
+        if words and words[0] in ("py", "python"):
+            words.pop(0)
+        script = next((p for p in (Path(root) / words[0], Path(root).parent / words[0]) if p.is_file()), None) if words else None
+        if script is None or script.suffix.lower() != ".py":
+            return False, "\n".join(out + [f"[NG] 試し撃ちの台本が見つかりません（.py だけ・絶対か、道具のフォルダとその親から）: {line}"])
+        t0 = time.time()
+        p = subprocess.Popen([sys.executable, str(script), *words[1:]], cwd=str(script.parent), env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            raw, late = p.communicate(timeout=timeout)[0], ""
+        except subprocess.TimeoutExpired:
+            vbam_testpick._kill_tree(p)
+            raw, late = p.communicate()[0], f"・{timeout} 秒で終わらないので止めた"
+        text = (raw or b"").decode("utf-8", "replace").replace("\r\n", "\n").strip()
+        ok = p.returncode == 0 and not late
+        out.append(f"[{'OK' if ok else 'NG'}] 試し撃ち {script.name} {' '.join(words[1:])}（{time.time() - t0:.1f} 秒{late}）\n"
+                   + ("…（前略）\n" + text[-4000:] if len(text) > 4000 else text))
+        if not ok:
+            return False, "\n".join(out)
+    return True, "\n".join(out)
+
+
 def publish_now(msg: str, files, root: Path = HERE, timeout: int = 600) -> str:
     """公開の手順をその場で順に撃つ（手元の写しは同期→公開の写しで試験→commit。push は裏で送る）。
     どこかで止まったらそこでやめ、公開はしない（2026-12-10 速さより質）。"""

@@ -65,6 +65,65 @@ def test_install_skips_wrong_shape(tmp_path):
         assert not (tmp_path / "settings.json.bak").exists()
 
 
+def test_guard_stops_hand_edits_of_tools_only():
+    """道具の .py を手で書き換える手だけを止める。読むだけ・控えや試しの写し・よその .py は通す（2026-12-25）。"""
+    ps = str(eh.HERE)
+    unix = ps.replace("\\", "/")
+    bash = lambda c, cwd="C:/x": eh.hand_edit("Bash", {"command": c}, cwd)
+    q = "'"
+    stop = [
+        f"cd \"{unix}\"; py - <<'EOF'\np='vbam_core.py'; s=open(p,encoding='utf-8').read()\nopen(p,'w',encoding='utf-8').write(s)\nEOF",
+        f"py - <<'EOF'\nP=r{q}{ps}{q}\nopen(P+r'\\vbam_core.py','w').write('')\nEOF",
+        f"py - <<'EOF'\nimport pathlib\np=pathlib.Path(r'{ps}')/'vbam_core.py'\np.write_text('x')\nEOF",
+        f"cd '{unix}' && sed -i 's/a/b/' vbam_core.py", "cd \"$P/python_scripts\" && sed -i 's/a/b/' vbam_core.py",
+        f"cd \"{unix}/../publish\"; sed -i 's/a/b/' ../{eh.HERE.name}/vbam_core.py",
+        f"cp /tmp/a.py \"{unix}/vbam_core.py\"", f"cp /tmp/vbam_core.py \"{unix}\"", f"echo x >> \"{unix}/vbam_core.py\"",
+        f"cd \"{unix}\"\npy - <<'EOF'\ndef sub(f,a,b):\n    s=open(f).read(); open(f,'w').write(s.replace(a,b))\nsub('vbam_core.py','a','b')\nEOF",
+    ]
+    stop += [
+        f"cd /tmp/a; cat > /tmp/a/e.py <<'E'\nf='x.py'; s=open(f).read()\nf=r'{ps}'+r'\\vbam_core.py'; open(f,'w').write(s)\nE\npy e.py",
+        f"cd \"{unix}\"; py - <<'E'\nF={{'vbam_core.py':'x'}}\nfor p,s in F.items(): open(p,'w').write(s)\nE\ncd /tmp",
+        f"py - <<'E'\nP=r'{ps}'\ndef save(n,s): open(P+'/'+n,'w').write(s)\nsave('vbam_core.py','x')\nE",
+        "cat > /tmp/e.py <<'E'\np='vbam_core.py'; s=open(p).read()\nopen(p,'w').write(s)\nE",
+        f"cd \"{unix}\"; py - <<'E'\ndef edit(p,s):\n    open(p,'wb').write(s)\nedit('vbam_core.py',b'')\np='memo.py'; open(p,'w').write('')\nE",
+    ]
+    for c in stop:
+        assert bash(c) == "vbam_core.py", c
+    assert eh.hand_edit("Edit", {"file_path": ps + "\\vbam_core.py"}) == "vbam_core.py"
+    assert eh.hand_edit("PowerShell", {"command": f"Set-Content -Path \"{ps}\\vbam_core.py\" -Value x"}) == "vbam_core.py"
+    go = [
+        f"cd \"{unix}\"; grep -n x vbam_core.py | head > /tmp/o.txt", f"cp \"{unix}/vbam_core.py\" /tmp/keep/",
+        f"cd \"{unix}\"; py sync_tools.py --from proj 2>&1 | tail -3",
+        "py - <<'EOF'\nopen(r'C:\\tmp\\vbam_core.py','w').write('x')\nEOF", "cd /tmp && sed -i 's/a/b/' vbam_core.py",
+        f"cd \"{unix}\"; py - <<'EOF'\ns=open('vbam_core.py').read(); open('C:/tmp/out.txt','w').write(s)\nEOF",
+    ]
+    go += [f"cd /c/tmp && cp a.py copy/{eh.HERE.name}/vbam_core.py", f"echo x > C:/tmp/{eh.HERE.name}/vbam_core.py"]
+    go += [                                              # py_fix に渡す頼みを作る台本・手引きや試しの台本の直し
+        f"cd \"{unix}\"; py - <<'E'\nT='vbam_core.py'; L=open(T).read()\njson.dump(L,open(sys.argv[1]+'/e.json','w'))\nE",
+        f"cd \"{unix}\"; py - <<'E'\np='../HANDOVER.md'; s=open(p).read()\nopen(p,'w').write(s+'vbam_core.py')\nE",
+    ]
+    for c in go:
+        assert bash(c) == "", c
+    assert eh.hand_edit("Edit", {"file_path": "C:/other/vbam_core.py"}) == ""
+    assert eh.hand_edit("Write", {"file_path": "C:/other/a.py", "content": "print('vbam_core.py')"}) == ""
+    why = eh.guard_reason({"tool_name": "Edit", "tool_input": {"file_path": ps + "/vbam_core.py"}})
+    assert "py_fix(edits=" in why and "vbam_core.py" in why
+
+
+def test_guard_is_installed_only_when_asked_and_kept_after(tmp_path):
+    p = tmp_path / "settings.json"
+    other = {"matcher": "Edit", "hooks": [{"type": "command", "command": "other.py"}]}
+    p.write_text(json.dumps({"hooks": {"PreToolUse": [other]}}), encoding="utf-8")
+    pre = lambda: json.loads(p.read_text(encoding="utf-8"))["hooks"].get("PreToolUse")
+    eh.install(p)
+    assert pre() == [other]                              # 頼まなければ足さない
+    eh.install(p, guard=True)
+    eh.install(p)
+    assert len(pre()) == 2 and pre()[1]["hooks"][0]["command"].endswith(" guard")
+    eh.install(p, remove=True)
+    assert pre() == [other]
+
+
 def test_tool_names_with_cell_inside_are_not_sheet_talk():
     """「エクセルマネージャー」は「セル」を含むだけ。道具を直す頼みに、表の手順を差し込まない（2026-12-24）。"""
     assert eh.kinds("エクセルマネージャーの更新登録が遅い") == []

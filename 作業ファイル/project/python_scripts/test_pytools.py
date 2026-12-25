@@ -91,6 +91,23 @@ def test_publish_now_stops_at_failed_step(tmp_path, monkeypatch):
     assert pt.publish_now("題", [], root=tmp_path).startswith("[OK] 全部の試験を通して公開")
 
 
+def test_run_after_runs_scripts_in_order_and_stops_at_failure(tmp_path):
+    """py_fix の run: 直した後の試し撃ちまで 1 回で返す。落ちたら続きは撃たない（2026-12-25）。"""
+    import vbam_pytools as vp
+    d = tmp_path / "試し 台"
+    d.mkdir()
+    (d / "a.py").write_text("import os,sys\nprint('値', os.environ['KIND'], sys.argv[1:], os.path.basename(os.getcwd()))\n", encoding="utf-8")
+    (d / "b.py").write_text("import sys\nprint('だめ')\nsys.exit(3)\n", encoding="utf-8")
+    ok, out = vp.run_after(f'KIND=E "{d}\\a.py" 1 "二 三"')
+    assert ok and "値 E ['1', '二 三'] 試し 台" in out, out
+    ok, out = vp.run_after([f'"{d}\\b.py"', f'KIND=E "{d}\\a.py"'])
+    assert not ok and "だめ" in out and "値" not in out, out
+    assert vp.run_after("無い.py")[0] is False
+    (d / "c.py").write_text("import time\nprint('始め', flush=True)\ntime.sleep(30)\n", encoding="utf-8")
+    ok, out = vp.run_after(f'"{d}\\c.py"', timeout=1)
+    assert not ok and "止めた" in out and "始め" in out, out
+
+
 def test_publish_steps_local_and_note_once(tmp_path, monkeypatch):
     root = tmp_path / "python_scripts"
     root.mkdir()
