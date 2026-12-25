@@ -2609,6 +2609,9 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
                 return _ng("syntax", f"[NG] 1 文字も書いていません（構文が壊れる）\n- {p.relative_to(root)}:{se.lineno}: {se.msg}\n"
                            f"    {ln.strip()[:160]}", _who(p))
             if not st["created"]:
+                st["cur"], added_imp = _pysym.add_missing_imports(st["orig"], st["cur"], p.parent)
+                if added_imp:
+                    loose_notes.append(f"{p.name} に足りない {'・'.join(added_imp)} を足した")
                 undef = _pysym.undefined_names(st["orig"], st["cur"])
                 if undef:
                     # 確かめの往復を省くため、そのファイルの頭の import を添える（GAS マネージャーと同じ）
