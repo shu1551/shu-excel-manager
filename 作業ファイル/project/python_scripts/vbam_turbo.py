@@ -2085,6 +2085,7 @@ _TURBO_JS = r'''<script>
   function pressEnter(on) {
     const defBtn = document.querySelector('[data-default="1"]');
     if (!defBtn || !defBtn.dataset.click || defBtn.disabled || defBtn.offsetParent === null) return ui.enterNext ? ui.enterNext(on) : false;
+    if (defBtn.dataset.action === 'next' || defBtn.dataset.action === 'prev') { defBtn.click(); return true; }
     if (ui.mayPress && !ui.mayPress(defBtn)) return true;
     ui.toBtn?.(defBtn);
     sendEvent(defBtn.dataset.click);
@@ -2929,6 +2930,7 @@ _TURBO_JS = r'''<script>
     }
     function turnPage(el, d) {
       const strip = el.dataset.kind === 'TabStrip', tabs = Array.from(el.querySelectorAll(strip ? ':scope > .tb-ts-bar > *' : ':scope > .tb-mp-tabs > *')), n = tabs.length;
+      if (n < 2) return;
       let at = parseInt(el.dataset.page ?? '0', 10) || 0;
       const was = at;
       do { at = (at + d + n) % n; } while (at !== was && (tabs[at].disabled || !tabs[at].getClientRects().length));
@@ -3217,11 +3219,12 @@ _TURBO_JS = r'''<script>
         keyTarget.addEventListener('keydown', e => {
           if (e.isComposing || e.keyCode === 229) return;
           if (el.disabled || el.getAttribute('aria-disabled') === 'true') return;
+          const sh = shiftOf(e);
           if (kind === 'ListBox' && (e.keyCode === 38 || e.keyCode === 40)) {
             e.preventDefault();
             e.stopPropagation();
-            const arrowMode = (want && !want.includes(e.keyCode)) ? 'nav_only' : (el.dataset.keydownArrow || 'nav_only');
-            const sh = shiftOf(e), cur = parseInt(el.dataset.idx ?? '-1', 10);
+            const arrowMode = (want && !want.includes(e.keyCode, sh)) ? 'nav_only' : (el.dataset.keydownArrow || 'nav_only');
+            const cur = parseInt(el.dataset.idx ?? '-1', 10);
             if (arrowMode === 'custom_with_move') {
               sendEvent(el.dataset.keydownev, { __key: e.keyCode, __shift: sh });
               return;
@@ -3233,7 +3236,7 @@ _TURBO_JS = r'''<script>
             }
             return;
           }
-          if (kind === 'ListBox' && (!want || !want.includes(e.keyCode)) && e.keyCode >= 33 && e.keyCode <= 36) {
+          if (kind === 'ListBox' && (!want || !want.includes(e.keyCode, sh)) && e.keyCode >= 33 && e.keyCode <= 36) {
             const cur = parseInt(el.dataset.idx ?? '-1', 10);
             const nxt = listTo(el, e.keyCode, cur);
             if (nxt >= 0) {
@@ -3243,7 +3246,6 @@ _TURBO_JS = r'''<script>
             }
             return;
           }
-          const sh = shiftOf(e);
           if (want && !want.includes(e.keyCode, sh)) return;
           if (want && (!el.dataset.keypass || e.keyCode === 27)) {      // Esc は VBA の返事（__esc）で Cancel のボタンへ回る
             e.preventDefault();
@@ -3553,7 +3555,10 @@ _TURBO_JS = r'''<script>
       const items = lbEl._viewItems || lbEl._allItems || [];
       const vi = items.findIndex(it => it.origIdx === origIdx);
       if (vi < 0) {
-        body.innerHTML = '<div class="tbm-preview-empty">' + (pv.dataset.empty || '項目を選択してください') + '</div>';
+        const emp = document.createElement('div');
+        emp.className = 'tbm-preview-empty';
+        emp.textContent = pv.dataset.empty || '項目を選択してください';
+        body.replaceChildren(emp);
         return;
       }
       const cols = String(items[vi].raw).split('\t');
@@ -3691,9 +3696,10 @@ _TURBO_JS = r'''<script>
       } else if (el.dataset.combo !== undefined) {
         el._cands = items.filter(Boolean);
       } else if (el.dataset.kind === 'OptionGroup') {
+        const off = !!el.closest('.tbm-field')?.classList.contains('tbm-off');
         el.replaceChildren(...items.filter(Boolean).map(x => {
           const lb = document.createElement('label'), inp = document.createElement('input'), sp = document.createElement('span');
-          lb.className = 'tbm-chk'; inp.type = 'radio'; inp.name = el.dataset.ctl; inp.value = x; inp.checked = x === now; sp.textContent = x;
+          lb.className = 'tbm-chk'; inp.type = 'radio'; inp.name = el.dataset.ctl; inp.value = x; inp.checked = x === now; inp.disabled = off; sp.textContent = x;
           lb.append(inp, sp);
           return lb;
         }));
@@ -5196,9 +5202,7 @@ def _translate_one(stmt, ctx):
                     arg0 = _translate_expr(add_parts[0].strip(), ctx)
                     if len(add_parts) >= 2 and add_parts[1].strip():
                         arg1 = _translate_expr(add_parts[1].strip(), ctx)
-                        shift = f': TB_複数ずらす TB_状, "{name}", {arg1}, 1' if name in ctx.get('multi', ()) else ''
-                        shift += f': TB_挿入ずらし TB_状, "{name}", {name}_選び, {arg1}'
-                        return lead + f'{name}_並び = TB_足す({name}_並び, {arg0}, {arg1}): TB_状.差分("{name}.__list") = {name}_並び{shift}'
+                        return lead + f'TB_挿入 TB_状, "{name}", {name}_並び, {name}_選び, {arg0}, {arg1}'
                     return lead + f'TB_追加 TB_状, "{name}", {name}_並び, {arg0}'
                 m_rem = re.match(r'(?i)^\.\s*RemoveItem\s+(.+)$', rest)
                 if m_rem:
@@ -11346,13 +11350,15 @@ Private Sub 選択肢を読む()
             式 = シート.Cells(見出しの行 + 1, 左の列 + 一つ(1) - 1).Validation.Formula1
             If Left$(式, 1) = "=" Then Set 先 = シート.Evaluate(Mid$(式, 2))
             On Error GoTo 0
-            If TypeOf 先 Is Range Then
-                If 先.Cells.CountLarge <= 5000 Then
-                    For Each セル In 先.Cells
-                        If Not IsError(セル.Value) Then
-                            If Len(CStr(セル.Value)) > 0 Then 文 = 文 & vbTab & 一行の字(CStr(セル.Value))
-                        End If
-                    Next セル
+            If Not 先 Is Nothing Then
+                If TypeOf 先 Is Range Then
+                    If 先.Cells.CountLarge <= 5000 Then
+                        For Each セル In 先.Cells
+                            If Not IsError(セル.Value) Then
+                                If Len(CStr(セル.Value)) > 0 Then 文 = 文 & vbTab & 一行の字(CStr(セル.Value))
+                            End If
+                        Next セル
+                    End If
                 End If
             ElseIf Len(式) > 0 And Left$(式, 1) <> "=" Then
                 For Each 字 In Split(式, ",")

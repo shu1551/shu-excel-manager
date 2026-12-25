@@ -884,7 +884,7 @@ Private Function 同じ行か(ByRef 並び As Variant, ByVal 状態 As Object, B
     On Error GoTo 違う
     番 = CLng(Val(TB_補足(状態, 名 & ".__idx")))
     If 番 < LBound(並び) Or 番 > UBound(並び) Then Exit Function
-    行 = CStr(並び(番) & "")
+    行 = 配列の字(並び(番))
     If InStr(行, vbTab) > 0 Then 行 = Left$(行, InStr(行, vbTab) - 1)
     同じ行か = (行 = TB_補足(状態, 名))
 違う:
@@ -1418,7 +1418,13 @@ End Sub
 
 ' 画面の縁（右・下・右下の角）をつかんで動かしている間、行き先の大きさが次々に届く
 Private Sub 縁で大きさを変える(ByVal 槽 As Long, ByVal 幅 As Long, ByVal 高さ As Long)
+    Dim 文字倍 As Double
     If Not m枠(槽).リサイズ可 Or m枠(槽).最大 Then Exit Sub
+    文字倍 = 文字倍率を読む()
+    If 文字倍 > 0# And 文字倍 <> 1# Then
+        幅 = CLng(CDbl(幅) / 文字倍)
+        高さ = CLng(CDbl(高さ) / 文字倍)
+    End If
     If 幅 < m枠(槽).最小幅 Then 幅 = m枠(槽).最小幅
     If 高さ < m枠(槽).最小高 Then 高さ = m枠(槽).最小高
     窓の大きさを変える槽 槽, 幅, 高さ
@@ -2214,8 +2220,28 @@ Private Function 配列をJSONに(ByVal 配列 As Variant) As String
     配列をJSONに = "[]"
 End Function
 
+Private Function エラーの字(ByVal 値 As Variant) As String
+    Select Case CStr(値)
+        Case "Error 2000": エラーの字 = "#NULL!"
+        Case "Error 2007": エラーの字 = "#DIV/0!"
+        Case "Error 2015": エラーの字 = "#VALUE!"
+        Case "Error 2023": エラーの字 = "#REF!"
+        Case "Error 2029": エラーの字 = "#NAME?"
+        Case "Error 2036": エラーの字 = "#NUM!"
+        Case "Error 2042": エラーの字 = "#N/A"
+        Case Else: エラーの字 = CStr(値)
+    End Select
+End Function
+
+Private Function 配列の字(ByVal 値 As Variant) As String
+    If IsNull(値) Or IsEmpty(値) Then Exit Function
+    If IsError(値) Then 配列の字 = エラーの字(値): Exit Function
+    配列の字 = CStr(値)
+End Function
+
 Private Function 値の文字(ByVal 値 As Variant) As String
     If IsNull(値) Or IsEmpty(値) Then Exit Function
+    If IsError(値) Then 値の文字 = エラーの字(値): Exit Function
     If VarType(値) = vbBoolean Then
         値の文字 = IIf(値, "1", "0")
     Else
@@ -2225,7 +2251,9 @@ End Function
 
 Public Function JS文字(ByVal 元 As String) As String
     If Len(元) = 0 Then JS文字 = """""": Exit Function
-    If Left$(元, 11) = "data:image/" Then JS文字 = """" & 元 & """": Exit Function    ' 絵（TB_絵ファイル が作る字だけの文）
+    If Left$(元, 11) = "data:image/" And InStr(元, """") = 0 And InStr(元, "\") = 0 And InStr(元, vbCr) = 0 And InStr(元, vbLf) = 0 Then
+        JS文字 = """" & 元 & """": Exit Function    ' 絵（TB_絵ファイル が作る字だけの文）
+    End If
     ' 一覧の行ごとに通るので、1 字ずつ見ずに、書き替えが要る字だけを置き替える
     If InStr(元, "\") > 0 Then 元 = Replace(元, "\", "\\")
     If InStr(元, """") > 0 Then 元 = Replace(元, """", "\""")
@@ -2651,8 +2679,16 @@ Public Sub TB_追加(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び A
     Dim 溜め As Object, 数 As Long
     Set 溜め = 一覧の溜め(状, 名, 並び)
     数 = TB_件数(並び)
-    If 数 = 0 Then 並び = Array(CStr(値)) Else ReDim Preserve 並び(0 To 数): 並び(数) = CStr(値)
+    If 数 = 0 Then 並び = Array(配列の字(値)) Else ReDim Preserve 並び(0 To 数): 並び(数) = 配列の字(値)
     溜め(数) = 並び(数)
+End Sub
+
+' AddItem（位置を指定して挿入。位置の式は 1 回だけ評価する）
+Public Sub TB_挿入(ByRef 状 As TB_状型, ByVal 名 As String, ByRef 並び As Variant, ByRef 選び As Long, ByVal 値 As Variant, ByVal 位置 As Long)
+    並び = TB_足す(並び, 値, 位置)
+    状.差分(名 & ".__list") = 並び
+    TB_複数ずらす 状, 名, 位置, 1
+    TB_挿入ずらし 状, 名, 選び, 位置
 End Sub
 
 ' List(行, 列) = 値
@@ -2728,7 +2764,7 @@ End Function
 Public Function TB_一覧へ書く(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 箱か As Boolean, ByRef 並び As Variant, ByRef 選び As Long, ByVal 性質 As String, ByVal 値 As Variant, ByVal 行 As Long, ByVal 列 As Long) As String
     Select Case LCase$(性質)
         Case "additem"
-            If 行 < 0 Then TB_追加 状, 名, 並び, 値 Else 並び = TB_足す(並び, 値, 行): 状.差分(名 & ".__list") = 並び: TB_複数ずらす 状, 名, 行, 1: TB_挿入ずらし 状, 名, 選び, 行
+            If 行 < 0 Then TB_追加 状, 名, 並び, 値 Else TB_挿入 状, 名, 並び, 選び, 値, 行
         Case "removeitem": TB_一覧へ書く = TB_行を外す(状, 名, 並び, 選び, CLng(値), Not 箱か)
         Case "clear": TB_一覧へ書く = TB_一覧を空に(状, 名, 並び, 選び, Not 箱か)
         Case "list"
@@ -2782,7 +2818,7 @@ End Function
 ' 行を足した（増減 = 1）・外した（-1）とき、後ろの行の印も一緒に動かす
 Public Sub TB_複数ずらす(ByRef 状 As TB_状型, ByVal 名 As String, ByVal 位置 As Long, ByVal 増減 As Long)
     Dim 部 As Variant, 添 As Long, 行 As Long, 文 As String
-    If Not 状.値.Exists(名 & ".__sel") Then Exit Sub
+    If 位置 < 0 Or Not 状.値.Exists(名 & ".__sel") Then Exit Sub
     部 = Split(TB_文字(状, 名 & ".__sel"), ",")
     For 添 = 0 To UBound(部)
         行 = CLng(Val(部(添)))
@@ -2816,13 +2852,13 @@ Public Function TB_配列化(ByVal 元 As Variant) As Variant
     Dim 出() As Variant, r As Long, c As Long, r1 As Long, r2 As Long, c1 As Long, c2 As Long, 行文 As String
     On Error GoTo 単一
     If IsNull(元) Then TB_配列化 = Array(): Exit Function
-    If Not IsArray(元) Then TB_配列化 = Array(CStr(元)): Exit Function
+    If Not IsArray(元) Then TB_配列化 = Array(配列の字(元)): Exit Function
     c1 = LBound(元, 2): c2 = UBound(元, 2)
     r1 = LBound(元, 1): r2 = UBound(元, 1)
     ReDim 出(0 To r2 - r1)
     For r = r1 To r2
-        行文 = CStr(元(r, c1) & "")
-        For c = c1 + 1 To c2: 行文 = 行文 & vbTab & CStr(元(r, c) & ""): Next c
+        行文 = 配列の字(元(r, c1))
+        For c = c1 + 1 To c2: 行文 = 行文 & vbTab & 配列の字(元(r, c)): Next c
         出(r - r1) = 行文
     Next r
     TB_配列化 = 出
@@ -2832,7 +2868,7 @@ Public Function TB_配列化(ByVal 元 As Variant) As Variant
     r1 = LBound(元): r2 = UBound(元)
     If r2 < r1 Then TB_配列化 = Array(): Exit Function
     ReDim 出(0 To r2 - r1)
-    For r = r1 To r2: 出(r - r1) = CStr(元(r) & ""): Next r
+    For r = r1 To r2: 出(r - r1) = 配列の字(元(r)): Next r
     TB_配列化 = 出
     Exit Function
 空へ:
@@ -2877,15 +2913,15 @@ Public Function TB_列行列から(ByVal 元 As Variant) As Variant
     If r2 = -2147483647 Then
         For c = LBound(元) To UBound(元)
             If c > LBound(元) Then 行文 = 行文 & vbTab
-            行文 = 行文 & CStr(元(c) & "")
+            行文 = 行文 & 配列の字(元(c))
         Next c
         TB_列行列から = Array(行文)
         Exit Function
     End If
     ReDim 出(0 To r2 - LBound(元, 2))
     For r = LBound(元, 2) To r2
-        行文 = CStr(元(LBound(元, 1), r) & "")
-        For c = LBound(元, 1) + 1 To UBound(元, 1): 行文 = 行文 & vbTab & CStr(元(c, r) & ""): Next c
+        行文 = 配列の字(元(LBound(元, 1), r))
+        For c = LBound(元, 1) + 1 To UBound(元, 1): 行文 = 行文 & vbTab & 配列の字(元(c, r)): Next c
         出(r - LBound(元, 2)) = 行文
     Next r
     TB_列行列から = 出
@@ -2905,12 +2941,12 @@ Public Function TB_足す(ByRef 並び As Variant, ByVal 値 As Variant, Optiona
     ReDim 出(0 To 数)
     If 挿入位置 >= 0 And 挿入位置 < 数 Then
         For 添 = 0 To 数 - 1
-            If 添 = 挿入位置 Then 出(先) = CStr(値): 先 = 先 + 1
+            If 添 = 挿入位置 Then 出(先) = 配列の字(値): 先 = 先 + 1
             出(先) = 並び(添): 先 = 先 + 1
         Next 添
     Else
         For 添 = 0 To 数 - 1: 出(添) = 並び(添): Next 添
-        出(数) = CStr(値)
+        出(数) = 配列の字(値)
     End If
     TB_足す = 出
 End Function
@@ -2932,7 +2968,7 @@ Public Sub TB_列を置く(ByRef 並び As Variant, ByVal 行 As Long, ByVal 列
     If 行 < 0 Or 行 >= TB_件数(並び) Or 列 < 0 Then Exit Sub
     部 = Split(CStr(並び(行)), vbTab)
     If UBound(部) < 列 Then ReDim Preserve 部(0 To 列)
-    部(列) = CStr(値)
+    部(列) = 配列の字(値)
     並び(行) = Join(部, vbTab)
 End Sub
 
@@ -2954,6 +2990,7 @@ End Function
 ' ---- 頁（MultiPage・TabStrip） ----
 Public Function TB_頁番号(ByRef 頁名 As Variant, ByVal 鍵 As Variant) As Long
     Dim 添 As Long
+    TB_頁番号 = -1
     If VarType(鍵) <> vbString Then TB_頁番号 = CLng(鍵): Exit Function
     For 添 = 0 To TB_件数(頁名) - 1
         If StrComp(CStr(頁名(添)), CStr(鍵), vbTextCompare) = 0 Then TB_頁番号 = 添: Exit Function

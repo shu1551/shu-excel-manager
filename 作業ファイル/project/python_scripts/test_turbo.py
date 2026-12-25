@@ -287,7 +287,7 @@ End Sub
     html_nav, _, _ = tb.build_turbo_html('L1', info, ctls_nav, meta_nav)
     assert 'data-keydown-arrow="nav_only"' in html_nav
     assert "kind === 'ListBox' && (e.keyCode === 38 || e.keyCode === 40)" in html_nav
-    assert "(want && !want.includes(e.keyCode)) ? 'nav_only'" in html_nav
+    assert "(want && !want.includes(e.keyCode, sh)) ? 'nav_only'" in html_nav
     assert "selectListBox(el, nxt, arrowMode === 'nav_only', e)" in html_nav
 
     # ワークシート一覧型: Select Case の vbKeyDown/vbKeyUp 内で ListMove 等の独自処理呼び出し → 二重移動防止のため VBA 委譲
@@ -589,7 +589,7 @@ End Sub
     assert 'TB_状.差分("__focus") = CStr("txt" & CStr(i))' in vba
     assert 'TB_性質書く TB_状, "lblTitle.Font.Bold", IIf(True, "1", "0")' in vba
     assert 'TB_性質書く TB_状, "lblTitle.Font.Size", CStr(11)' in vba
-    assert 'lst_並び = TB_足す(lst_並び, "先頭", 0): TB_状.差分("lst.__list") = lst_並び' in vba
+    assert 'TB_挿入 TB_状, "lst", lst_並び, lst_選び, "先頭", 0' in vba
     assert 'TB_変わった TB_行を外す(TB_状, "lst", lst_並び, lst_選び, 0)' in vba
     assert 'Foo txtName:=1' in vba
     assert 'TB_選択中' in vba
@@ -1687,7 +1687,7 @@ End Sub
         assert f'data-multi="{want}"' in html
         assert 'If TB_複数か(TB_状, "lst", i) Then' in vba
         assert 'TB_変わった TB_複数選ぶ(TB_状, "lst", lst_並び, 0, CBool(True))' in vba
-        assert 'TB_複数ずらす TB_状, "lst", 0, 1' in vba and 'TB_状.値("lst.__sel") = ""' in vba
+        assert 'TB_挿入 TB_状, "lst", lst_並び, lst_選び, "z", 0' in vba and 'TB_状.値("lst.__sel") = ""' in vba
     vba, _, html = _work_form(code.replace('@SET@', "'"), multi_select=0)
     assert 'data-multi="' not in html and 'TB_複数' not in vba and 'If (lst_選び = (i)) Then' in vba
 
@@ -1852,7 +1852,7 @@ End Function
     assert 'TB_部品名(TB_状, i) & ".__type"' in vba and '.性質("__controls") = "txt1,chk1,cbo,lst,btn"' in vba
     assert 'v = "txt1" & "ListBox" & (cbo_選び >= 0)' in vba
     assert 'TB_色値(TB_性質読む(TB_状, "txt1.BackColor"))' in vba and '.性質("txt1.BackColor") = "-2147483643"' in vba
-    assert 'TB_挿入ずらし TB_状, "lst", lst_選び, 0' in vba
+    assert 'TB_挿入 TB_状, "lst", lst_並び, lst_選び, "z", 0' in vba
     assert 'lst_並び, lst_選び, 0)' in vba and 'cbo_並び, cbo_選び, 0, True)' in vba
     assert 'Private Function 判定_txt1() As Boolean' in vba and '判定_txt1 = (' in vba
 
@@ -2338,3 +2338,63 @@ def test_estimate_gives_every_line_a_reason_and_a_fix():
     code = 'Private Sub A()\n    With T1\n        z = .Parent.Name\n    End With\nEnd Sub\nPrivate Sub 塗る(o As MSForms.TextBox)\n    x = o.CurX\nEnd Sub'
     assert tb._find_source_line(code, 'A', 'z = T1.Parent.Name') == ('A', 3, 'z = .Parent.Name')
     assert tb._find_source_line(code, '塗る_T1', 'x = T1.CurX') == ('塗る', 7, 'x = o.CurX')
+
+
+def test_audit_bugfixes_js_and_runtime():
+    """監査で発見した JS・WV2 ランタイムの 8 バグ修正の回帰確認"""
+    js = tb._TURBO_JS
+    # 1. ListBox 修飾キー付き KeyDown に shift マスク sh を渡すこと
+    assert "(want && !want.includes(e.keyCode, sh)) ? 'nav_only'" in js
+    assert "(!want || !want.includes(e.keyCode, sh)) && e.keyCode >= 33 && e.keyCode <= 36" in js
+    # 2. Preview の empty_text は innerHTML ではなく textContent で安全に描画すること
+    assert "emp.className = 'tbm-preview-empty';" in js and "emp.textContent = pv.dataset.empty" in js
+    assert "'<div class=\"tbm-preview-empty\">' +" not in js
+    # 3. タブ 0 件の TabStrip/MultiPage で turnPage がクラッシュしないこと
+    assert "if (n < 2) return;" in js
+    # 4. OptionGroup 無効化中のリスト再設定でも disabled を引き継ぐこと
+    assert "inp.disabled = off;" in js
+    # 5. ウィザードの prev/next が default のとき Enter で click() を経由すること
+    assert "if (defBtn.dataset.action === 'next' || defBtn.dataset.action === 'prev') { defBtn.click(); return true; }" in js
+    # 6-8. WV2 ランタイム側（TB_頁番号の未一致=-1、JS文字の data:image/ 安全化、リサイズ時の文字倍率補正）
+    src = wv2.turbo_runtime_source()
+    pg_fn = src[src.index('Public Function TB_頁番号('):src.index('Public Function TB_頁名読む(')]
+    assert 'TB_頁番号 = -1' in pg_fn
+    js_fn = src[src.index('Public Function JS文字('):src.index('Private Sub IMEを合わせる(')]
+    assert 'InStr(元, """") = 0' in js_fn and 'InStr(元, "\\") = 0' in js_fn
+    sz_fn = src[src.index('Private Sub 縁で大きさを変える('):src.index('Private Sub 最大化を切り替える(')]
+    assert '文字倍 = 文字倍率を読む()' in sz_fn and '幅 = CLng(CDbl(幅) / 文字倍)' in sz_fn
+
+
+def test_additem_index_single_eval_and_error_cell_handling():
+    """AddItem の挿入位置式が 1 回しか評価されないこと、負位置ガード、エラー値セルの安全な文字列化を検証"""
+    info = {'caption': '試', 'inside_width': 240, 'inside_height': 200}
+    ctls = [{'name': 'lst', 'type': 'ListBox', 'left': 5, 'top': 5, 'width': 90, 'height': 90, 'multi_select': 1}]
+    code = '''Private Sub TestAdd()
+    lst.AddItem "X", lst.ListCount - 1
+    lst.AddItem "Y", lst.ListIndex
+End Sub
+'''
+    vba, _, _, _ = tb.build_turbo_module('TB_A', 'AOpen', 'ADisp', 'a.html', 'A', info, ctls, code)
+    line1 = next(ln for ln in vba.splitlines() if '"X"' in ln)
+    line2 = next(ln for ln in vba.splitlines() if '"Y"' in ln)
+    assert line1.strip() == 'TB_挿入 TB_状, "lst", lst_並び, lst_選び, "X", TB_件数(lst_並び) - 1'
+    assert line1.count('TB_件数') == 1
+    assert line2.strip() == 'TB_挿入 TB_状, "lst", lst_並び, lst_選び, "Y", lst_選び'
+    assert line2.count('lst_選び') == 2      # 第4引数(ByRef選び)と第6引数(位置)のみ
+
+    src = wv2.turbo_runtime_source()
+    ins_fn = src[src.index('Public Sub TB_挿入('):src.index("' List(行, 列) = 値")]
+    assert '並び = TB_足す(並び, 値, 位置)' in ins_fn and 'TB_複数ずらす 状, 名, 位置, 1' in ins_fn and 'TB_挿入ずらし 状, 名, 選び, 位置' in ins_fn
+    shift_fn = src[src.index('Public Sub TB_複数ずらす('):src.index('Public Sub TB_複数空に(')]
+    assert 'If 位置 < 0 Or Not 状.値.Exists(名 & ".__sel") Then Exit Sub' in shift_fn
+    err_fn = src[src.index('Private Function エラーの字('):src.index('Private Function 配列の字(')]
+    for code_str, disp in (('Error 2000', '#NULL!'), ('Error 2007', '#DIV/0!'), ('Error 2015', '#VALUE!'),
+                           ('Error 2023', '#REF!'), ('Error 2029', '#NAME?'), ('Error 2036', '#NUM!'), ('Error 2042', '#N/A')):
+        assert code_str in err_fn and disp in err_fn
+    arr_fn = src[src.index('Public Function TB_配列化('):src.index('Public Function TB_行列(')]
+    assert '配列の字(元(r, c1))' in arr_fn and '配列の字(元(r, c))' in arr_fn and '配列の字(元(r))' in arr_fn
+    assert ' & ""' not in arr_fn
+    val_fn = src[src.index('Private Function 値の文字('):src.index('Public Function JS文字(')]
+    assert 'If IsError(値) Then 値の文字 = エラーの字(値): Exit Function' in val_fn
+    # turbo-from-table: 入力規則が範囲参照でないとき Set 先 = Nothing に TypeOf すると VBA Error 91 になる回帰防止
+    assert 'If Not 先 Is Nothing Then\n                If TypeOf 先 Is Range Then' in tb._TABLE_PROCS
