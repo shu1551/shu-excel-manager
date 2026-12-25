@@ -467,7 +467,8 @@ def _bg_main(token: str, path: str) -> int:
         """{落ちた試験: その行}"""
         return {ln.split(" ", 1)[1].split(" - ")[0]: ln[:200] for ln in lines if ln.startswith(("FAILED ", "ERROR "))}
 
-    while mine() and time.time() - t0 < 60:              # 公開の試験の先回りが済むまで待つ（同時に回すと両方が遅くなる）
+    # 待つのは本物の回だけ。試験が起こす回は、その試験を回している先回りが済むのを待ち合って 60 秒止まっていた（2026-12-25）
+    while Path(path) == BG and mine() and time.time() - t0 < 60:              # 公開の試験の先回りが済むまで待つ（同時に回すと両方が遅くなる）
         pre = _read_bg(Path(tempfile.gettempdir()) / "excel_manager_pretest.json")
         if not pre.get("running") or time.time() - float(pre.get("ts") or 0) > 60:
             break
