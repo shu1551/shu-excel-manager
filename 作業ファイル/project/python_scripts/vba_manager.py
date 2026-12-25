@@ -2438,12 +2438,13 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
     if redo_err:
         info["why"] = "redo"
         return f"[NG] 1 文字も書いていません\n- {redo_err}"
+    edits, x_errs, x_notes = _pysym.expand_edits(edits, root)     # start/end・after_line・from の短い書き方を開く
 
     plan = {}     # path -> {"orig", "cur", "nl", "bom", "created"}
     errs = []
     missed = []   # 外れた物の番号
     sym_notes = []
-    loose_notes = []
+    loose_notes = list(x_notes)
 
     def _ng(why, text, who=()):
         """書かずに返す。頼みは覚えておき、外れた物だけ送り直せばよいことを添える。"""
@@ -2454,6 +2455,10 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
             text += (f'\n送り直すのは外れた物だけでよい: py_fix(edits=[{{"redo": {who[0]}, "old": "…", "new": "…"}}])'
                      f"（{'・'.join(map(str, who))} 本目。ほかの {len(edits) - len(who)} 本は道具が覚えている）")
         return text
+
+    if x_errs:
+        return _ng("miss", "[NG] 1 文字も書いていません\n" + "\n".join(f"- {x}" for x in x_errs),
+                   [int(x.split()[0]) for x in x_errs])
 
     def _who(path):
         """そのファイルを直す頼みの番号（構文が壊れた・知らない名前のとき、どれを直せばよいか）。"""

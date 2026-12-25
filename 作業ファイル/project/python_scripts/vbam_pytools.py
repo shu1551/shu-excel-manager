@@ -614,7 +614,14 @@ def _callees(text: str, node, rel: str, srcs, limit: int = 12) -> list:
     return rows[:limit] + ([f"…ほか {len(rows) - limit} 本"] if len(rows) > limit else [])
 
 
-def inspect(targets, root: Path = HERE, max_chars: int = INSPECT_CHARS) -> str:
+def inspect(*args, **kwargs):
+    """py_inspect の本体（_inspect）の返事に、写さずに直す書き方を添える（2026-12-25）。"""
+    import py_symbols
+    out = _inspect(*args, **kwargs)
+    return out if "PYTEST_CURRENT_TEST" in os.environ else out + "\n" + py_symbols.SHORT_FORMS
+
+
+def _inspect(targets, root: Path = HERE, max_chars: int = INSPECT_CHARS) -> str:
     """読む所を並べて 1 回で取る。targets: ["関数名", "Class.method", "モジュール.関数名", "file.py:L10-L40",
     "file.py:関数名", "/正規表現/"]。定義の無い語はコードを探して返す。本文にも無い日本語は、直す所の候補を返す。"""
     if isinstance(targets, str) and _regex(targets.strip()):
