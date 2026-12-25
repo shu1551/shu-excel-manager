@@ -4653,6 +4653,21 @@ def test_reload_order_puts_every_top_level_import_first():
                     assert pos[d] < pos[n], f"{n} が {d} より先に読み直される"
 
 
+def test_reload_order_has_every_part_and_a_crashed_tool_tells_why(monkeypatch):
+    """部品（py_*.py）を足したとき、読み直しの順に書き忘れて前の版のまま動かない・中で止まった手は理由と場所を返す（2026-12-25）。"""
+    import inspect as _inspect
+    here = os.path.dirname(os.path.abspath(_srv.__file__))
+    assert {n[:-3] for n in os.listdir(here) if n.startswith("py_") and n.endswith(".py")} <= set(_srv._reload_order())
+    got = []
+    monkeypatch.setattr(_srv.mcp, "tool", lambda **kw: got.append)
+
+    def boom(a: int) -> str:
+        return {}["無い鍵"]
+    assert _srv.tool()(boom) is boom and list(_inspect.signature(got[0]).parameters) == ["a"]
+    out = got[0](1)
+    assert out.startswith("[NG] 道具の中で止まりました（KeyError") and "test_tools.py:L" in out and "無い鍵" in out, out
+
+
 def test_book_holding_proc_moves_only_to_the_one_xlsm(monkeypatch):
     """前に出ているのが試しの表で、マクロが秀コンボ.xlsm にだけあるなら移る。.xlam だけ・2 冊・手元にある なら移らない。"""
     other = _PWb([_PComp('表の整理', {'表の書き方と罫線と列幅をそろえる': ['Sub 表の書き方と罫線と列幅をそろえる()', 'End Sub']})])

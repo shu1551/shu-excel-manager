@@ -341,11 +341,12 @@ def test_review_note_marks_where_and_skips_other_objects(tmp_path):
     _write(tmp_path, {
         "m.py": "def grow(x):\n    return x\n\n\ndef g():\n    return grow(1)\n",
         "n.py": "import m\n\n\nclass Plant:\n    def grow(self):\n        return 0\n\n\ndef h(p):\n    p.grow()\n    return m.grow(2)\n",
+        "test_m.py": "import m\n\n\ndef test_grow():\n    assert m.grow(3) == 3\n",
     })
     note = ps.review_note("[OK] 直しました\n- m.py: 2 行目（+1 −1）", tmp_path)
     assert "grow（m.py）" in note and "呼び元 2 件" in note, note
     assert "m.py:L6 return grow(1)（g の中）" in note and "n.py:L11 return m.grow(2)（h の中）" in note, note
-    assert "p.grow()" not in note, note
+    assert "p.grow()" not in note and "test_m.py" not in note, note          # 試験は、直した関数を使う物をもう回してある
     assert ps.review_note("[OK] 直しました", tmp_path) == ""
     assert ps.review_note("[OK] 直しました\n- m.py: 5(−3) 行目（+0 −3）", tmp_path) == ""  # 消しただけの所
 
@@ -387,6 +388,123 @@ def test_expand_edits_opens_the_short_forms(tmp_path):
     assert out[0]["old"] == "    a = 1\n    b = 2" and out[0]["line"] == 5
     assert out[1]["new"] == "x = 1\ny = 2" and out[2]["body"].startswith("def h():\n    a = 1")
     assert len(errs) == 1 and errs[0].startswith("4 本目")
+    assert len(out) == 4 and out[3]["start"] == "nothing"      # 外れた物も番号のまま残る（redo が別の 1 本を指さない）
+    (tmp_path / "c.py").write_text("def f():\n    try:\n        pass\n    finally:\n        pass\n\n\ndef g():\n    try:\n        go()\n    finally:\n        pass\n", encoding="utf-8")
+    out, errs, _ = ps.expand_edits([{"file": "c.py", "func": "g", "start": "try:", "end": "go()", "new": "    go()"},
+                                    {"file": "c.py", "func": "f", "start": "go()", "new": ""}], tmp_path)
+    assert out[0]["line"] == 9 and out[0]["old"] == "    try:\n        go()" and len(errs) == 1, (out, errs)
+
+
+def test_merge_redo_keeps_what_was_not_sent_again():
+    """送り直しは違っていた所だけでよい。直す所だけなら直した文は前のまま、直した文だけなら直す所は前のまま（2026-12-25）。"""
+    was = {"file": "a.py", "old": "x = 1", "new": "x = 2", "func": "f", "count": 2}
+    assert ps.merge_redo(was, {"old": "x  = 1"}) == {**was, "old": "x  = 1"}
+    assert ps.merge_redo(was, {"new": "x = 3"}) == {**was, "new": "x = 3"}
+    assert ps.merge_redo(was, {"start": "x", "end": "y"}) == {"file": "a.py", "new": "x = 2", "func": "f", "count": 2, "start": "x", "end": "y"}
+    assert ps.merge_redo(was, {"force": True}) == {**was, "force": True}
+    assert ps.merge_redo(was, {"symbol": "f", "body": "def f(): pass"}) == {"file": "a.py", "symbol": "f", "body": "def f(): pass"}
+    assert ps.merge_redo(was, {"file": "b.py", "old": "p", "new": "q"}) == {"file": "b.py", "old": "p", "new": "q"}
+
+
+def test_from_without_a_name_puts_the_whole_draft_in(tmp_path):
+    """下書きのファイルを、中身を送り直さずに入れる（無ければ作る・あれば替える・2026-12-25）。"""
+    draft = tmp_path / "下書き" / "a.py"
+    draft.parent.mkdir()
+    draft.write_bytes("X = 1\r\nY = '旧'\r\n".encode("utf-8"))
+    (tmp_path / "old.py").write_text("Z = 0\n", encoding="utf-8")
+    out, errs, _ = ps.expand_edits([{"file": "new.py", "from": str(draft), "replace": {"旧": "新"}},
+                                    {"file": "old.py", "from": "下書き/a.py"}], tmp_path)
+    assert errs == [] and out[0] == {"file": "new.py", "content": "X = 1\nY = '新'\n"}, (out, errs)
+    assert out[1] == {"file": "old.py", "old": "Z = 0\n", "new": "X = 1\nY = '旧'\n"}
+
+
+def test_used_by_gives_only_the_real_callers_and_tests(tmp_path):
+    """同じ名前の別物（よその .after( ）は呼び元に数えない。試験は、本当に使っている物だけ（2026-12-25）。"""
+    (tmp_path / "m.py").write_text("def after(x):\n    return after(x - 1) if x else 0\n\n\ndef go():\n    return after(3)\n", encoding="utf-8")
+    (tmp_path / "gui.py").write_text("class W:\n    def run(self):\n        self.root.after(0, 1)\n\n\nT = {'k': 'after'}\n", encoding="utf-8")
+    (tmp_path / "test_m.py").write_text("import m\n\n\ndef test_a():\n    assert m.after(1) == 0\n\n\ndef test_other():\n    assert 'after' + 'x'\n", encoding="utf-8")
+    code, tests = ps.used_by(tmp_path, "m.py", "after")
+    assert code[0] == "m.py:L6: return after(3)（go の中）" and not any("gui.py:L3" in c for c in code), code
+    assert tests == ["test_m.py:test_a"], tests
+    sure, maybe, _ = ps.users(tmp_path, "m.py", "after")
+    assert [(r.rel, r.line, r.where) for r in sure] == [("m.py", 6, "go")] and not any(r.rel == "m.py" for r in maybe), (sure, maybe)
+
+
+EMBED = '''X = 1
+
+
+def page():
+    return _JS
+
+
+_JS = r"""
+var rows = [];
+function paint(a) {
+  if (a) { rows.push('}'); }   // } ここは数えない
+  /* { も
+     } も */
+  const hit = (e) => {
+    return e.x;
+  };
+  return hit;
+}
+
+window.go = function () { paint(1); };
+"""
+
+_VBA = """
+Private Sub Main_Go()
+    ' End Sub と書いた行
+    Exit Sub
+End Sub
+
+Public Function Total(ByVal n As Long) As Long
+    Total = n
+End Function
+"""
+'''
+
+
+def test_inner_defs_find_js_and_vba_inside_strings():
+    got = {d.qual: (d.start, d.end, d.kind) for d in ps.inner_defs(EMBED)}
+    L = EMBED.split("\n")
+    at = lambda s: next(i for i, ln in enumerate(L, 1) if ln.strip().startswith(s))
+    assert got["paint"] == (at("function paint"), at("window.go") - 2, "JS")
+    assert got["hit"] == (at("const hit"), at("};"), "JS") and got["go"] == (at("window.go"),) * 2 + ("JS",)
+    assert got["Main_Go"] == (at("Private Sub"), at("End Sub"), "VBA") and got["Total"][2] == "VBA"
+    assert ps.inner_defs("def f():\n    return 1\n") == [] and ps.inner_defs("def (:\n  function a() {}") == []
+    out = ps.outline(EMBED, "e.py")
+    assert "L4-5 page" in out and "JS・VBA の関数 5 本" in out and f"Total L{at('Public Function')}-" in out, out
+    assert "Total L" not in ps.outline(EMBED, "e.py", max_chars=len(out) - 1)
+
+
+def test_code_defs_reads_every_kind_of_file():
+    """.py（中の関数・文字列の中の JS も）・.gs・.html・.bas の関数を、同じ形で並べる（番地の一覧と名前での読み出しの元）。"""
+    got = lambda rel, text: [(d.qual, d.start, d.end) for d in ps.code_defs(rel, text)]
+    assert got("a.py", "def f():\n    def g():\n        return 1\n    return g()\n") == [("f", 1, 4), ("f.g", 2, 3)]
+    js = "function go(a) {\n  return a;\n}\n"
+    assert got("a.gs", js) == [("go", 1, 3)] and got("a.html", "<script>\n" + js + "</script>\n") == [("go", 2, 4)]
+    assert got("a.bas", "Sub Run()\n  x = 1\nEnd Sub\n") == [("Run", 1, 3)]
+    long = "function go(a) {\n" + "  a += 1;\n" * 8 + "}\n"
+    assert got("b.py", 'S = """\n' + long + '"""\n') == [("go", 2, 11)] and got("memo.md", js) == [] and got("bad.py", "def (") == []
+
+
+def test_symbol_edits_reach_inside_strings(tmp_path):
+    a, b = ps.def_char_span(EMBED, "Total")
+    assert EMBED[a:b].startswith("Public Function Total") and EMBED[a:b].endswith("End Function\n")
+    new, note = ps.apply_symbol_edit(EMBED, {"symbol": "paint", "body": "function paint(a) {\n  return a;\n}"})
+    assert "function paint(a) {\n  return a;\n}\n\nwindow.go" in new and "文字列の中の JS" in note
+    new, _ = ps.apply_symbol_edit(EMBED, {"after": "Main_Go", "body": "Sub Two()\nEnd Sub"})
+    assert "End Sub\n\nSub Two()\nEnd Sub\n\nPublic Function" in new
+    new, _ = ps.apply_symbol_edit(EMBED, {"symbol": "Main_Go", "delete": True})
+    assert "Main_Go" not in new and '"""\nPublic Function Total' in new
+    for bad in ({"symbol": "paint", "body": "function paint(a) {"}, {"symbol": "paint", "body": "function paint(a) {\n  // 以下同じ\n}"},
+                {"symbol": "pain", "body": "x"}):
+        with pytest.raises(ps.SymbolEditError):
+            ps.apply_symbol_edit(EMBED, bad)
+    (tmp_path / "e.py").write_text(EMBED, encoding="utf-8")
+    out, errs, _ = ps.expand_edits([{"file": "b.py", "after": "g", "from": "e.py:Total"}], tmp_path)
+    assert not errs and out[0]["body"].startswith("Public Function Total")
 
 
 def test_undefined_names_reports_only_new_ones():
@@ -394,3 +512,63 @@ def test_undefined_names_reports_only_new_ones():
     new = "import os\n\n\ndef f():\n    return os.sep + missing_name\n"
     assert ps.undefined_names(old, new) == ["L5 f(): 未定義変数 'missing_name'"]
     assert ps.undefined_names(old, old) == []
+
+
+LOOSE = '''class A:
+    def f(self, x):
+        if x > 1:  # 大きい（全角）
+            y = foo(x,  1)
+
+            return y
+        return 0
+'''
+
+
+def _loose(old, new, seg=LOOSE):
+    hit = ps.loose_match(seg, old, new)
+    return None if hit is None else (seg[:hit[0]] + hit[2] + seg[hit[1]:], hit[3])
+
+
+def test_loose_match_fits_indent_spaces_width_and_line_numbers():
+    """写し違いを合わせて当てる。変えていない行は元の字のまま残す（全角の（）や 2 つ空きを書き換えない）。"""
+    want = LOOSE.replace("            return y", "            z = 1\n            return y")
+    old = "def f(self, x):\n    if x > 1:  # 大きい(全角)\n        y = foo(x, 1)\n\n        return y"
+    got, what = _loose(old, old.replace("        return y", "        z = 1\n        return y"))
+    assert got == want and "字下げ" in what, got
+    got, what = _loose("L3:         if x > 1:  # 大きい（全角）\nL4:             y = foo(x,  1)",
+                       "L3:         if x > 2:  # 大きい（全角）\nL4:             y = foo(x,  1)")
+    assert got == LOOSE.replace("x > 1", "x > 2") and "行番号" in what, got
+
+
+def test_loose_match_refuses_when_it_cannot_be_sure():
+    twice = LOOSE + LOOSE.replace("class A", "class B")
+    old = "if x > 1:  # 大きい(全角)\n    y = foo(x, 1)"
+    assert _loose(old, old.replace("1)", "2)"), twice) is None                    # 2 か所に当たる
+    assert _loose("y=foo(x, 1)", "y=foo(x, 2)") is None                           # 短い文は、たまたま当たる
+    assert _loose("if x > 1:  # 大きい(全角)\n    y = foo(x, 1)\n    return y", "") is None      # 行の並びが違う
+    add = "return y\n    return 0\n\n\ndef g():\n    return 1"
+    assert _loose("y = foo(x, 1)\n\n        return y\n    return 0", "y = foo(x, 1)\n\n        " + add) is None  # 足す def がどこの物か
+
+
+def test_near_text_shows_the_real_lines():
+    out = ps.near_text(LOOSE, "if x > 1:  # 大きい\n    y = foo(x, 9)\n\n    return y")
+    assert out.splitlines()[0] == "    L3:         if x > 1:  # 大きい（全角）" and "L4:             y = foo(x,  1)" in out, out
+    assert ps.near_text(LOOSE, "まったく関わりの無い文がここにある") == ""
+
+
+def test_add_missing_imports_no_trailing_newline():
+    orig = "import os\ndef f():\n    return 1"
+    new = "import os\ndef f():\n    return sys.version"
+    fixed, added = ps.add_missing_imports(orig, new)
+    assert added == ["import sys"]
+    compile(fixed, "<test>", "exec")
+    # 構文が壊れている入力でも落ちずにそのまま返す
+    assert ps.add_missing_imports("def f(:", "def f(:") == ("def f(:", [])
+
+
+def test_undefined_names_fast_skip_and_dropped_top():
+    base = "CONST_A = 10\ndef keep():\n    return CONST_A\ndef edit_me():\n    return 1\n"
+    # 未変更関数はスキップしつつ、変更関数の未定義を拾う
+    assert ps.undefined_names(base, base.replace("return 1", "return missing_var")) == ["L5 edit_me(): 未定義変数 'missing_var'"]
+    # トップレベル定数を消したときは、未変更関数でも新たに未定義になったことを検知する
+    assert ps.undefined_names(base, base.replace("CONST_A = 10\n", "")) == ["L2 keep(): 未定義変数 'CONST_A'"]

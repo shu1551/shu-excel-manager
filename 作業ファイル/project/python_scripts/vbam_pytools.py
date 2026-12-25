@@ -2,15 +2,17 @@
 
 - inspect: 読む所（関数名・file.py:L10-L40）を並べて 1 回で取る（定義・呼び元・関連テスト）。py_inspect の中身。
 - prefetch: 頼みの文に出た関数の定義・中で呼ぶ関数・当たる試験の 1 本を先に差し込む（excel_hooks から呼ぶ）。
-  関数の名前が出ない頼み（「子の窓が閉じないのを直して」）には、直す所の候補を出す（vbam_locate・2026-12-24）。
-- loose_match / near_text / take_pending: py_fix の撃ち直しを減らす（写し違いを合わせる・実物を返す・外れた物だけ送り直す）。
+  関数の名前が出ない頼み（「子の窓が閉じないのを直して」）には、直す所の候補を出す（py_locate・2026-12-24）。
+- keep_pending / take_pending: 外れた物だけ送り直す（写し違いを合わせる loose_match・実物を返す near_text は py_symbols）。
 - log_fixed / fix_stats: 直しの結末と秒を残し、stats --fix で遅い所を見る。
 - mark / since_ask: 頼みの印（.py_turns.jsonl）と、頼みからの秒数。
 - review_note: 直した関数の呼び元を挙げる（公開の前の見直しの材料）。
 - publish_now: 全部の試験を通してから公開する（止まったら公開しない）。publish_start / publish_note は前の裏の公開の名残り。
+- look / fix: MCP の窓口 py_inspect / py_fix の中身（サーバーは受け渡しだけ＝ここの直しは、起こし直さずに効く）。
+- Hand: 道具を手で読んだ・直したときの後半（py_hand）に貸す手。
 """
 import ast
-import difflib
+import contextlib
 import json
 import os
 import re
@@ -18,17 +20,16 @@ import subprocess
 import sys
 import tempfile
 import time
-import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LOG = HERE / ".py_turns.jsonl"
 BG = Path(tempfile.gettempdir()) / "excel_manager_publish_bg.json"
 CI = Path(tempfile.gettempdir()) / "excel_manager_ci_bg.json"   # push した版の CI の結果（裏の見張りが書く）
-LIMIT = 3000          # 先回りの定義の上限
-GUESS_LIMIT = 9000    # 名前の出ない頼みで、候補と定義をまとめて差し込む上限
+LIMIT = 8000          # 先回りの定義の上限（フックが足せるのは 1 万字まで。3000 では名指しの関数が切れ、読み直しになった）
+GUESS_LIMIT = 8400    # 名前の出ない頼みで、候補と定義をまとめて差し込む上限
 SAMPLE_LIMIT = 1200   # 当たる試験の 1 本の上限
-MAX_DEF_LINES = 60
+MAX_DEF_LINES = 160
 INSPECT_CHARS = 16000  # py_inspect の返事の既定の字数（7500 では途中で切れて読み足しになった・2026-12-11）
 RANGE_CHARS = 30000    # 行の範囲を名指しされたら、ここまでは切らずに返す
 WHOLE_DEF = 30         # 探して当たった関数がこの行数までなら丸ごと返す
@@ -94,12 +95,10 @@ def took_text() -> str:
 
 # ---- 定義を読む ----
 def _defs(text: str):
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        return {}
+    import py_symbols
+    tree = py_symbols.tree_of(text)          # 同じ本文は 1 度だけ読む
     return {n.name: n for n in tree.body
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))} if tree is not None else {}
 
 
 def _render(rel: str, lines: list, node, cap: int = MAX_DEF_LINES, short_doc: bool = True) -> str:
@@ -122,11 +121,65 @@ def _files(root: Path):
     return srcs, tests
 
 
+_READ_MEM: dict = {}
+
+
 def _read(p: Path) -> str:
     try:
-        return p.read_text(encoding="utf-8-sig", errors="replace")
+        st = p.stat()
     except OSError:
         return ""
+    sig = (st.st_mtime_ns, st.st_size)
+    hit = _READ_MEM.get(p)
+    if hit and hit[0] == sig:
+        return hit[1]
+    try:
+        text = p.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+    if len(_READ_MEM) >= 256:
+        _READ_MEM.clear()
+    _READ_MEM[p] = (sig, text)
+    return text
+
+
+# 道具のフォルダの外で読んでよい物（同じ作業の文書・コード）と、名前で断る物（鍵の類）
+_DOC_EXT = {".py", ".md", ".txt", ".json", ".js", ".gs", ".html", ".css", ".bas", ".cls", ".frm", ".vba", ".ps1", ".bat",
+            ".yml", ".yaml", ".toml", ".ini", ".csv", ".tsv"}
+_SECRET = re.compile(r"credential|secret|token|passw|\.env|合言葉", re.I)
+
+
+def _file_of(spec: str, root: Path):
+    """名指しのファイル。道具のフォルダの中の物か、同じ作業のフォルダ（.git・.claude・CLAUDE.md のある所）の文書・コード。無ければ None。
+
+    手で読まれた 681 回のうち 93 回は、手引き・公開の台本・試しの台本など外の物も一緒に読むためだった（2026-12-25）。
+    """
+    top = Path(root).resolve()
+    base = next((q for q in [top, *list(top.parents)[:4]]
+                 if any((q / n).exists() for n in (".git", ".claude", "CLAUDE.md"))), top)
+    for p in ([Path(spec)] if Path(spec).is_absolute() else [top / spec, top.parent / spec, base / spec]):
+        try:
+            p = p.resolve()
+            if p.is_file() and (top in p.parents or (base in p.parents and p.suffix.lower() in _DOC_EXT
+                                                     and not _SECRET.search(p.name))):
+                return p
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _read_any(p: Path) -> str:
+    """文書・コードの本文（UTF-8 で読めなければ CP932＝.bas など）。"""
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        return ""
+    for enc in ("utf-8-sig", "cp932"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "replace")
 
 
 def _test_hits(tests, names):
@@ -191,9 +244,10 @@ _FIX_TALK = re.compile(r"直|修正|不具合|バグ|おかし|動かな|動か�
                        r"出な|消え|ずれ|違う|違って|エラー|対応|見直|鍛え|減ら|なくし|無くし|やめ|待たされ|反応し|効かな|残っ|閉じな|開かな")
 # コマンドの名前だけが出た頼み（「tidy で直して」は道具を使う話・「tidy で列幅がおかしい」「tidy を速くして」は道具を直す話）
 _TROUBLE = re.compile(r"おかし|不具合|バグ|エラー|落ち|壊|止ま|遅|速く|早く|ない|なく|消え|ずれ|違|残っ|待たされ|足し|追加|増や|減ら|改")
-_APP_NOTE = re.compile(r"<(?:side-sessions-event|task-notification|ci-monitor-event)\b|quoted child output")
+_USE_TALK = re.compile(r"聞かせて|教えて|とは|説明して|使い方|どういう")      # 道具の話でも、直す頼みではない言い方
+_APP_NOTE = re.compile(r"<(?:side-sessions-event|task-notification|ci-monitor-event|agent-message|teammate-message)\b"
+                       r"|\[SYSTEM NOTIFICATION|quoted child output")
 DEV_SEC = 45 * 60             # この会話で道具を触ってから、この長さは「道具の話の続き」と見る
-SURE = 0.2                    # 候補を出す確かさの下限（過去の直し 167 件: 0.2 で 9 割の頼みに出て、85% が当たり）
 
 
 def in_tool_work(log: Path = LOG, now: float = None) -> bool:
@@ -201,47 +255,29 @@ def in_tool_work(log: Path = LOG, now: float = None) -> bool:
     now, mine = time.time() if now is None else now, sid()
     if not mine:
         return False
-    return any(r.get("sid") == mine and r.get("kind") in ("inspect", "fix") and now - float(r["ts"]) < DEV_SEC
+    return any(r.get("sid") == mine and r.get("kind") in ("inspect", "fix", "read", "hand") and now - float(r["ts"]) < DEV_SEC
                for r in read_marks(log, 1, tail=65536))
 
 
-def guess(prompt: str, root: Path = HERE, log: Path = LOG) -> str:
-    """関数の名前が出ない「直して」の頼みに、直す所の候補を出す（道具の話でない・確かでないなら ""）。"""
-    if len(prompt) > 600 or not _FIX_TALK.search(prompt):
+def guess(prompt: str, root: Path = HERE, log: Path = LOG, talk: str = "") -> str:
+    """関数の名前が出ない「直して」の頼みに、直す所の候補を出す（道具の話でない・見当が付かないなら ""）。talk は会話の記録。"""
+    if len(prompt) > 600 or not _FIX_TALK.search(prompt) or _USE_TALK.search(prompt):
         return ""
-    import vbam_locate as loc
+    import py_locate as loc
     if not (_TOOL_TALK.search(prompt) or (_TROUBLE.search(prompt) and loc.names_command(prompt, root)) or in_tool_work(log)):
         return ""
-    if not loc.is_ready(root):
-        loc.refresh_in_background(root)      # 初めての 1 回は作るだけ（頼みを待たせない）。次から出る
-        return ""
-    res = loc.candidates(prompt, root)
-    if not res["hits"] or res["sure"] < SURE:
-        return ""
-    out = ("[先回り] 直す所の候補（頼みの言葉と前の直しからの見当。違っていれば気にしなくてよい）\n" + loc.show(res, root, 5)
-           + "\n下の定義に直す所があれば、読み直さずに py_fix でよい（呼び元が変わる直し・足りない所だけ py_inspect）。\n")
-    return out + _bodies(res["hits"][:3], root, GUESS_LIMIT - len(out))
+    return loc.guess(prompt, root, GUESS_LIMIT, talk)
 
 
-def _bodies(hits: list, root: Path, room: int) -> str:
-    """候補の定義そのもの（名前だけ出すと py_inspect の往復が 1 回増える）。収まらない物は載せない。"""
-    out = ""
-    for h in hits:
-        text = _read(root / h["file"])
-        node = _defs(text).get(h["name"])
-        if node is None:
-            continue
-        block = _render(h["file"], text.splitlines(), node) + "\n"
-        if len(out) + len(block) <= room:
-            out += block
-    return out
-
-
-def prefetch(prompt: str, root: Path = HERE) -> str:
+def prefetch(prompt: str, root: Path = HERE, talk: str = "") -> str:
     """頼みの文に出た関数の定義・中で呼ぶ関数・関連テスト・当たる試験の 1 本。名前が出なければ直す所の候補（どちらも無ければ ""）。"""
     if not prompt or not root.is_dir() or about_other_tool(prompt, root) or _APP_NOTE.search(prompt):
         return ""
-    return _named(prompt, root) or guess(prompt, root)
+    got = _named(prompt, root) or guess(prompt, root, talk=talk)
+    if got or (len(prompt) <= 600 and _FIX_TALK.search(prompt) and _TOOL_TALK.search(prompt) and not _USE_TALK.search(prompt)):
+        import py_hand
+        got = py_hand.plan_line(read_marks(LOG, 14, 400_000)) + ("\n" + got if got else "")
+    return got
 
 
 def _named(prompt: str, root: Path) -> str:
@@ -283,7 +319,7 @@ def _named(prompt: str, root: Path) -> str:
     if not picked:
         return ""
     out = ("[先回り] 頼みの文に出た関数の定義（py_inspect と同じ中身）。"
-           "直す前に、足りない所（呼び元・試験）は py_inspect で読む。\n")
+           "足りない所があれば、全部並べて py_inspect 1 回。足りていれば読まずに py_fix。\n")
     skipped = []
     for rel, lines, node, cap in picked:
         block = _render(rel, lines, node, cap) + "\n"
@@ -306,6 +342,9 @@ def _named(prompt: str, root: Path) -> str:
         out += f"... (上限 {LIMIT} 字のため省略: {'・'.join(skipped)}。要るなら py_inspect で読む)\n"
     names = [n.name for _, _, n, _ in picked]
     hits = _test_hits(tests, names)
+    rel, lines, node, _ = picked[0]                   # 頼みの名指しの関数を、本当に使っている試験を先に
+    sure = set(_who_uses(root / rel, "\n".join(lines) + "\n", node, root, srcs, tests)[1])
+    hits = [h for h in hits if f"{h[0].name}:{h[2].group(1)}" in sure] or hits
     if hits:
         out += "関連テスト: " + ", ".join(f"{h[0].name}:{h[2].group(1)}" for h in hits[:8]) + "\n"
     return out + _test_sample(hits, picked[0][0], picked[0][2].name)
@@ -323,6 +362,22 @@ def _regex(target: str):
         return re.compile(re.escape(m.group(1)), flags)
 
 
+def _fast_defs(p: Path, text: str) -> list:
+    """検索で当たった行の持ち主（関数）を引く。索引に今の版があれば大きなファイルを ast にし直さない。"""
+    import types
+    import py_symbols
+    if p.suffix.lower() == ".py":
+        try:
+            import py_hand
+            st = p.stat()
+            ent = py_hand.index(p.parent, [], budget=0).get(p.name)
+            if ent and ent.get("sig") == [st.st_mtime_ns, st.st_size]:
+                return [types.SimpleNamespace(start=x[0], end=x[1], qual=x[2]) for x in ent["defs"]]
+        except Exception:
+            pass
+    return py_symbols.code_defs(p.name, text)
+
+
 def _search(rx, pool, budget: int):
     """コードを探して、当たりを「どの関数の中か」ごとに前後の行つきで返す（探してから読み直す往復を消す・2026-12-11）。
 
@@ -330,18 +385,22 @@ def _search(rx, pool, budget: int):
     返すのは (当たった行の数, 文)。当たった行は「L12>」、前後の行は「L12:」。
     """
     import py_symbols
-    total, used, blocks, rest = 0, 0, [], []
+    fast_rx = None if re.search(r"\\[AZ]|\(\?", rx.pattern) else re.compile(rx.pattern, rx.flags | re.MULTILINE)
+    got = []
     for p in pool:
         text = _read(p)
+        if not text or (fast_rx is not None and not fast_rx.search(text)):
+            continue
         lines = text.splitlines()
         hits = [i for i, ln in enumerate(lines, 1) if rx.search(ln)]
-        if not hits:
-            continue
-        total += len(hits)
-        try:
-            defs = py_symbols.all_defs(ast.parse(text))
-        except SyntaxError:
-            defs = []
+        if hits:
+            got.append((p, text, lines, hits))
+    total, used, blocks, rest = sum(len(hits) for *_, hits in got), 0, [], []
+    if total > py_symbols.MANY_HITS:
+        return total, py_symbols.hit_lines([(p.name, text, lines, hits) for p, text, lines, hits in got], total, budget)
+    for p, text, lines, hits in got:
+        # 文字列の中の JS・VBA の関数も持ち主に数える（_JS という定数の中、では読み直しになる・2026-12-25）
+        defs = _fast_defs(p, text)
         groups = {}  # 関数の始まりの行（関数の外は 0）→ (関数, 当たった行)
         for h in hits:
             owner = None
@@ -379,134 +438,8 @@ def _search(rx, pool, budget: int):
     return total, "\n".join(blocks)
 
 
-# ---- 撃ち直しを減らす（直す前の文のずれを道具が合わせる・外れた物だけ送り直す・2026-12-24） ----
-_LNO = re.compile(r"^L\d+[:>] ?")
+# ---- 外れた物だけ送り直す（2026-12-24） ----
 PENDING_SEC = 3600            # 外れた頼みを覚えておく長さ
-
-
-def _no_numbers(text: str) -> str:
-    """py_inspect の返事を行番号（L12: ）ごと写した文なら、番号を外す（中身のある行の全部に付いているときだけ）。"""
-    ls = text.split("\n")
-    if any(ln.strip() for ln in ls) and all(_LNO.match(ln) for ln in ls if ln.strip()):
-        return "\n".join(_LNO.sub("", ln, count=1) for ln in ls)
-    return text
-
-
-def _squeeze(text: str):
-    """空白・改行を除き、全角半角をそろえた字の並びと、その字の元の位置。"""
-    out, pos = [], []
-    for i, ch in enumerate(text):
-        if ch.isspace():
-            continue
-        if ch < "\x80":                                  # 半角の字はそのまま（大きなファイルを 1 字ずつ見るので近道）
-            out.append(ch)
-            pos.append(i)
-            continue
-        for c in unicodedata.normalize("NFKC", ch):
-            if not c.isspace():
-                out.append(c)
-                pos.append(i)
-    return "".join(out), pos
-
-
-def _lead(line: str) -> str:
-    return line[:len(line) - len(line.lstrip(" \t"))]
-
-
-_TOP_LINE = re.compile(r"(?:async )?def |class |@|import |from |_?[A-Z][A-Z0-9_]* *=")
-
-
-def _trim(text: str):
-    """(前後の空行を落とした行, 前の空行の数, 後ろの空行の数)。"""
-    ls = text.split("\n") if text.strip() else []
-    n = len(ls)
-    s = next((i for i, x in enumerate(ls) if x.strip()), 0)
-    e = next((i for i in range(n, 0, -1) if ls[i - 1].strip()), 0)
-    return ls[s:e], s, n - e
-
-
-def loose_match(seg: str, old: str, new: str):
-    """直す前の文が字面では当たらないとき、行番号・字下げ・空白・全角半角のずれだけなら、道具が合わせて当てる。
-
-    当たる所が 1 つに決まり、行の並びも同じときだけ (始め, 終わり, 書く文, 何を合わせたか) を返す。決まらなければ None。
-    頼みの前後で変わっていない行は、元の字のまま残す（写し間違いの空白や全角を、直しと一緒に書き込まない）。
-    """
-    o, n = _no_numbers(old), _no_numbers(new)
-    if o != old and o.strip() and seg.count(o) == 1:
-        k = seg.index(o)
-        return k, k + len(o), n, "行番号を外した"
-    want, _ = _squeeze(o)
-    if len(want) < 12:                                    # 短い文は、たまたま当たる
-        return None
-    have, pos = _squeeze(seg)
-    k = have.find(want)
-    if k < 0 or have.find(want, k + 1) >= 0:
-        return None
-    a = seg.rfind("\n", 0, pos[k]) + 1
-    if seg[a:pos[k]].strip():                             # 行の途中から始まる文は、字下げを合わせようがない
-        return None
-    b = pos[k + len(want) - 1] + 1
-    end = seg.find("\n", b)
-    end = len(seg) if end < 0 else end
-    if seg[b:end].strip():
-        return None
-    ol, head, tail = _trim(o)
-    nl, head2, tail2 = _trim(n)
-    if nl and (head, tail) != (head2, tail2):
-        return None                                       # 前後の空行も直す頼みは、どこまでが直す所か決められない
-    al = seg[a:end].split("\n")
-    if len(al) != len(ol) or any(_squeeze(x)[0] != _squeeze(y)[0] for x, y in zip(al, ol)):
-        return None                                       # 行の切り方が違う
-    gaps = [(len(_lead(x)) - len(_lead(y)), i) for i, (x, y) in enumerate(zip(al, ol)) if x.strip()]
-    rest = {g for g, i in gaps if i > 0}
-    first = gaps[0][0]
-    shift = rest.pop() if rest else first
-    if rest or shift not in (0, first):
-        return None                                       # 字下げのずれ方が行ごとに違う（1 行目だけ落とした写しは受ける）
-    if shift > 0 and any(_TOP_LINE.match(x) and x not in ol for x in nl):
-        return None                                       # 足す def が関数の中の物か外の物か決められない
-    ind = "\t" if any(_lead(x).startswith("\t") for x in al) else " "
-
-    def move(line: str, by: int) -> str:
-        if not line.strip():
-            return ""
-        lead = _lead(line)
-        return (lead + ind * by if by >= 0 else lead[:max(0, len(lead) + by)]) + line[len(lead):].rstrip()
-
-    out = []
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ol, nl, autojunk=False).get_opcodes():
-        out += al[i1:i2] if tag == "equal" else [move(x, first if j == 0 else shift) for j, x in enumerate(nl[j1:j2], j1)]
-    if not nl:
-        end = min(len(seg), end + 1)                      # 丸ごと消すなら行ごと
-    what = "字下げ" if (first or shift) else "空白か全角半角"
-    return a, end, "\n".join(out), f"{what}のずれを合わせた"
-
-
-def near_text(text: str, old: str, limit: int = 14) -> str:
-    """直す前の文に一番近い所の実物（行番号つき）。送り直す前に読みに行かなくて済むように。"""
-    ls = text.split("\n")
-    want = [_squeeze(x)[0] for x in _no_numbers(old).strip("\n").split("\n")]
-    if not any(want):
-        return ""
-    keys = [_squeeze(x)[0] for x in ls]
-    pool = {k for k in keys if len(k) >= 4}
-    votes: dict = {}                                      # 始まりの行 → 当たり具合
-    for j, w in enumerate(want):
-        if len(w) >= 6 and w in pool:
-            for i, key in enumerate(keys):
-                if key == w:
-                    votes[i - j] = votes.get(i - j, 0) + 1
-    for w in sorted({w for w in want if len(w) >= 6 and w not in pool}, key=len, reverse=True)[:3]:
-        same = [k for k in pool if abs(len(k) - len(w)) <= max(8, len(w) // 2)]
-        for near in difflib.get_close_matches(w, same, n=1, cutoff=0.6):
-            d = keys.index(near) - want.index(w)
-            votes[d] = votes.get(d, 0) + 0.8
-    if not votes:
-        return ""
-    at = max(votes, key=lambda d: (votes[d], -d))
-    s = max(0, at)
-    e = min(len(ls), at + min(limit, len(want) + 1))
-    return "\n".join(f"    L{i + 1}: {ls[i][:200]}" for i in range(s, max(e, s + 1)))
 
 
 def keep_pending(path: Path, edits: list) -> None:
@@ -521,9 +454,10 @@ def keep_pending(path: Path, edits: list) -> None:
 def take_pending(path: Path, edits: list):
     """{"redo": 番号, …} が混ざっていれば、覚えておいた頼みのその番号だけを差し替えた並びを返す → (並び, 使えない理由)。
 
-    差し替えは、old・symbol などの直し方が書いてあれば丸ごと（file は省ける）、無ければ書いてある所だけ。
+    直す所（old など）と直した文（new など）の片方だけを書けば、もう片方は前のまま。両方なら丸ごと差し替え（file は省ける）。
     {"redo": 番号, "drop": true} はその 1 本をやめる。redo の無い物は後ろに足す。
     """
+    import py_symbols
     if not any(isinstance(e, dict) and e.get("redo") for e in edits):
         return edits, ""
     try:
@@ -549,32 +483,11 @@ def take_pending(path: Path, edits: list):
         if e.get("drop"):
             base[k - 1] = None
             continue
-        put = {x: v for x, v in e.items() if x != "redo"}
-        whole = any(x in put for x in ("old", "symbol", "after", "before", "content"))
-        base[k - 1] = {"file": old.get("file") or old.get("path"), **put} if whole else {**old, **put}
+        base[k - 1] = py_symbols.merge_redo(old, {x: v for x, v in e.items() if x != "redo"})
     return [e for e in base if e is not None] + extra, ""
 
 
 # ---- py_inspect ----
-def _by_words(text: str, root: Path, per: int) -> str:
-    """定義も本文の一致も無い言葉（普段の言い方の頼み）→ 直す所の候補と、一番上の定義。"""
-    import vbam_locate as loc
-    try:
-        loc.refresh(root)
-        res = loc.candidates(text, root)
-    except Exception as e:                   # 索引が作れなくても、読む道具は止めない
-        return f"## {text}\n（定義も本文の一致もなし。候補も出せませんでした: {type(e).__name__}）"
-    if not res["hits"]:
-        return f"## {text}\n（定義なし。本文を探しました: 0 件）"
-    out = f"## {text}\n（定義も本文の一致もなし。言葉と前の直しから当てた候補・確かさ {res['sure']}）\n" + loc.show(res, root)
-    h = res["hits"][0]
-    body = _read(root / h["file"])
-    node = _defs(body).get(h["name"])
-    if node is not None and res["sure"] >= SURE:
-        out += "\n" + _render(h["file"], body.splitlines(), node, cap=max(40, min(120, (per - 1500) // 60)))
-    return out
-
-
 def _head_of(body: str, at: int):
     """def 名前( の次の位置 → (引数の並び, 説明の 1 行目)。"""
     depth, k = 1, at
@@ -585,33 +498,68 @@ def _head_of(body: str, at: int):
     return " ".join(body[at:k - 1].split()), (m.group(1).strip().strip("\"'").strip()[:60] if m else "")
 
 
-def _callees(text: str, node, rel: str, srcs, limit: int = 12) -> list:
-    """関数の中で呼ぶ、この道具の関数（番地・引数・説明の 1 行目）。続けて読みに行く往復を減らす。"""
-    names: list = []
-    for c in ast.walk(node):
-        if isinstance(c, ast.Call):
-            f = c.func
-            nm = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else ""
-            if len(nm) >= 4 and nm not in names and nm != getattr(node, "name", ""):
-                names.append(nm)
-    if not names:
-        return []
-    rx = re.compile(r"^(?:async )?def (" + "|".join(map(re.escape, names)) + r")\(", re.M)
-    found: dict = {}
-    for p in [None] + [q for q in srcs if q.name != rel]:
-        left = [n for n in names if n not in found]
-        if not left:
-            break
-        body = text if p is None else _read(p)
-        if not any(f"def {n}(" in body for n in left):
+def _head_rx(name: str):
+    """行の頭（字下げは問わない）の def・class。これが無いファイルは ast にするまでもない。"""
+    return re.compile(rf"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+{re.escape(name)}\b", re.M)
+
+
+def _find(name: str, pool: list):
+    """名前の定義を探す → (ファイル, 本文, ast の節か py_symbols.Inner)。無ければ None。
+
+    直下の def・クラスのメソッド → 名前だけで 1 つに決まる中の def → 文字列の中の JS・VBA の関数、の順。
+    """
+    import py_symbols
+    cls, _, last = name.rpartition(".")
+    rx, nested = _head_rx(last), None
+    for p in pool:
+        text = _read(p)
+        if not rx.search(text):
             continue
-        for m in rx.finditer(body):
-            if m.group(1) in left and m.group(1) not in found:
-                args, doc = _head_of(body, m.end())
-                found[m.group(1)] = (f"{p.name if p else rel}:L{body.count(chr(10), 0, m.start()) + 1} {m.group(1)}"
-                                     f"({args[:60]}{'…' if len(args) > 60 else ''})" + (f" — {doc}" if doc else ""))
-    rows = [found[n] for n in names if n in found]
-    return rows[:limit] + ([f"…ほか {len(rows) - limit} 本"] if len(rows) > limit else [])
+        node = _defs(text).get(cls or last)
+        if node is not None and cls:
+            node = next((n for n in getattr(node, "body", []) if getattr(n, "name", None) == last), None)
+        if node is not None:
+            return p, text, node
+        try:
+            nested = nested or (p, text, py_symbols.find_def(py_symbols.tree_of(text), name).node)
+        except (py_symbols.SymbolEditError, AttributeError, TypeError):
+            continue
+    if nested or cls:
+        return nested
+    for p in pool:
+        text = _read(p)
+        if last in text:
+            d = next((d for d in py_symbols.inner_defs(text) if d.qual == last), None)
+            if d is not None:
+                return p, text, d
+    return None
+
+
+def _inner_section(p: Path, text: str, d, srcs: list, tests: list, per: int) -> str:
+    """文字列の中の JS・VBA の関数 1 つ: 本文・使っている所・中で呼ぶ同じファイルの関数・関連テスト（2026-12-25）。"""
+    import py_symbols
+    lines = text.splitlines()
+    end = min(d.end, d.start + max(160, (per - 400) // 50) - 1)
+    sec = (f"### {p.name}:L{d.start}-L{d.end} ({d.qual}・文字列の中の {d.kind})\n"
+           + "\n".join(f"L{i}: {lines[i - 1]}" for i in range(d.start, end + 1)))
+    if end < d.end:
+        sec += f"\n... (続きは {p.name}:L{end + 1}-L{d.end})"
+    rx = re.compile(r"(?<![\w$])" + re.escape(d.qual) + r"(?![\w$])")
+    users = []
+    for q in srcs:
+        body = _read(q)
+        if d.qual in body:
+            users += [f"{q.name}:L{i}: {ln.strip()[:140]}" for i, ln in enumerate(body.splitlines(), 1)
+                      if rx.search(ln) and not (q == p and d.start <= i <= d.end)]
+    if users:
+        sec += "\n使っている所: \n" + "\n".join(users[:10]) + (f"\n…ほか {len(users) - 10} か所" if len(users) > 10 else "")
+    called = set(re.findall(r"([\w$]{3,})\s*\(", "\n".join(lines[d.start:d.end])))
+    used = [f"{p.name}:L{x.start}-{x.end} {x.qual}" for x in py_symbols.inner_defs(text)
+            if x.qual in called and not (d.start <= x.start <= d.end)]
+    if used:
+        sec += "\n中で呼ぶ関数: " + "、".join(used[:15]) + (f" ほか {len(used) - 15} 本" if len(used) > 15 else "")
+    th = _test_hits(tests, [d.qual])
+    return sec + ("\n関連テスト: " + ", ".join(f"{h[0].name}:{h[2].group(1)}" for h in th[:8]) if th else "")
 
 
 def inspect(*args, **kwargs):
@@ -621,10 +569,39 @@ def inspect(*args, **kwargs):
     return out if "PYTEST_CURRENT_TEST" in os.environ else out + "\n" + py_symbols.SHORT_FORMS
 
 
+def _def_at(text: str, node):
+    """読んだ所の定義（関数・クラスでなければ None）。"""
+    import py_symbols
+    name = getattr(node, "name", "")
+    return next((x for x in py_symbols.all_defs(py_symbols.tree_of(text)) if x.node.name == name and x.node.lineno == node.lineno), None) if name else None
+
+
+def _who_uses(p: Path, text: str, node, root: Path, srcs: list, tests: list) -> tuple[list, list]:
+    """(呼び元の行, 関連テストの名前)。関数は ast で引く（同じ名前の別物を並べない）。直に使う試験が無ければ、前に通った試験の覚えから。"""
+    import py_symbols
+    d = _def_at(text, node)
+    if d is not None and not d.is_class and not d.in_func and p.parent == root:
+        callers, th = py_symbols.used_by(root, p.name, d.qual)
+        if not th:
+            import vbam_testpick
+            key = vbam_testpick._key_of(p.name, d.qual)
+            th = [t.replace("::", ":") for _, t in sorted((len(ks), t) for t, (_, ks) in vbam_testpick.load_map(root / vbam_testpick.MAP_FILE.name).items() if key in ks)[:8]]
+        return callers, th
+    word = getattr(node, "name", "") or next((t.id for t in getattr(node, "targets", [getattr(node, "target", None)]) if isinstance(t, ast.Name)), "")
+    if not word:
+        return [], []
+    pat, rows = re.compile(r"(?<![\w.])" + re.escape(word) + r"\b"), []
+    for q in ([p] if d is not None and d.in_func else srcs):
+        rows += [f"{q.name}:L{i}: {ln.strip()[:140]}" for i, ln in enumerate(_read(q).splitlines(), 1)
+                 if pat.search(ln) and not ln.lstrip().startswith(("def ", "class ", "#")) and not (q == p and i == node.lineno)]
+    return (rows[:10] + ([f"…ほか {len(rows) - 10} か所"] if len(rows) > 10 else []),
+            [f"{h[0].name}:{h[2].group(1)}" for h in _test_hits(tests, [word])[:9]])
+
+
 def _inspect(targets, root: Path = HERE, max_chars: int = INSPECT_CHARS) -> str:
     """読む所を並べて 1 回で取る。targets: ["関数名", "Class.method", "モジュール.関数名", "file.py:L10-L40",
-    "file.py:関数名", "/正規表現/"]。定義の無い語はコードを探して返す。本文にも無い日本語は、直す所の候補を返す。"""
-    if isinstance(targets, str) and _regex(targets.strip()):
+    "file.py:関数名", "/正規表現/", "../手引き.md"]。文字列の中の JS・VBA の関数も名前で読める。定義の無い語はコードを探して返す。本文にも無い日本語は、直す所の候補を返す。"""
+    if isinstance(targets, str) and (_regex(targets.strip()) or re.fullmatch(r"[\w.-]+\.\w+:/.+/i?", targets.strip())):
         targets = [targets]
     elif isinstance(targets, str):
         try:
@@ -632,59 +609,56 @@ def _inspect(targets, root: Path = HERE, max_chars: int = INSPECT_CHARS) -> str:
             targets = parsed if isinstance(parsed, list) else [parsed]   # "123" や '"名前"' は 1 件
         except ValueError:
             targets = [t for t in re.split(r"[,\n]", targets) if t.strip()]
+    import py_hand
     srcs, tests = _files(root)
     secs = []
     tl = [str(t).strip() for t in targets if str(t).strip()]
     per = max(600, max_chars // max(1, len(tl)))
-    asked = 0  # 名指しされた行の範囲の字数（既定の上限では切らない。切ると読み足しになる）
+    asked = 0  # 名指しされた行の範囲・関数の字数（既定の上限では切らない。切ると読み足しになる）
     for t in tl:
-        rx = _regex(t)
-        if rx is not None:
-            n_hit, found = _search(rx, srcs + tests, per)
+        m = re.match(r"([\w.-]+\.\w+):(/.+/i?)$", t)             # 「ファイル.py:/語/」＝そのファイルの中だけ探す
+        one = root / m.group(1) if m else None
+        rx = _regex(m.group(2) if m else t)
+        if rx is not None and (one is None or one.is_file()):
+            n_hit, found = _search(rx, [one] if one else srcs + tests, per)
             secs.append(f"## 検索: {t}（{n_hit} 件）\n{found}".rstrip())
             continue
-        p_ol = (root / t).resolve() if t.endswith(".py") and ":" not in t else None
-        if p_ol is not None and p_ol.is_file() and root.resolve() in p_ol.parents:
+        m = re.match(r"^(.+?\.\w{1,5}):L?(\d+)(?:-L?(\d+))?$", t)
+        spec = m.group(1) if m else t if re.fullmatch(r"(?:[A-Za-z]:)?[^:*?\"<>|]+\.\w{1,5}", t) else ""
+        p = _file_of(spec, root) if spec else None
+        if p is not None and not m and p.suffix == ".py":
             # ファイル名だけ → 見取り図（クラス・関数と行の範囲。Serena の get_symbols_overview に学んだ・2026-12-10）
             import py_symbols
-            secs.append(py_symbols.outline(_read(p_ol), t, max_chars=max(600, max_chars // len(tl))))
+            secs.append(py_symbols.outline(_read(p), t, max_chars=max(600, max_chars // len(tl))))
             continue
-        m = re.match(r"^([\w.-]+\.py):L?(\d+)(?:-L?(\d+))?$", t)
-        if m:
-            p = root / m.group(1)
-            if not p.is_file():
-                secs.append(f"## {t}\n（ファイルがありません: {m.group(1)}）")
+        if m or p is not None:
+            if p is None:
+                secs.append(f"## {t}\n（ファイルがありません: {spec}）")
                 continue
-            lines = _read(p).splitlines()
-            a = max(1, int(m.group(2)))
-            b = min(len(lines), int(m.group(3) or a))
+            lines = _read_any(p).splitlines()
+            a = max(1, int(m.group(2))) if m else 1
+            b = min(len(lines), int(m.group(3) or a) if m else len(lines))
             if a > b:
-                secs.append(f"## {t}\n（その行はありません: {m.group(1)} は全 {len(lines)} 行）")
+                secs.append(f"## {t}\n（その行はありません: {spec} は全 {len(lines)} 行）")
                 continue
-            secs.append(f"## {m.group(1)}:L{a}-L{b}（全 {len(lines)} 行）\n"
+            secs.append(f"## {spec}:L{a}-L{b}（全 {len(lines)} 行）\n"
                         + "\n".join(f"L{i}: {lines[i - 1]}" for i in range(a, b + 1)))
-            if m.group(3):
+            if b > a:
                 asked += len(secs[-1])
             continue
         fname, _, name = t.rpartition(":") if ":" in t else ("", "", t)
         head, _, tail = name.partition(".")
         if not fname and tail and (root / f"{head}.py").is_file():
             fname, name = f"{head}.py", tail
-        if fname and not (root / fname).is_file():
+        if (fname and not (root / fname).is_file()) or (spec and re.search(r"[\\/]", spec)):
             # 黙ってほかのファイルを探すと、名前の間違いに気づかないまま別の中身を直す
-            secs.append(f"## {t}\n（ファイルがありません: {fname}）")
+            secs.append(f"## {t}\n（ファイルがありません: {fname or spec}）")
             continue
-        cls, _, meth = name.rpartition(".")
-        hit = None
-        for p in ([root / fname] if fname else srcs + tests):
-            text = _read(p)
-            defs = _defs(text)
-            node = defs.get(cls or meth)
-            if node is not None and cls:
-                node = next((n for n in node.body if getattr(n, "name", None) == meth), None)
-            if node is not None:
-                hit = (p, text, node)
-                break
+        hit = _find(name, [root / fname] if fname else srcs + tests)
+        if hit and not isinstance(hit[2], ast.AST):
+            secs.append(_inner_section(*hit, srcs, tests, per))
+            asked += len(secs[-1])
+            continue
         if not hit:
             # 定義の無い語は、そのまま本文を探して返す（「見つかりません」だけ返すと Grep で探し直しになる）
             pool = [root / fname] if fname else srcs + tests
@@ -693,28 +667,25 @@ def _inspect(targets, root: Path = HERE, max_chars: int = INSPECT_CHARS) -> str:
                 n_hit, found = _search(_regex(f"/{name}/"), pool, per)
             if not fname and re.search(r"[\u3040-\u9fff]", name) and not _search(re.compile(re.escape(name)), srcs, 1)[0]:
                 # 道具の本文に無い日本語＝普段の言い方の頼み。直す所を当てる（試験の本文にだけあるなら、それも添える）
-                secs.append((_by_words(t, root, per) + (f"\n試験の本文の一致: {n_hit} 件\n{found}" if n_hit else ""))[:per + 1500])
+                import py_locate
+                secs.append((py_locate.by_words(t, root, per) + (f"\n試験の本文の一致: {n_hit} 件\n{found}" if n_hit else ""))[:per + 1500])
                 continue
             secs.append(f"## {t}\n（定義なし。本文を探しました: {n_hit} 件）\n{found}".rstrip())
             continue
         p, text, node = hit
         lines = text.splitlines()
         sec = _render(p.name, lines, node, cap=max(160, (per - 400) // 50), short_doc=False)
-        callers = []
-        pat = re.compile(r"\b" + re.escape(meth) + r"\(")
-        for q in srcs:
-            for i, ln in enumerate(_read(q).splitlines(), 1):
-                if pat.search(ln) and not ln.lstrip().startswith(("def ", "#")) and not (q == p and i == node.lineno):
-                    callers.append(f"{q.name}:L{i}: {ln.strip()[:140]}")
+        callers, th = _who_uses(p, text, node, root, srcs, tests)
         if callers:
-            sec += "\n呼び元: \n" + "\n".join(callers[:10]) + (f"\n…ほか {len(callers) - 10} か所" if len(callers) > 10 else "")
-        used = _callees(text, node, p.name, srcs)
+            sec += "\n呼び元: \n" + "\n".join(callers)
+        d = _def_at(text, node)
+        used = py_hand.calls(root, p.name, d.qual) if d is not None and not d.in_func and p.parent == root else []
         if used:
-            sec += "\n中で呼ぶ関数: \n" + "\n".join(used)
-        th = _test_hits(tests, [meth])
+            sec += "\n中で使う物: \n" + "\n".join(used)
         if th:
-            sec += "\n関連テスト: " + ", ".join(f"{h[0].name}:{h[2].group(1)}" for h in th[:8])
+            sec += "\n関連テスト: " + ", ".join(th[:8]) + (f" ほか {len(th) - 8} 本" if len(th) > 8 else "")
         secs.append(sec)
+        asked += len(sec)
     if max_chars == INSPECT_CHARS:
         max_chars = max(max_chars, min(RANGE_CHARS, asked + 2000))
     out, total = [], 0
@@ -728,6 +699,114 @@ def _inspect(targets, root: Path = HERE, max_chars: int = INSPECT_CHARS) -> str:
         out.append(s)
         total += len(s)
     return "\n\n".join(out)
+
+
+# ---- MCP の窓口の中身 ----
+class Hand:
+    """道具を手で読んだ・直したときの後半（py_hand）に貸す手。"""
+    PATS = ("*.py",)
+
+    @staticmethod
+    def mark(kind, **extra):
+        mark(kind, **extra)
+
+    @staticmethod
+    def marks():
+        return read_marks(LOG, 2, 80_000)
+
+    @staticmethod
+    def pick(changes):
+        import vbam_testpick
+        return vbam_testpick.pick(changes)
+
+    @staticmethod
+    def bg():
+        import vbam_testpick
+        vbam_testpick.pretest_start()
+        return vbam_testpick.bg_start()
+
+    @staticmethod
+    def extra(items):
+        return [], []                            # .py のほかに確かめる物は無い（GAS マネージャーは画面の JS を見る）
+
+
+def close_turn() -> None:
+    """頼みの終わりの印。道具を読んだ・直した頼みなら、かかった手数と、2 手で済まなかった理由も残す（stats --fix・次の頼みの初めの 1 行）。"""
+    import py_hand
+    t = py_hand.tally(Hand.marks(), sid()) or {}
+    mark("done", **({"reads": t["reads"], "fixes": t["fixes"], "more": t["why"][:12]} if t.get("reads") or t.get("fixes") else {}))
+
+
+def look(targets, max_chars: int = INSPECT_CHARS) -> str:
+    """窓口 py_inspect の中身。"""
+    import py_hand
+    with contextlib.suppress(OSError):
+        mark("inspect")
+    s = since_ask()
+    return (inspect(targets, max_chars=max_chars) + py_hand.moves_note(Hand.marks(), sid(), "read")
+            + (f"\n[⏱ 頼みから {int(s)} 秒]" if s is not None else "") + publish_note())
+
+
+def fix(edits="", test: str = "", undo: bool = False, publish: str = "", run="", reload_fn=None) -> str:
+    """窓口 py_fix の中身: 直す → 当たる試験 → 試し撃ち（run）→ 公開（publish）を 1 回で。"""
+    import py_hand
+    import vba_manager
+    with contextlib.suppress(OSError):
+        mark("fix")
+    if isinstance(run, str) and run.strip().lower() == "again":
+        run = py_hand.last_run(HERE, sid())
+        if not run:
+            return '[NG] run="again" で撃てる前の試し撃ちがありません（何も書いていません）。run="台本.py 引数" で渡してください。'
+    elif run:
+        py_hand.keep_run(HERE, sid(), run)
+
+    def shoot():
+        ok, shot = run_after(run)
+        with contextlib.suppress(OSError):
+            mark("ran", ok=ok)
+        return ok, shot
+
+    note = publish_note() + ci_note()
+    no_edits = not undo and (edits.strip() in ("", "[]") if isinstance(edits, str) else not edits)
+    if run and no_edits and not test.strip():
+        ok, shot = shoot()
+        if not ok or not publish.strip():
+            return shot + note + ("\n[公開せず] 試し撃ちが通っていないので止めました。" if publish.strip() else "")
+        note = "\n" + shot + note
+    if publish.strip() and no_edits:
+        return note + publish_now(publish.replace('"', ""), [])       # 見直した後の公開だけ（直しは前の py_fix で書いてある）
+    info: dict = {}
+    res = vba_manager.py_fix_core(edits, test=test, undo=undo, root=str(HERE), reload_fn=reload_fn,
+                                  run_tests=vba_manager.run_tool_tests, background=not publish.strip(), info=info)
+    if no_edits:
+        if run and res.startswith("[OK]"):
+            _, shot = shoot()
+            return res + "\n" + shot + note
+        return res + note                        # 試験だけ（直していないので [見直し]・「直しました」は付けない）
+    note += py_hand.moves_note(Hand.marks(), sid(), "fix")
+    if not (info["ok"] if "ok" in info else res.startswith("[OK]")):
+        return res + note + ("\n[公開せず] 直しか試験が通っていないので止めました。" if publish.strip() else "")
+    if undo:
+        return res + note + "\n[結果] 直前の直しを戻しました（公開はしていません）。"
+    review = review_note(res)
+    if run:
+        ok, shot = shoot()
+        review += "\n" + shot
+        if not ok:
+            return res + note + review + "\n[結果] 直しは書いてありますが、試し撃ちが通っていません（公開はしていません）。"
+    if not publish.strip():
+        return (res + note + review + "\n[結果] 直しました（公開はしていません）。"
+                "見直してよければ py_fix(publish=\"題\") を edits なしで撃つと、全部の試験を通してから公開します。")
+    try:
+        lst = json.loads(edits) if isinstance(edits, str) else edits
+        files = [e.get("file", "") for e in lst if isinstance(e, dict)]
+    except ValueError:
+        files = []
+    pub = publish_now(publish.replace('"', ""), files)
+    if not pub.startswith("[OK]"):
+        return res + note + review + "\n" + pub + "\n[公開せず] 直しは書いたままです。"
+    title = publish.strip().splitlines()[0].strip()
+    return res + note + review + "\n" + pub + f"\n[結果] 「{title}」を直して、試験を通して公開しました（push は裏で送っています）。"
 
 
 # ---- 裏の公開 ----
@@ -806,15 +885,19 @@ def run_after(run, root: Path = HERE, timeout: int = 110) -> tuple[bool, str]:
     lines = run if isinstance(run, list) else str(run).splitlines()
     out = []
     for line in [str(x).strip() for x in lines if str(x).strip()]:
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+        rest = line
+        while True:
+            m = re.match(r"""^([A-Za-z_]\w*)=(?:"([^"]*)"|'([^']*)'|(\S*))(?:\s+|$)""", rest)
+            if not m:
+                break
+            env[m.group(1)] = m.group(2) if m.group(2) is not None else m.group(3) if m.group(3) is not None else m.group(4)
+            rest = rest[m.end():]
         try:
-            words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in shlex.split(line, posix=False)]
+            words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in shlex.split(rest, posix=False)]
         except ValueError as e:
             return False, "\n".join(out + [f"[NG] 試し撃ちの書き方が違います（{e}）: {line}"])
-        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-        while words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]):
-            k, v = words.pop(0).split("=", 1)
-            env[k] = v
-        if words and words[0] in ("py", "python"):
+        if words and words[0].lower() in ("py", "py.exe", "python", "python.exe", "python3", "python3.exe"):
             words.pop(0)
         script = next((p for p in (Path(root) / words[0], Path(root).parent / words[0]) if p.is_file()), None) if words else None
         if script is None or script.suffix.lower() != ".py":
@@ -878,8 +961,8 @@ def log_published(msg: str, res: str, root: Path) -> None:
         fns = fixed_since_publish()
         mark("pub", ok=ok, **({"sec": int(m.group(1))} if m else {}))
         if ok and fns:
-            import vbam_locate
-            vbam_locate.remember(msg.strip().splitlines()[0], fns)
+            import py_locate
+            py_locate.remember(msg.strip().splitlines()[0], fns)
     except Exception:                        # 覚えられなくても、公開は済んでいる
         pass
 
@@ -926,10 +1009,12 @@ WHY = {"miss": "直す前の文が当たらない", "syntax": "構文が壊れ�
 
 
 def fix_stats(days: float = 14, log: Path = LOG) -> dict:
-    """道具の直しの速さ: 頼み→最初の直し・頼み→終わり・1 つの頼みの py_fix の回数・外れた理由・試験と公開の秒。"""
+    """道具の直しの速さ: 頼み→最初の直し・頼み→終わり・1 つの頼みの py_fix の回数・外れた理由・試験と公開の秒・2 手で済んだ数。"""
+    import py_hand
     turns, cur = [], {}
     fixed, pubs = [], []
-    for r in read_marks(log, days):
+    rows = read_marks(log, days)
+    for r in rows:
         s, k, ts = r.get("sid", ""), r.get("kind"), float(r["ts"])
         if k == "ask":
             cur.setdefault(s, {"ask": ts, "fix": [], "look": 0})
@@ -955,7 +1040,7 @@ def fix_stats(days: float = 14, log: Path = LOG) -> dict:
     for r in fixed:
         if r.get("why"):
             why[r["why"]] = why.get(r["why"], 0) + 1
-    return {"turns": len(turns), "first": mid([t["fix"][0] - t["ask"] for t in turns]),
+    return {"moves": py_hand.two_moves(rows), "days": py_hand.by_day(rows), "turns": len(turns), "first": mid([t["fix"][0] - t["ask"] for t in turns]),
             "total": mid([t["done"] - t["ask"] for t in turns]), "per": mid([len(t["fix"]) for t in turns]),
             "look": mid([t["look"] for t in turns]), "once": sum(1 for t in turns if len(t["fix"]) == 1),
             "fixed": len(fixed), "ok": sum(1 for r in fixed if r.get("ok")), "why": why,
@@ -972,6 +1057,11 @@ def fix_stats_text(days: float = 14, log: Path = LOG) -> str:
     out = [f"道具の直し（直近 {days:g} 日・{s['turns']} 件の頼み。真ん中の値）",
            f"  頼み → 最初の直し {sec(s['first'])}（その前に読んだ回数 {s['look'] or 0}）",
            f"  頼み → 終わり {sec(s['total'])}・py_fix {s['per'] or 0} 回（1 回で済んだ頼み {s['once']}/{s['turns']}）"]
+    if s["moves"]["n"]:
+        t = s["moves"]
+        out.append(f"  2 手（読む 1 回・直す 1 回）までで済んだ頼み {t['two']}/{t['n']}"
+                   + ("。増えた理由: " + "・".join(f"{w} {n}" for w, n in t["why"][:6]) if t["why"] else ""))
+        out.append(f"  {s['days']}")
     if s["fixed"]:
         out.append(f"  py_fix 1 回 {sec(s['sec'])}（うち試験 {sec(s['tsec'])}）・公開 {sec(s['pub'])}")
         out.append(f"  通った {s['ok']}/{s['fixed']} 回・道具が写し違いを合わせた {s['loose']} か所")

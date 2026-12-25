@@ -9,6 +9,8 @@ Python の ast だけで軽く（言語サーバーを立てずに）やる。
 - 消した・名前を変えた関数を、まだどこかが使っていれば知らせる。
 - 直した関数の呼び元を、同じ名前の別物と分けて挙げる（どの関数の中かも添える）。
 - ファイルの見取り図（クラス・関数と行の範囲。長ければ段々に縮める）。
+- Python の文字列に入っている JS・VBA の関数も、名前で読み・直しできる（2026-12-25）。
+- 直す前の文の写しずれ（行番号・字下げ・空白・全角半角）を合わせる。合わせられなければ、近い所の実物を返す。
 
 呼び元探しは、名前が出てこないファイルは ast にせず、出てくるファイルも名前が出てくる最上位の文だけを読む
 （文の区切りは初めて全部を読んだときに覚える）。from import・import * で取り込んだ名前は、取り込みの先までたどる。
@@ -24,6 +26,7 @@ import difflib
 import io
 import re
 import tokenize
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -79,9 +82,12 @@ def _parse(text: str):
     return t
 
 
+_ODD_NL = re.compile(r"[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
 def _lines(text: str) -> list[str]:
     """行に分ける（改行は残す）。ast と同じく \\n・\\r\\n・\\r だけで分ける（splitlines は \\x0c なども行の切れ目にする）。"""
-    return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", text)
+    return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", text) if _ODD_NL.search(text) else text.splitlines(True)
 
 
 # ---------------------------------------------------------------- 名前で探す
@@ -144,12 +150,130 @@ def all_defs(tree) -> list[Def]:
     return out
 
 
+# ---- 文字列の中の JS・VBA ----
+_IN_HINT = re.compile(r"\bfunction\b|=>\s*\{|\bEnd (?:Sub|Property)\b", re.I)
+_IN_JS = re.compile(r"\s*(?:(?:async\s+)?function\s*\*?\s*([\w$]+)\s*\("
+                    r"|(?:(?:var|let|const)\s+)?([\w$.]+)\s*[=:]\s*(?:async\s+)?(?:function\b|(?:\([^()]*\)|[\w$]+)\s*=>\s*\{))")
+_IN_VB = re.compile(r"\s*(?:(?:Public|Private|Friend)\s+)?(?:Static\s+)?(?:Sub|Function|Property)\s+(?:Get\s+|Let\s+|Set\s+)?"
+                    r"([^\W\d]\w*)\s*(?:\(|$)", re.I)
+_IN_VE = re.compile(r"\s*End\s+(?:Sub|Function|Property)\b", re.I)
+# 波かっこを数える前に消す物: 文字列・コメント・正規表現
+_JS_NOISE = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`[^`\n]*`|//[^\n]*|/\*.*?\*/"
+                       r"|/(?:[^/\\\n*]|\\.)+/[gimsuy]*(?=[.,;)\s])")
+_INNER_CACHE: dict = {}
+
+
+@dataclass
+class Inner:
+    """Python の文字列に入っている JS・VBA の関数 1 つ（Def と同じ qual・start・end で扱える）。"""
+
+    qual: str
+    start: int
+    end: int
+    kind: str  # "JS" か "VBA"
+
+
+def _long_strings(tree) -> list[tuple[int, int]]:
+    """8 行より長い文字列の (始まりの行, 終わりの行)。それより短い文の中は見に行かない（大きなファイルでも速い）。"""
+    out = []
+
+    def walk(node):
+        for c in ast.iter_child_nodes(node):
+            a, b = getattr(c, "lineno", None), getattr(c, "end_lineno", None)
+            if a is not None and b - a < 8:
+                continue
+            if isinstance(c, ast.JoinedStr) or (isinstance(c, ast.Constant) and isinstance(c.value, str)):
+                out.append((a, b))
+            else:
+                walk(c)
+
+    walk(tree)
+    return sorted(set(out))
+
+
+def _scan_inner(lines: list[str], a: int, b: int, out: list) -> None:
+    """a〜b 行目（1 つの文字列）にある JS・VBA の関数を out に足す。1 行ずつ 1 度だけ見る。"""
+    has_vb = any(_IN_VE.match(ln) for ln in lines[a - 1:b])
+    vb = None  # 開いている VBA のプロシージャ（名前, 始まりの行）
+    depth, opened, comment = 0, [], False  # opened: [名前, 始まりの行, 外の深さ, 「{」が出たか]
+    for i in range(a, b + 1):
+        ln = lines[i - 1]
+        if has_vb:
+            if vb and _IN_VE.match(ln):
+                out.append(Inner(vb[0], vb[1], i, "VBA"))
+                vb = None
+                continue
+            m = _IN_VB.match(ln)
+            if m:
+                vb = (m.group(1), i)
+            if vb:
+                continue
+        if comment:
+            if "*/" not in ln:
+                continue
+            ln, comment = ln.split("*/", 1)[1], False
+        s = _JS_NOISE.sub("''", ln) if any(c in ln for c in "'\"`/") else ln
+        if "/*" in s:
+            s, comment = s.split("/*", 1)[0], True
+        m = _IN_JS.match(ln)
+        if m:
+            opened.append([(m.group(1) or m.group(2)).rsplit(".", 1)[-1], i, depth, False])
+        up, down = s.count("{"), s.count("}")
+        if up:
+            for o in opened:
+                o[3] = True
+        depth += up - down
+        while opened and (depth <= opened[-1][2] if opened[-1][3] else i - opened[-1][1] > 3):
+            o = opened.pop()
+            if o[3]:
+                out.append(Inner(o[0], o[1], i, "JS"))
+        if depth < 0:
+            depth, opened = 0, []
+
+
+def inner_defs(text: str) -> list[Inner]:
+    """Python の文字列に入っている JS・VBA の関数を全部（上から順に。同じ本文は 1 度だけ数える）。"""
+    key = (len(text), hash(text))
+    hit = _INNER_CACHE.get(key)
+    if hit is None:
+        hit = []
+        tree = tree_of(text) if _IN_HINT.search(text) else None
+        if tree is not None:
+            lines = _lines(text)
+            for a, b in _long_strings(tree):
+                _scan_inner(lines, a, b, hit)
+            hit.sort(key=lambda d: (d.start, -d.end))
+        if len(_INNER_CACHE) >= 200:
+            _INNER_CACHE.clear()
+        _INNER_CACHE[key] = hit
+    return hit
+
+
+def code_defs(rel: str, text: str) -> list:
+    """本文の関数を全部（上から順に）。.py なら def・class と文字列の中の JS・VBA、.js・.gs・.html・.bas ならそのものの関数。"""
+    if rel.lower().endswith(".py"):
+        tree = tree_of(text)
+        return sorted(all_defs(tree) + inner_defs(text), key=lambda d: (d.start, -d.end)) if tree is not None else []
+    if not rel.lower().endswith((".js", ".gs", ".html", ".htm", ".bas", ".cls", ".vba")):
+        return []
+    key = ("whole", len(text), hash(text))
+    hit = _INNER_CACHE.get(key)
+    if hit is None:
+        hit, lines = [], _lines(text)
+        _scan_inner(lines, 1, len(lines), hit)
+        hit.sort(key=lambda d: (d.start, -d.end))
+        if len(_INNER_CACHE) >= 200:
+            _INNER_CACHE.clear()
+        _INNER_CACHE[key] = hit
+    return hit
+
+
 def _norm_spec(spec) -> str:
     """"Cls.meth" "Cls/meth" "def meth" "meth()" "a.py:meth" のどれでも名前の形に直す。"""
     s = str(spec or "").strip()
     if ".py:" in s:
         s = s.rsplit(":", 1)[-1]
-    s = re.sub(r"^(?:async\s+)?(?:def|class)\s+", "", s)
+    s = re.sub(r"^(?:async\s+)?(?:def|class|function|sub|property)\s+", "", s, flags=re.I)
     s = s.split("(", 1)[0].strip().rstrip(":").strip()
     return s.replace("/", ".").strip(".")
 
@@ -183,9 +307,29 @@ def find_def(tree, spec: str) -> Def:
     raise SymbolEditError(f"「{want}」が {len(hits)} か所にあります: {cands}。この書き方で 1 つに決めてください")
 
 
+def locate(text: str, spec: str):
+    """名前の def・class（Def）を 1 つに決める。無ければ、文字列の中の JS・VBA の関数（Inner）を探す。"""
+    try:
+        return find_def(_parse(text), spec)
+    except SymbolEditError as miss:
+        want = _norm_spec(spec).rsplit(".", 1)[-1]
+        ins = inner_defs(text)
+        hits = [d for d in ins if d.qual == want]
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            where = "・".join(f"L{d.start}-{d.end}" for d in hits[:8])
+            raise SymbolEditError(f"「{want}」が文字列の中に {len(hits)} か所にあります（{where}）。"
+                                  'old/new に "line": 行番号 を足して直してください') from None
+        near = difflib.get_close_matches(want, [d.qual for d in ins], n=3, cutoff=0.6)
+        if near and "近い名前" not in str(miss):
+            raise SymbolEditError(f"{miss}（文字列の中の近い名前: {'・'.join(near)}）") from None
+        raise
+
+
 def def_char_span(text: str, spec: str) -> tuple[int, int]:
-    """名前の def・class が占める文字の範囲 [始め, 終わり)（飾りの行から、最後の行の改行まで）。"""
-    d = find_def(_parse(text), spec)
+    """名前の def・class（か文字列の中の JS・VBA の関数）が占める文字の範囲 [始め, 終わり)（飾りの行から、最後の行の改行まで）。"""
+    d = locate(text, spec)
     lines = _lines(text)
     return sum(map(len, lines[:d.start - 1])), sum(map(len, lines[:d.end]))
 
@@ -428,6 +572,35 @@ def delete_def(text: str, spec: str) -> tuple[str, str]:
     return "".join(lines[:s - 1] + lines[e2:]), f"{d.qual} を消した（L{s}-{e2} の {e2 - s + 1} 行）"
 
 
+def _edit_inner(text: str, d: Inner, e: dict, nl: str) -> tuple[str, str]:
+    """文字列の中の JS・VBA の関数を、名前で差し替える・消す・前か後ろに足す（中身は Python の文として読まない）。"""
+    lines, what = _lines(text), f"{d.qual}（文字列の中の {d.kind}）"
+    where = next((k for k in ("after", "before") if e.get(k)), "")
+    if e.get("delete") and not where:
+        end = d.end
+        while end < len(lines) and not lines[end].strip():
+            end += 1
+        return "".join(lines[:d.start - 1] + lines[end:]), f"{what} を消した（L{d.start}-{d.end}）"
+    blines = _body_lines(e.get("body", e.get("new")))
+    if not blines:
+        raise SymbolEditError('body が空です（消すなら "delete": true）')
+    marks = _elision_marks([re.sub(r"^(\s*)(?://|/\*|')", r"\1#", ln) for ln in blines])
+    if marks and not e.get("force"):
+        raise SymbolEditError("body に省いた印があります（" + "・".join(marks[:3]) + "）")
+    block = [ln + nl for ln in _shift(blines, _indent_of(lines[d.start - 1]))]
+    if where:
+        gap = [nl] if d.end < len(lines) and not lines[d.end].strip() else []  # 隣と同じあけ方にする
+        new = (lines[:d.end] + gap + block + lines[d.end:] if where == "after"
+               else lines[:d.start - 1] + block + gap + lines[d.start - 1:])
+        return "".join(new), f"{what} の{'後ろ' if where == 'after' else '前'}に {len(block)} 行を足した"
+    got: list = []
+    _scan_inner([ln + "\n" for ln in blines], 1, len(blines), got)
+    if not any(g.qual == d.qual for g in got):
+        raise SymbolEditError(f"body には {d.qual} の始まりから閉じるまでの全文が要ります（一部だけ直すなら old/new）")
+    return "".join(lines[:d.start - 1] + block + lines[d.end:]), (
+        f"{what} を差し替えた（L{d.start}-{d.end} の {d.end - d.start + 1} 行 → {len(block)} 行）")
+
+
 def is_symbol_edit(e) -> bool:
     """名前で直す頼み（symbol・after・before のどれかがある）か。"""
     return isinstance(e, dict) and any(e.get(k) not in (None, "") for k in SYMBOL_KEYS)
@@ -439,6 +612,9 @@ def apply_symbol_edit(text: str, e: dict, nl: str = "\n") -> tuple[str, str]:
     {"symbol": "Cls.meth", "body": "def meth(...): ..."}＝丸ごと差し替え / {"symbol": 名前, "delete": true}＝消す /
     {"after": 名前, "body": ...}・{"before": 名前, "body": ...}＝その後ろ・前に足す。
     """
+    d = locate(text, next(e[k] for k in SYMBOL_KEYS if e.get(k)))
+    if isinstance(d, Inner):
+        return _edit_inner(text, d, e, nl)
     for k in ("after", "before"):
         if e.get(k):
             return insert_near(text, e[k], e.get("body", e.get("new")), where=k, nl=nl)
@@ -1198,6 +1374,44 @@ def check_callers(root, changes, overrides: dict | None = None, limit: int = 8) 
     return hard, soft
 
 
+def users(root, rel: str, qual: str) -> tuple[list, list, list]:
+    """この関数を使っている所 → (確かな Ref, どれの物か決めきれない Ref, 使っている試験 ["test_x.py:test_y", …])。自分の中での呼び出しは数えない。
+
+    look・fix のような普通の語は文字の中にもたまたま出るので、確かな所があれば、文字で名前が出るだけの所は外す。
+    """
+    key = (module_name(rel), qual)
+    rows = [r for r in find_refs(repo_texts(Path(root)), {key: {"kind": ""}}).get(key, [])
+            if not (r.rel == rel and (r.where == qual or r.where.startswith(qual + ".")))]
+    code, maybe, tests, named = [], [], [], []
+    for r in sorted(rows, key=lambda r: (r.kind == "text", r.rel, r.line)):
+        if not Path(r.rel).name.startswith("test_"):
+            (code if r.sure or r.kind == "text" else maybe).append(r)
+            continue
+        name = f"{r.rel}:{r.where.partition('.')[0]}"
+        if r.where and name not in tests + named and (r.sure or r.kind == "text"):
+            (named if r.kind == "text" else tests).append(name)
+    if any(r.kind != "text" for r in code) and "_" not in qual.split(".")[-1].strip("_"):
+        code = [r for r in code if r.kind != "text"]
+    return code, maybe, tests or named
+
+
+def used_by(root, rel: str, qual: str, limit: int = 10) -> tuple[list, list]:
+    """この関数を使っている所 → (道具の中の行, 使っている試験の名前)。読む道具（py_inspect）の「呼び元」「関連テスト」。
+
+    ast で引くので、同じ名前の別物（よその .after( など）は混ざらない。名前だけで探すと、関わりの無い行と試験が並んで読みすぎになる（2026-12-25）。
+    """
+    def row(r) -> str:
+        return f"{r.rel}:L{r.line}: {r.code.strip()[:140]}" + (f"（{r.where} の中）" if r.where else "") + ("（名前を文字で）" if r.kind == "text" else "")
+
+    code, maybe, tests = users(root, rel, qual)
+    out = [row(r) for r in code[:limit]] + ([f"…ほか {len(code) - limit} か所"] if len(code) > limit else [])
+    if maybe and not code:
+        out = ["（どれの物か決めきれない所）"] + [row(r) for r in maybe[:5]]
+    if maybe and len(maybe) > (0 if code else 5):
+        out.append(f"（ほかに、同じ名前の別物かもしれない所 {len(maybe) - (0 if code else 5)} 件）")
+    return out, tests
+
+
 def review_note(res: str, root, limit: int = 12) -> str:
     """py_fix の返事（「- a.py: 3-5 行目」の行）から直した関数を拾い、その呼び元を挙げる（[見直し]）。
 
@@ -1230,13 +1444,13 @@ def review_note(res: str, root, limit: int = 12) -> str:
         for r in found.get((module_name(rel), q), []):
             if r.rel == rel and (r.where == q or r.where.startswith(q + ".")):
                 continue  # 自分の中での呼び出し（再帰・自分の名前の参照）は、よそからの呼び元ではない
-            if (r.rel, r.line, r.key) not in seen:
+            if (r.rel, r.line, r.key) not in seen and not Path(r.rel).name.startswith("test_"):     # 試験は、使う物をもう回してある
                 seen.add((r.rel, r.line, r.key))
                 rows.append(r)
-    rows.sort(key=lambda r: (Path(r.rel).name.startswith("test_"), not r.sure, r.rel, r.line))
+    rows.sort(key=lambda r: (not r.sure, r.rel, r.line))
     head = "・".join(f"{q}（{rel}）" for rel, q in picked[:8])
     if not rows:
-        return f"\n[見直し] 直した関数: {head}。ほかの所からの呼び元は見つかりませんでした。"
+        return f"\n[見直し] 直した関数: {head}。道具の中に、ほかの呼び元はありません。"
 
     def tag(r: Ref) -> str:
         t = f"（{r.where} の中）" if r.where else ""
@@ -1270,8 +1484,13 @@ def outline(text: str, rel: str, max_chars: int = 6000) -> str:
     defs = [d for d in all_defs(tree) if not d.in_func]
     n_cls = sum(d.is_class for d in defs)
     head = f"## {rel} の見取り図（全 {n_lines} 行・関数 {len(defs) - n_cls}・クラス {n_cls}）"
+    ins = inner_defs(text)
+    more = few = ""
+    if ins:
+        few = f"\n文字列の中の JS・VBA の関数 {len(ins)} 本（{rel}:名前 で読める）"
+        more = few + ": " + "・".join(f"{d.qual} L{d.start}-{d.end}" for d in ins)
     if not defs:
-        return head + "\n（関数もクラスもありません）"
+        return head + ((more if len(head) + len(more) <= max_chars else few) or "\n（関数もクラスもありません）")
 
     def row(d: Def, with_doc: bool) -> str:
         first = ""
@@ -1295,8 +1514,9 @@ def outline(text: str, rel: str, max_chars: int = 6000) -> str:
                 (tops, "（上の段だけ。中は 名前.メソッド で読む）")]
     for rows, note in variants:
         body = "\n".join(rows)
-        if len(head) + len(note) + len(body) + 1 <= max_chars:
-            return head + note + "\n" + body
+        for tail in dict.fromkeys((more, few, "")):
+            if len(head) + len(note) + len(body) + len(tail) + 1 <= max_chars:
+                return head + note + "\n" + body + tail
     out, total = [head], len(head)
     for i, r in enumerate(tops):
         tail = f"…ほか {len(tops) - i} 件（{rel}:L1-L200 の形か名前で読む）"
@@ -1334,8 +1554,11 @@ def add_missing_imports(orig_txt: str, new_txt: str, folder=None) -> tuple[str, 
             add.append(f"import {nm}")
     if not add:
         return new_txt, []
+    tree = tree_of(new_txt)
+    if tree is None:
+        return new_txt, []
     at = 0
-    for n in tree_of(new_txt).body:
+    for n in tree.body:
         if isinstance(n, (ast.Import, ast.ImportFrom)):
             at = n.end_lineno
         elif isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and not at:
@@ -1344,11 +1567,31 @@ def add_missing_imports(orig_txt: str, new_txt: str, folder=None) -> tuple[str, 
             break
     nl = "\r\n" if "\r\n" in new_txt else "\n"
     lines = _lines(new_txt)
-    return "".join(lines[:at]) + "".join(a + nl for a in add) + "".join(lines[at:]), add
+    head = "".join(lines[:at])
+    if head and not head.endswith(("\n", "\r")):
+        head += nl
+    return head + "".join(a + nl for a in add) + "".join(lines[at:]), add
 
 
 SHORT_FORMS = ('[書かずに直す] 元の文を写さない: {"file","start":"先頭行の書き出し","end":"末尾行の書き出し","new"}・'
-               '足すだけなら {"after_line"|"before_line":"行の書き出し","new"}・よそから写すなら {"after":名前,"from":"道.py:名前"}')
+               '足すだけなら {"after_line"|"before_line":"行の書き出し","new"}・よそから写すなら {"after":名前,"from":"道.py:名前"}・'
+               '書いてある下書きを入れるなら {"file","from":"C:/下書き.py"}・'
+               '出る文や値をわざと変えるなら {"accept":"all"} も並べる（それで古くなった試験の期待は、道具が書き直して見せる）')
+
+
+_SPOT = ("old", "start", "end", "after_line", "before_line", "symbol", "after", "before", "content")
+_PUT = ("new", "body", "content", "from", "delete")
+
+
+def merge_redo(was: dict, put: dict) -> dict:
+    """覚えておいた 1 本（was）に、送り直された分（put）を重ねる。
+
+    直す所と直した文の両方があれば丸ごと替える（file は省ける）。片方だけなら、もう片方は前のまま（外れた「直す前の文」だけを送れば済む）。
+    """
+    spot, text = any(k in put for k in _SPOT if k != "end"), any(k in put for k in _PUT)
+    if spot and text:
+        return {"file": was.get("file") or was.get("path"), **put}
+    return {**{k: v for k, v in was.items() if not (spot and k in _SPOT) and not (text and k in _PUT)}, **put}
 
 
 def expand_edits(edits: list, root) -> tuple[list, list[str], list[str]]:
@@ -1356,7 +1599,9 @@ def expand_edits(edits: list, root) -> tuple[list, list[str], list[str]]:
 
     {"file", "start": 先頭の行の書き出し, "end": 末尾の行の書き出し, "new"}＝その範囲を差し替え（end 無しは 1 行・new "" は消す）
     {"file", "after_line" か "before_line": 行の書き出し, "new"}＝その行の後ろ・前に足す
+    上の 2 つは "func": 名前 を足せば、その関数の中だけで探す。
     {"file", "symbol" か "after" か "before": 名前, "from": "道.py:名前", "replace": {旧: 新}}＝よその定義を写す
+    {"file", "from": "下書き.py"}＝書いてあるファイルを丸ごと入れる（無ければ作る・あれば中身を替える）
     同じ書き出しが何行もあれば "line": 行番号 で近い物を選ぶ。
     """
     import pathlib as _pl
@@ -1373,44 +1618,55 @@ def expand_edits(edits: list, root) -> tuple[list, list[str], list[str]]:
                 notes.append(f'{i} 本目の old は長い。次は {{"start": 先頭行の書き出し, "end": 末尾行の書き出し, "new"}} で写さずに指せる')
             out.append(e)
             continue
+        f = e.get("file") or e.get("path")
         try:
-            f = e.get("file") or e.get("path")
             if key == "from":
+                whole = _pl.Path(str(e["from"]))
+                whole = whole if whole.is_absolute() else root / whole
+                if whole.is_file():        # 名前なし＝ファイルを丸ごと（下書きで作ってある物を、送り直さずに入れる）
+                    body, now = read(whole), root / str(f)
+                    for a, b in (e.get("replace") or {}).items():
+                        body = body.replace(a, b)
+                    out.append({"file": f, "old": read(now), "new": body} if now.is_file() else {"file": f, "content": body})
+                    continue
                 path, _, name = str(e["from"]).rpartition(":")
                 src = _pl.Path(path)
                 text = read(src if src.is_absolute() else root / src)
-                d = find_def(_parse(text), name)
+                d = locate(text, name)
                 lines = _lines(text)
-                ind = _indent_of(lines[d.node.lineno - 1])
-                block = lines[_comment_top(lines, d.start, ind) - 1:d.end]
+                inner = isinstance(d, Inner)
+                ind = _indent_of(lines[(d.start if inner else d.node.lineno) - 1])
+                block = lines[(d.start if inner else _comment_top(lines, d.start, ind)) - 1:d.end]
                 body = "".join(ln[len(ind):] if ln.startswith(ind) else ln for ln in block)
                 for a, b in (e.get("replace") or {}).items():
                     body = body.replace(a, b)
                 out.append({**{k: v for k, v in e.items() if k not in ("from", "replace")}, "body": body})
                 continue
-            lines = read(root / str(f)).split("\n")
+            text = read(root / str(f))
+            lines, top, last = text.split("\n"), 0, None
+            if e.get("func"):  # 関数の中だけで探す（old/new の func と同じ）
+                d = locate(text, e["func"])
+                top, last = d.start - 1, d.end
 
-            def find(anchor, lo=0):
+            def find(anchor, lo=top, hi=last):
                 a = re.sub(r"^\s*L\d+:\s?", "", str(anchor)).strip()
-                return [n for n in range(lo, len(lines)) if a and lines[n].strip().startswith(a)]
+                return [n for n in range(lo, hi or len(lines)) if a and lines[n].strip().startswith(a)]
 
             def bad(anchor, hits):
                 where = "・".join(f"L{n + 1}" for n in hits[:8])
-                return (f'{i} 本目 {f}: 「{str(anchor).strip()[:60]}」で始まる行が {len(hits)} か所'
-                        + (f'（{where}）。"line": 行番号 を足すか、書き出しを長くする' if hits else ""))
+                return ValueError(f"「{str(anchor).strip()[:60]}」で始まる行が {len(hits)} か所"
+                                  + (f'（{where}）。"line": 行番号 を足すか、書き出しを長くする' if hits else ""))
 
             hits = find(e[key])
             if len(hits) > 1 and e.get("line"):
                 hits = [min(hits, key=lambda n: abs(n + 1 - int(e["line"])))]
             if len(hits) != 1:
-                errs.append(bad(e[key], hits))
-                continue
+                raise bad(e[key], hits)
             s = t = hits[0]
             if key == "start" and e.get("end"):
                 ends = find(e["end"], s)
                 if not ends:
-                    errs.append(bad(e["end"], ends))
-                    continue
+                    raise bad(e["end"], ends)
                 t = ends[0]
             old, new = "\n".join(lines[s:t + 1]), str(e.get("new") or "")
             if key == "after_line":
@@ -1421,52 +1677,318 @@ def expand_edits(edits: list, root) -> tuple[list, list[str], list[str]]:
                 old += "\n"
             out.append({"file": f, "old": old, "new": new, "line": s + 1, **({"force": True} if e.get("force") else {})})
         except (OSError, ValueError, KeyError) as ex:
-            errs.append(f"{i} 本目: {ex}")
+            errs.append(f"{i} 本目 {f or ''}: {ex}")
+            out.append(e)              # 外れた物も元の番号に残す（抜くと redo の番号がずれ、その 1 本が黙って消える）
     return out, errs, notes
 
 
+MANY_HITS = 40         # 当たりがこれより多い検索は、当たった行だけ返す（前後の行が直しに使われたのは 3 割・2026-12-25）
+
+
+def hit_lines(got: list, total: int, budget: int) -> str:
+    """当たりの多い検索の返事: 当たった行だけを「L12> 文  ← 関数」で並べる。got: [(呼び名, 本文, 行の並び, 当たった行)]。"""
+    out = [f'（{total} 件と多いので、当たった行だけ。前後まで要るなら、語を絞るか "ファイル.py:/語/"）']
+    used, left = len(out[0]), 0
+    for rel, text, lines, hits in got:
+        defs = code_defs(rel, text)
+        row = f"### {rel}（{len(hits)} 件）"
+        for h in hits:
+            owner = next((d.qual for d in reversed(defs) if d.start <= h <= d.end), "")
+            row += f"\nL{h}> {lines[h - 1].strip()[:160]}" + (f"  ← {owner}" if owner else "")
+            if used + len(row) > budget:
+                left += 1
+                row = row.rpartition("\n")[0]
+        if "\n" in row:
+            out.append(row)
+            used += len(row) + 1
+        elif row:
+            out.append(f"### {rel}（{len(hits)} 件・字数に入らない）")
+    return "\n".join(out) + (f"\n…ほか {left} 件" if left else "")
+
+
+_UNDEF_CACHE: dict = {}
+_BI_NAMES = frozenset(dir(builtins)) | {"__file__", "__name__", "__doc__", "__package__", "__spec__", "__builtins__"}
+_IMPORT_STAR_RE = re.compile(r"\bimport\s+\*")
+
+
+def _node_span_key(lines: list[str], n) -> tuple:
+    decs = getattr(n, "decorator_list", None) or []
+    s = min([d.lineno for d in decs] + [n.lineno])
+    e = getattr(n, "end_lineno", None) or n.lineno
+    return tuple(lines[s - 1:e])
+
+
+def _collect_bound_one(n) -> set[str]:
+    bound: set[str] = set()
+    for sub in ast.walk(n):
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+            bound.add(sub.id)
+        elif isinstance(sub, DEF_TYPES):
+            bound.add(sub.name)
+        elif isinstance(sub, ast.arg):
+            bound.add(sub.arg)
+        elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+            for a in sub.names:
+                bound.add(a.asname or a.name.split(".")[0])
+        elif isinstance(sub, ast.ExceptHandler) and sub.name:
+            bound.add(sub.name)
+        elif isinstance(sub, (ast.Global, ast.Nonlocal)):
+            bound.update(sub.names)
+    return bound
+
+
+def _scan_fn_undef(fn) -> tuple[set[str], list[tuple[str, int]]]:
+    """1 回の走査で関数内の束縛名と Load 名（出てくる順・重複なし）を集める。"""
+    bound: set[str] = set()
+    loads: list[tuple[str, int]] = []
+    seen_loads: set[str] = set()
+    for sub in ast.walk(fn):
+        if isinstance(sub, ast.Name):
+            if isinstance(sub.ctx, (ast.Store, ast.Del)):
+                bound.add(sub.id)
+            elif isinstance(sub.ctx, ast.Load) and sub.id not in seen_loads:
+                seen_loads.add(sub.id)
+                loads.append((sub.id, getattr(sub, "lineno", fn.lineno)))
+        elif isinstance(sub, DEF_TYPES):
+            bound.add(sub.name)
+        elif isinstance(sub, ast.arg):
+            bound.add(sub.arg)
+        elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+            for a in sub.names:
+                bound.add(a.asname or a.name.split(".")[0])
+        elif isinstance(sub, ast.ExceptHandler) and sub.name:
+            bound.add(sub.name)
+        elif isinstance(sub, (ast.Global, ast.Nonlocal)):
+            bound.update(sub.names)
+    return bound, loads
+
+
+def _shallow_mod_defs(tree) -> set[str]:
+    """tree.body 直下の def・class・import・単純代入の名前（大きな ClassDef の中には降りない高速版）。"""
+    out = set(_BI_NAMES)
+    for n in tree.body:
+        if isinstance(n, DEF_TYPES):
+            out.add(n.name)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            for a in n.names:
+                out.add(a.asname or a.name.split(".")[0])
+        elif isinstance(n, ast.Assign):
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    out.add(t.id)
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
+            out.add(n.target.id)
+    return out
+
+
 def undefined_names(orig_txt: str, new_txt: str) -> list[str]:
-    """変更前後を ast で比べ、今回の直しで新たに未定義（NameError）になった名前を書く前に見つける。"""
+    """変更前後を ast で比べ、今回の直しで新たに未定義（NameError）になった名前を書く前に見つける。
+
+    変わっていない関数・クラスの中は走査しない（600KB のファイルの 1 行修正でも数ミリ秒で終わる）。
+    """
+    if orig_txt == new_txt:
+        return []
+    ckey = ((len(orig_txt), hash(orig_txt)), (len(new_txt), hash(new_txt)))
+    cached = _UNDEF_CACHE.get(ckey)
+    if cached is not None:
+        return list(cached)
     t_old, t_new = tree_of(orig_txt), tree_of(new_txt)
     if t_old is None or t_new is None:
         return []
-    if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in ast.walk(t_new)):
-        return []
-    bi_names = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__package__", "__spec__", "__builtins__"}
+    if "*" in new_txt and _IMPORT_STAR_RE.search(new_txt):
+        if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in ast.walk(t_new)):
+            return []
+    orig_ls, new_ls = orig_txt.splitlines(), new_txt.splitlines()
+    old_non_fns = {_node_span_key(orig_ls, n): n for n in t_old.body if not isinstance(n, FUNC_TYPES)}
+    new_non_fns = {_node_span_key(new_ls, n): n for n in t_new.body if not isinstance(n, FUNC_TYPES)}
+    # 旧から消えた・書き換わった非関数ノードと消えた def 名だけが、未変更の関数を壊し得る
+    dropped = ({n.name for n in t_old.body if isinstance(n, DEF_TYPES)}
+               - {n.name for n in t_new.body if isinstance(n, DEF_TYPES)})
+    for k, n in old_non_fns.items():
+        if k not in new_non_fns:
+            dropped |= _collect_bound_one(n)
+    new_shallow = _shallow_mod_defs(t_new)
+    dropped -= new_shallow
 
-    def collect_bound(nodes) -> set[str]:
-        bound = set()
-        for n in nodes:
-            for sub in ast.walk(n):
-                if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
-                    bound.add(sub.id)
-                elif isinstance(sub, DEF_TYPES):
-                    bound.add(sub.name)
-                elif isinstance(sub, ast.arg):
-                    bound.add(sub.arg)
-                elif isinstance(sub, (ast.Import, ast.ImportFrom)):
-                    for a in sub.names:
-                        bound.add(a.asname or a.name.split(".")[0])
-                elif isinstance(sub, ast.ExceptHandler) and sub.name:
-                    bound.add(sub.name)
-                elif isinstance(sub, (ast.Global, ast.Nonlocal)):
-                    bound.update(sub.names)
-        return bound
+    old_fn_by_name: dict[str, list] = {}
+    old_unchanged_spans: set[tuple[str, tuple]] = set()
+    for n in t_old.body:
+        if isinstance(n, FUNC_TYPES):
+            sp = _node_span_key(orig_ls, n)
+            old_fn_by_name.setdefault(n.name, []).append((sp, n))
+            old_unchanged_spans.add((n.name, sp))
 
-    def find_undef(tree):
-        mod_defs = bi_names | collect_bound([n for n in tree.body if not isinstance(n, FUNC_TYPES)])
-        mod_defs.update(n.name for n in tree.body if isinstance(n, DEF_TYPES))
-        found = []
-        for fn in tree.body:
-            if not isinstance(fn, FUNC_TYPES):
+    new_full_mod: set[str] | None = None
+    old_full_mod: set[str] | None = None
+    old_undef_checked: dict[str, set[str]] = {}
+    out: list[str] = []
+
+    for fn in t_new.body:
+        if not isinstance(fn, FUNC_TYPES):
+            continue
+        sp = _node_span_key(new_ls, fn)
+        if (fn.name, sp) in old_unchanged_spans:
+            if not dropped or not any(w in "\n".join(sp) for w in dropped):
                 continue
-            fn_defs = mod_defs | collect_bound([fn])
-            seen = set()
-            for sub in ast.walk(fn):
-                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load) and sub.id not in fn_defs and sub.id not in seen:
-                    seen.add(sub.id)
-                    found.append((fn.name, sub.id, getattr(sub, "lineno", fn.lineno)))
-        return found
+        fn_bound, loads = _scan_fn_undef(fn)
+        cands = [(nm, ln) for nm, ln in loads if nm not in fn_bound and nm not in new_shallow]
+        if not cands:
+            continue
+        if new_full_mod is None:
+            new_full_mod = set(new_shallow)
+            for n in t_new.body:
+                if not isinstance(n, FUNC_TYPES):
+                    new_full_mod |= _collect_bound_one(n)
+        cands = [(nm, ln) for nm, ln in cands if nm not in new_full_mod]
+        if not cands:
+            continue
+        if fn.name not in old_undef_checked:
+            prev_bad: set[str] = set()
+            if fn.name in old_fn_by_name:
+                if old_full_mod is None:
+                    old_full_mod = _shallow_mod_defs(t_old)
+                    for n in t_old.body:
+                        if not isinstance(n, FUNC_TYPES):
+                            old_full_mod |= _collect_bound_one(n)
+                for _osp, ofn in old_fn_by_name[fn.name]:
+                    ob, oloads = _scan_fn_undef(ofn)
+                    prev_bad.update(nm for nm, _ in oloads if nm not in ob and nm not in old_full_mod)
+            old_undef_checked[fn.name] = prev_bad
+        for nm, ln in cands:
+            if nm not in old_undef_checked[fn.name]:
+                out.append(f"L{ln} {fn.name}(): 未定義変数 '{nm}'")
 
-    old_pairs = {(fn, nm) for fn, nm, _ in find_undef(t_old)}
-    return [f"L{ln} {fn}(): 未定義変数 '{nm}'" for fn, nm, ln in find_undef(t_new) if (fn, nm) not in old_pairs]
+    if len(_UNDEF_CACHE) >= 32:
+        _UNDEF_CACHE.clear()
+    _UNDEF_CACHE[ckey] = out
+    return list(out)
+
+
+# ---------------------------------------------------------------- 直す前の文の写しずれを合わせる（2026-12-24）
+
+_LNO = re.compile(r"^L\d+[:>] ?")
+
+
+def _no_numbers(text: str) -> str:
+    """py_inspect の返事を行番号（L12: ）ごと写した文なら、番号を外す（中身のある行の全部に付いているときだけ）。"""
+    ls = text.split("\n")
+    if any(ln.strip() for ln in ls) and all(_LNO.match(ln) for ln in ls if ln.strip()):
+        return "\n".join(_LNO.sub("", ln, count=1) for ln in ls)
+    return text
+
+
+def _squeeze(text: str):
+    """空白・改行を除き、全角半角をそろえた字の並びと、その字の元の位置。"""
+    out, pos = [], []
+    for i, ch in enumerate(text):
+        if ch.isspace():
+            continue
+        if ch < "\x80":                                  # 半角の字はそのまま（大きなファイルを 1 字ずつ見るので近道）
+            out.append(ch)
+            pos.append(i)
+            continue
+        for c in unicodedata.normalize("NFKC", ch):
+            if not c.isspace():
+                out.append(c)
+                pos.append(i)
+    return "".join(out), pos
+
+
+def _lead(line: str) -> str:
+    return line[:len(line) - len(line.lstrip(" \t"))]
+
+
+_TOP_LINE = re.compile(r"(?:async )?def |class |@|import |from |_?[A-Z][A-Z0-9_]* *=")
+
+
+def _trim(text: str):
+    """(前後の空行を落とした行, 前の空行の数, 後ろの空行の数)。"""
+    ls = text.split("\n") if text.strip() else []
+    n = len(ls)
+    s = next((i for i, x in enumerate(ls) if x.strip()), 0)
+    e = next((i for i in range(n, 0, -1) if ls[i - 1].strip()), 0)
+    return ls[s:e], s, n - e
+
+
+def loose_match(seg: str, old: str, new: str):
+    """直す前の文が字面では当たらないとき、行番号・字下げ・空白・全角半角のずれだけなら、道具が合わせて当てる。
+
+    当たる所が 1 つに決まり、行の並びも同じときだけ (始め, 終わり, 書く文, 何を合わせたか) を返す。決まらなければ None。
+    頼みの前後で変わっていない行は、元の字のまま残す（写し間違いの空白や全角を、直しと一緒に書き込まない）。
+    """
+    o, n = _no_numbers(old), _no_numbers(new)
+    if o != old and o.strip() and seg.count(o) == 1:
+        k = seg.index(o)
+        return k, k + len(o), n, "行番号を外した"
+    want, _ = _squeeze(o)
+    if len(want) < 12:                                    # 短い文は、たまたま当たる
+        return None
+    have, pos = _squeeze(seg)
+    k = have.find(want)
+    if k < 0 or have.find(want, k + 1) >= 0:
+        return None
+    a = seg.rfind("\n", 0, pos[k]) + 1
+    if seg[a:pos[k]].strip():                             # 行の途中から始まる文は、字下げを合わせようがない
+        return None
+    b = pos[k + len(want) - 1] + 1
+    end = seg.find("\n", b)
+    end = len(seg) if end < 0 else end
+    if seg[b:end].strip():
+        return None
+    ol, head, tail = _trim(o)
+    nl, head2, tail2 = _trim(n)
+    if nl and (head, tail) != (head2, tail2):
+        return None                                       # 前後の空行も直す頼みは、どこまでが直す所か決められない
+    al = seg[a:end].split("\n")
+    if len(al) != len(ol) or any(_squeeze(x)[0] != _squeeze(y)[0] for x, y in zip(al, ol)):
+        return None                                       # 行の切り方が違う
+    gaps = [(len(_lead(x)) - len(_lead(y)), i) for i, (x, y) in enumerate(zip(al, ol)) if x.strip()]
+    rest = {g for g, i in gaps if i > 0}
+    first = gaps[0][0]
+    shift = rest.pop() if rest else first
+    if rest or shift not in (0, first):
+        return None                                       # 字下げのずれ方が行ごとに違う（1 行目だけ落とした写しは受ける）
+    if shift > 0 and any(_TOP_LINE.match(x) and x not in ol for x in nl):
+        return None                                       # 足す def が関数の中の物か外の物か決められない
+    ind = "\t" if any(_lead(x).startswith("\t") for x in al) else " "
+
+    def move(line: str, by: int) -> str:
+        if not line.strip():
+            return ""
+        lead = _lead(line)
+        return (lead + ind * by if by >= 0 else lead[:max(0, len(lead) + by)]) + line[len(lead):].rstrip()
+
+    out = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ol, nl, autojunk=False).get_opcodes():
+        out += al[i1:i2] if tag == "equal" else [move(x, first if j == 0 else shift) for j, x in enumerate(nl[j1:j2], j1)]
+    if not nl:
+        end = min(len(seg), end + 1)                      # 丸ごと消すなら行ごと
+    what = "字下げ" if (first or shift) else "空白か全角半角"
+    return a, end, "\n".join(out), f"{what}のずれを合わせた"
+
+
+def near_text(text: str, old: str, limit: int = 14) -> str:
+    """直す前の文に一番近い所の実物（行番号つき）。送り直す前に読みに行かなくて済むように。"""
+    ls = text.split("\n")
+    want = [_squeeze(x)[0] for x in _no_numbers(old).strip("\n").split("\n")]
+    if not any(want):
+        return ""
+    keys = [_squeeze(x)[0] for x in ls]
+    pool = {k for k in keys if len(k) >= 4}
+    votes: dict = {}                                      # 始まりの行 → 当たり具合
+    for j, w in enumerate(want):
+        if len(w) >= 6 and w in pool:
+            for i, key in enumerate(keys):
+                if key == w:
+                    votes[i - j] = votes.get(i - j, 0) + 1
+    for w in sorted({w for w in want if len(w) >= 6 and w not in pool}, key=len, reverse=True)[:3]:
+        same = [k for k in pool if abs(len(k) - len(w)) <= max(8, len(w) // 2)]
+        for near in difflib.get_close_matches(w, same, n=1, cutoff=0.6):
+            d = keys.index(near) - want.index(w)
+            votes[d] = votes.get(d, 0) + 0.8
+    if not votes:
+        return ""
+    at = max(votes, key=lambda d: (votes[d], -d))
+    s = max(0, at)
+    e = min(len(ls), at + min(limit, len(want) + 1))
+    return "\n".join(f"    L{i + 1}: {ls[i][:200]}" for i in range(s, max(e, s + 1)))

@@ -12,7 +12,6 @@ py_fix は、直したモジュールを読み込む試験ファイルを丸ご�
 """
 from __future__ import annotations
 
-import bisect
 import difflib
 import json
 import os
@@ -21,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -244,55 +244,47 @@ def _word(names):
     return re.compile(r"(?<!\w)(?:" + "|".join(names) + r")(?!\w)") if names else None
 
 
+_CHUNKS_MEM: dict = {}
+_CHUNK_PAT = re.compile(r"^(?:(?:async )?def (\w+)|class |@)", re.M)
+
+
 def _test_chunks(root: Path):
-    """{試験: 本文}（直下の test_*.py の、行の頭から始まる def test_…。次の def・class・飾りの手前まで）。"""
-    pat = re.compile(r"^(?:(?:async )?def (\w+)|class |@)", re.M)
+    """{試験: 本文}（直下の test_*.py の、行の頭から始まる def test_…。次の def・class・飾りの手前まで）。変わらない試験は読み直さない。"""
     out = {}
     for p in sorted(root.glob("test_*.py")):
-        text = p.read_text(encoding="utf-8", errors="replace")
-        ms = list(pat.finditer(text))
-        for m, nxt in zip(ms, [x.start() for x in ms[1:]] + [len(text)]):
-            if (m.group(1) or "").startswith("test_"):
-                out[f"{p.name}::{m.group(1)}"] = text[m.start():nxt]
-    return out
-
-
-_DEF_HEAD = re.compile(r"^(?:async )?(def|class) (\w+)|^    (?:async )?def (\w+)", re.M)
-
-
-def _owners(text: str, spots) -> set:
-    """文字の位置 → それを含む関数の呼び名。行の頭の def だけを見る近道（大きなファイルを ast にすると 1 本 0.3 秒かかる）。"""
-    heads, top = [], ("", False)
-    for m in _DEF_HEAD.finditer(text):
-        if m.group(1):
-            top = (m.group(2), m.group(1) == "class")
-            heads.append((m.start(), m.group(2)))
-        elif top[1]:
-            heads.append((m.start(), f"{top[0]}.{m.group(3)}"))
-    starts = [h[0] for h in heads]
-    out = set()
-    for s in spots:
-        i = bisect.bisect_right(starts, s) - 1
-        if i >= 0:
-            out.add(heads[i][1])
-    return out
-
-
-def _users(root: Path, names: set, skip: set = frozenset()) -> set:
-    """names を使っている関数（"a.py:f"）を、名前の語で探す。"""
-    import py_symbols as ps
-    rx = _word(names)
-    out: set = set()
-    if rx is None:
-        return out
-    for p in sorted(root.glob("*.py")):
-        if p.name.startswith(("test_", "conftest")):
+        try:
+            st = p.stat()
+        except OSError:
             continue
-        text = ps._read_cached(p)
-        spots = [m.start() for m in rx.finditer(text)]
-        if spots:
-            out.update(f"{p.name}:{q}" for q in _owners(text, spots))
-    return out - set(skip)
+        sig = (st.st_mtime_ns, st.st_size)
+        hit = _CHUNKS_MEM.get(p)
+        if hit and hit[0] == sig:
+            out.update(hit[1])
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        ms = list(_CHUNK_PAT.finditer(text))
+        part = {f"{p.name}::{m.group(1)}": text[m.start():nxt]
+                for m, nxt in zip(ms, [x.start() for x in ms[1:]] + [len(text)]) if (m.group(1) or "").startswith("test_")}
+        if len(_CHUNKS_MEM) >= 120:
+            _CHUNKS_MEM.clear()
+        _CHUNKS_MEM[p] = (sig, part)
+        out.update(part)
+    return out
+
+
+
+
+def _ref(f: str) -> str:
+    """"a.py:f" → "a:f"（py_hand の索引の呼び方）。"""
+    rel, _, name = f.partition(":")
+    return f"{Path(rel).stem}:{name}"
+
+
+def _users(idx: dict, refs: set) -> set:
+    """refs（"モジュール:名前"）を使っている関数（"a.py:f"）。取り込みまで引いて当てるので、同じ名前の別物は入らない（idx は py_hand.index）。"""
+    refs = refs | {f"?:{r.split('.')[-1]}" for r in refs if "." in r}      # クラスの手は、持ち主の分からない呼び方でも使われる
+    return {f"{rel}:{q}" for rel, ent in idx.items() if not rel.startswith(("test_", "conftest"))
+            for q, got in ent["uses"].items() if not refs.isdisjoint(got)}
 
 
 # ---------------------------------------------------------------- 3. 選ぶ
@@ -301,20 +293,20 @@ def pick(changes, root: Path = HERE, budget: float = BUDGET, limit: int = MAX_PI
     """直した所を通る試験を選ぶ。changes: [(相対パス, 前の本文, 後の本文)]（書いた後に呼ぶ）。
 
     返すのは {"ids": pytest に渡す名前, "total": 当たる試験の本数, "sec": 見積もり, "funcs": 直した関数}。
-    直した試験は必ず入れ、あとは「通る関数の少ない＝その関数を名指しで見ている試験」から、見積もりの秒に収まるまで。
+    直した試験は必ず入れ、次に「直した関数を直に使う試験」、あとは「通る関数の少ない試験」から、見積もりの秒に収まるまで。
     """
+    import py_hand
     root = Path(root)
     sym = changed_symbols(changes)
     seen = load_map(map_path or root / MAP_FILE.name)
     chunks = _test_chunks(root)
-    funcs = set(sym["funcs"])
-    if sym["consts"]:
-        funcs |= _users(root, {n for _, n in sym["consts"]})
+    idx = py_hand.index(root, [p.name for p in root.glob("*.py")])
+    refs = {_ref(f) for f in sym["funcs"]} | {_ref(f"{f}:{n}") for f, n in sym["consts"]}
+    funcs = sym["funcs"] | _users(idx, {_ref(f"{f}:{n}") for f, n in sym["consts"]})
     known = set().union(*(ks for _, ks in seen.values())) if seen else set()
-    fresh = {f for f in funcs if f not in known}     # 覚えに無い関数（新しい・どの試験も通らない）は、使う側へ 2 段たどる
-    step = set(fresh)
+    step = {f for f in funcs if f not in known}      # 覚えに無い関数（新しい・どの試験も通らない）は、使う側へ 2 段たどる
     for _ in range(2):
-        step = _users(root, {f.split(":")[1].split(".")[-1] for f in step}, funcs) if step else set()
+        step = _users(idx, {_ref(f) for f in step}) - funcs
         if len(step) > 40:                           # どこからも使う部品は、たどっても絞れない
             break
         funcs |= step
@@ -323,18 +315,18 @@ def pick(changes, root: Path = HERE, budget: float = BUDGET, limit: int = MAX_PI
     want: dict = {}                                  # 試験 → 近さ（小さいほど先）
     for t, (_, ks) in seen.items():
         if t in chunks and ks & funcs:
-            want[t] = (1, len(ks))
-    rx = _word({f.split(":")[1].split(".")[-1] for f in funcs if f.split(":")[1] not in ("main", "inspect")})
-    if rx is not None:
-        for t, body in chunks.items():
-            if t not in seen and rx.search(body):    # 覚えに無い試験（足したばかり・覚えの無い Python）は本文の名前で
-                want.setdefault(t, (2, len(body)))
+            want[t] = (2, 0, len(ks))
+    for t, (depth, weak, size, _via) in py_hand.reach(idx, sorted(refs)).items():
+        if t in chunks and not depth and not weak:   # 直に使う試験が先（新しい部品の試験が、通りすがりの試験に押し出されていた・2026-12-25）
+            want[t] = (1, 0, len(seen[t][1]) if t in seen else size)
+        elif t in chunks and t not in seen:          # 覚えに無い試験（足したばかり・覚えの無い Python）は、たどった近さで
+            want[t] = (3, depth, size)
     rxh = _word({n for _, n in sym["helpers"]})
     if rxh is not None:
         files = {f for f, _ in sym["helpers"]}
         for t, body in chunks.items():
             if t.split("::")[0] in files and rxh.search(body):
-                want[t] = (0, len(body))
+                want[t] = (0, 0, len(body))
     order = must + sorted((t for t in want if t not in must), key=lambda t: want[t])
     ids, total = [], 0.0
     for t in order:
@@ -380,6 +372,40 @@ def _sid() -> str:
     return (os.environ.get("CLAUDE_CODE_SESSION_ID") or "")[:8]
 
 
+def _sig(root: Path = HERE) -> str:
+    """いまの中身の印（.py の名前・更新の時刻・大きさ）。同じ間は、前に裏で回した結果がそのまま使える。"""
+    with os.scandir(root) as it:
+        rows = sorted(f"{e.name}|{e.stat().st_mtime_ns}|{e.stat().st_size}" for e in it
+                      if e.name.endswith(".py") and not e.name.startswith("_"))
+    return f"{zlib.crc32(chr(10).join(rows).encode('utf-8')):08x}"
+
+
+def bg_result(root: Path = HERE, path: Path = BG, wait: float = 100) -> str:
+    """いまの中身のまま裏で回した全部の試験があれば、その結果（走っている間は終わるのを待つ）。無ければ ""＝その場で回す。
+
+    直しの後に test="all" だけを撃ち直す手が、同じ試験をもう 1 度初めから回していた（2026-12-25）。
+    """
+    if _in_test(path) or (path == BG and Path(root).resolve() != HERE):
+        return ""
+    t0 = time.time()
+    while True:
+        d = _read_bg(path)
+        if not d or d.get("sig") != _sig(root) or time.time() - float(d.get("ts") or 0) > 86400:
+            return ""
+        if not d.get("running"):
+            break
+        if time.time() - t0 > wait or time.time() - float(d.get("ts") or 0) > BG_LIMIT:
+            return ""
+        time.sleep(0.3)
+    if not d.get("summary"):
+        return ""
+    if d.get("rc", 0) == 0:
+        return (f"[OK] 全部の試験は、前の直しの後に裏で回して通っています（{d['summary']}・{d.get('sec', 0):.0f} 秒）。"
+                "そこから中身が変わっていないので、回し直していません。")
+    _write_bg(path, {**d, "shown": True})
+    return "[NG] 前の直しの後に裏で回した全部の試験で、新しく落ちた物があります" + _fail_text(d)
+
+
 def bg_start(root: Path = HERE, path: Path = BG) -> bool:
     """全部の試験を裏で回し始める（前の回が残っていれば、そちらは札が替わったのを見て自分でやめる）。試験の中では回さない。"""
     if "PYTEST_CURRENT_TEST" in os.environ or Path(root).resolve() != HERE:
@@ -391,7 +417,7 @@ def bg_start(root: Path = HERE, path: Path = BG) -> bool:
         flags = (subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
                  | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
     try:
-        _write_bg(path, {"token": token, "running": True, "ts": time.time(), "sid": _sid()})
+        _write_bg(path, {"token": token, "running": True, "ts": time.time(), "sid": _sid(), "sig": _sig(HERE)})
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--bg", token, str(path)], cwd=str(HERE),
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          creationflags=flags)
@@ -405,7 +431,8 @@ def pretest_start(root: Path = HERE) -> None:
     script = HERE.parent / "publish" / "pretest.py"
     if "PYTEST_CURRENT_TEST" in os.environ or Path(root).resolve() != HERE or not script.is_file():
         return
-    flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0
+    flags = (subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+             | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)) if os.name == "nt" else 0
     try:
         subprocess.Popen([sys.executable, str(script)], cwd=str(script.parent), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
@@ -494,15 +521,25 @@ def _bg_main(token: str, path: str) -> int:
         new = [v for k, v in bad.items() if before is None or k not in before]
         # 試験を集めるところで落ちた（構文・取り込みの間違い）。分けて回すと番号が 1 になるので、試験名の無い ERROR も見る
         broken = rc not in (0, 1) or any(v.startswith("ERROR ") and "::" not in k for k, v in bad.items())
-        _write_bg(Path(path), {"token": token, "running": False, "ts": time.time(), "sid": _read_bg(path).get("sid", ""),
-                               "rc": 1 if new or broken else 0, "sec": round(time.time() - t0, 1), "summary": last,
+        more = ""
+        if new and not broken and Path(path) == BG:      # 次の 1 手で直せる材料（期待の書き直しの下書き・落ちた所）まで、裏のうちに揃える
+            try:
+                import py_fails
+                more = py_fails.explain("\n".join(new), HERE, 20)[:6000]
+            except Exception:
+                pass
+        was = _read_bg(path)
+        if was.get("token") != token:
+            return 1
+        _write_bg(Path(path), {"token": token, "running": False, "ts": time.time(), "sid": was.get("sid", ""), "sig": was.get("sig", ""),
+                               "more": more, "rc": 1 if new or broken else 0, "sec": round(time.time() - t0, 1), "summary": last,
                                "first": before is None and not broken, "fails": new[:12], "n_fail": len(new),
                                "tail": lines[-6:] if broken and not new else []})
         if not broken:
             merge_map(d, full=True, bad=bad)
         try:
-            import vbam_locate               # 直す所を当てる索引も、直しの分を足しておく
-            vbam_locate.refresh()
+            import py_locate                 # 直す所を当てる索引も、直しの分を足しておく
+            py_locate.refresh()
         except Exception:
             pass
     return 0
@@ -511,7 +548,7 @@ def _bg_main(token: str, path: str) -> int:
 def _fail_text(d: dict) -> str:
     body = d.get("fails") or d.get("tail") or []
     more = f"\n  …ほか {d['n_fail'] - len(body)} 件" if d.get("n_fail", 0) > len(body) else ""
-    return f"（{d.get('summary') or '途中で落ちた'}・{d.get('sec', 0):.0f} 秒）:\n  " + "\n  ".join(body) + more
+    return f"（{d.get('summary') or '途中で落ちた'}・{d.get('sec', 0):.0f} 秒）:\n  " + "\n  ".join(body) + more + ("\n" + d["more"] if d.get("more") else "")
 
 
 def bg_note(path: Path = BG) -> str:

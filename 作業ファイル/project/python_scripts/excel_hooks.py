@@ -12,11 +12,12 @@
 会話の終わりには、道具の直しの後に裏で回した全部の試験を確かめ、落ちていれば 1 度だけ続きを頼む（vbam_testpick・2026-12-24）。
 同じく終わりに、ブックの無い Excel が残っていれば、閉じてから終えるよう頼む（2026-12-25 試しの後に空の窓を残した）。
 
-道具の .py を手（Edit・Write・自前の台本・sed など）で書き換えようとしたら止め、py_fix へ回す（guard・2026-12-25）。
-案内を流すだけでは守られず、一度手で直し始めた会話は最後まで手直しだった。py_fix を使う人だけが足す。
+道具の .py を手（Edit・Write・自前の台本・sed など）で書き換えたら、py_fix の後半（構文・import・呼び元・当たる試験・控え）を
+その場で走らせ、手で読んだら、中で使う関数と試験の番地を添える（after・中身は py_hand・2026-12-25）。
+手直しを止めていた前の仕掛け（guard）は、撃ち直しの分だけ手が増えたので替えた。道具を直す人だけが足す。
 
 登録: py excel_hooks.py --install（~/.claude/settings.json に足す・何度撃っても 1 つだけ）
-手直しを止める仕掛けも: py excel_hooks.py --install guard
+手で読んだ・直したときの後半も: py excel_hooks.py --install hand
 外す: py excel_hooks.py --uninstall
 何があっても頼みを止めない（フックとしては常に 0 で終わる）。
 """
@@ -108,125 +109,17 @@ def build(prompt, paths=None):
     return "\n\n".join(parts)
 
 
-GUARD_TOOLS = "Edit|Write|Bash|PowerShell"
-_STR = r"[rRbBfFuU]{0,2}(?:'([^'\n]*)'|\"([^\"\n]*)\")"
+class _Hand:
+    """py_hand に貸す手。重い部品（vbam_pytools）は、道具の .py に関わる手のときだけ読み込む（道具を撃つたびに通る所なので）。"""
+    PATS = ("*.py",)
+
+    def __getattr__(self, name):
+        import vbam_pytools
+        return getattr(vbam_pytools.Hand, name)
 
 
-def _tool_py(path, cwd=""):
-    """道具の .py を指す道なら、その名前（違えば ""）。控えや試しの写し（python_scripts の外）は数えない。"""
-    s = re.sub(r"/+", "/", str(path).strip().strip("\"'").replace("\\", "/"))
-    folder, _, name = s.rpartition("/")
-    if not name.endswith(".py") or not (HERE / name).is_file():
-        return ""
-    if folder in ("", "."):
-        folder = re.sub(r"/+", "/", str(cwd).replace("\\", "/")).rstrip("/")
-        if folder.startswith("?"):               # cd の無い命令: そこに同じ名前の物が無いなら、後で道具のフォルダで走らせる台本
-            folder = folder[1:]
-            if not (Path(folder) / name).is_file():
-                return name
-    if folder.split("/")[-1] != HERE.name:
-        return ""
-    # 全部の道が分かるなら、本物のフォルダかまで見る（試しに丸ごと写した python_scripts は止めない）
-    full = folder if re.match(r"[A-Za-z]:/|/", folder) else f"{str(cwd).lstrip('?')}/{folder}"
-    full = re.sub(r"^/([A-Za-z])/", r"\1:/", re.sub(r"/+", "/", full.replace("\\", "/")))
-    if re.match(r"[A-Za-z]:/", full) and "$" not in full:
-        try:
-            return name if Path(full).resolve() == HERE else ""
-        except OSError:
-            pass
-    return name
-
-
-def _expr_paths(expr, code, depth=0):
-    """Python の式が指しうる道の並び。変数は、同じ台本の中の代入（何度もあれば全部）から引く。分からない分は無い。"""
-    outs = [""]
-    for m in re.finditer(_STR + r"|\b([A-Za-z_]\w*)\b", expr):
-        if m.group(3) is None:
-            got = [m.group(1) if m.group(1) is not None else m.group(2)]
-        elif depth < 3:
-            vals = re.findall(r"(?:^|[\n;(\s])" + re.escape(m.group(3)) + r"\s*=\s*([^=\n;][^\n;]*)", code)
-            got = [p for v in vals[:6] for p in _expr_paths(v, code, depth + 1) if p]
-        else:
-            got = []
-        got = [g for g in dict.fromkeys(got) if g and g not in ("w", "wb", "a", "utf-8")]
-        if got:
-            outs = [(o + "/" + g) if o else g for o in outs for g in got][:24]
-    return outs
-
-
-def hand_edit(tool, inp, cwd=""):
-    """手で書き換えようとしている道具の .py の名前（無ければ ""・純 Python）。"""
-    if tool in ("Edit", "Write"):
-        hit = _tool_py(inp.get("file_path", ""), cwd)
-        if hit or tool == "Edit" or not str(inp.get("file_path", "")).endswith(".py"):
-            return hit
-        code = str(inp.get("content", ""))       # 書き換える台本を先に作る手も同じ
-    else:
-        code = str(inp.get("command", ""))
-    if ".py" not in code:
-        return ""
-    cds = re.findall(r"(?:^|[\n;&(]|&&)\s*(?:cd|Set-Location)\s+(\"[^\"\n]+\"|'[^'\n]+'|[^\s;&]+)", code)
-    if cds:                                      # 何度も移る命令は、道具のフォルダを一度でも通るならそこで見る
-        cds = [c.strip("\"'").replace("\\", "/").rstrip("/") for c in cds]
-        cwd = next((c for c in cds if c.split("/")[-1] == HERE.name), cds[-1])
-    elif cwd:
-        cwd = "?" + str(cwd)
-    # Python の書き込み: open(道, 'w'…)・道.write_text(…)
-    exprs = re.findall(r"\bopen\(\s*([^\n]*?),\s*(?:mode\s*=\s*)?['\"][wa]b?\+?['\"]", code)
-    exprs += re.findall(r"((?:Path\([^\n()]*\)|\([^\n()]*\)|\b\w+))\.write_(?:text|bytes)\(", code)
-    for e in exprs:
-        e = re.split(r"\bopen\(", e)[-1]
-        paths = _expr_paths(e, code)
-        hit = next((h for h in (_tool_py(p, cwd) for p in paths) if h), "")
-        if hit:
-            return hit
-        for fn in re.findall(r"\bdef (\w+)\([^)\n]*\b" + re.escape(e.strip()) + r"\b", code) if re.fullmatch(r"\s*\w+\s*", e) else []:
-            for a, b in re.findall(r"\b" + fn + r"\(\s*" + _STR, code):      # 道を引数で受ける関数: 呼び元の渡す名前を見る
-                if _tool_py(a or b, cwd):
-                    return _tool_py(a or b, cwd)
-        if not any(re.search(r"\.\w{1,5}$", p) for p in paths):
-            # 道が関数の引数や for の変数で来る台本: 台本の中で名指しした道具を見る
-            at = next((p for p in paths if p.replace("\\", "/").rstrip("/").split("/")[-1] == HERE.name), cwd)
-            for a, b in re.findall(_STR, code):
-                hit = _tool_py(a or b, str(at).rstrip("\\/"))
-                if hit:
-                    return hit
-    if tool in ("Edit", "Write"):
-        return ""
-    # シェルの書き込み: sed -i・リダイレクト・tee・cp / mv の行き先・Set-Content など
-    arg = r"(\"[^\"\n]+\"|'[^'\n]+'|[^\s;&|<>]+)"
-    for m in re.finditer(r"\bsed\s+(?:-\w+\s+)*-i[^\n;&|]*|\bperl\s+-\w*i[^\n;&|]*", code):
-        for a in re.findall(arg, m.group(0)):
-            if _tool_py(a, cwd):
-                return _tool_py(a, cwd)
-    outs = re.findall(r"(?<![<=\-])>{1,2}\s*" + arg, code) + re.findall(r"\btee\s+(?:-a\s+)?" + arg, code)
-    outs += re.findall(r"\b(?:Set-Content|Add-Content|Out-File)\s+(?:-(?:Literal|File)?Path\s+)?" + arg, code, re.I)
-    outs += re.findall(r"WriteAll(?:Text|Lines|Bytes)\(\s*" + arg.replace("[^\\s;&|<>]", "[^\\s;&|<>,]"), code)
-    for m in re.finditer(r"(?:^|[\n;&])\s*(?:cp|mv|Copy-Item|Move-Item)\s+([^\n;&|]+)", code):
-        a = [x for x in re.findall(arg, m.group(1)) if not x.startswith("-")]
-        if len(a) >= 2:
-            last = a[-1].strip("\"'")
-            outs.append(last)
-            outs += [last + "/" + re.split(r"[\\/]", x.strip("\"'"))[-1] for x in a[:-1]]
-    return next((h for h in (_tool_py(o, cwd) for o in outs) if h), "")
-
-
-def guard_reason(data):
-    """手直しを止めて返す文（止めないなら ""）。py_fix の側が壊れて動かないときは、直せなくなるので止めない。"""
-    name = hand_edit(str(data.get("tool_name") or ""), data.get("tool_input") or {}, str(data.get("cwd") or ""))
-    if not name:
-        return ""
-    for f in ("vba_mcp_server.py", "vba_manager.py", "vbam_pytools.py", "vbam_testpick.py", "py_symbols.py"):
-        try:
-            compile((HERE / f).read_text(encoding="utf-8-sig"), f, "exec")
-        except (OSError, SyntaxError, ValueError):
-            return ""
-    return (f"道具の {name} を手で書き換える手なので止めました（何も書いていません）。excel-manager の py_fix で直してください: "
-            f'py_fix(edits=[{{"file": "{name}", "old": "…", "new": "…"}}])。直した後の試し撃ちも 1 回で済みます: '
-            'run="台本の道.py 引数"。読むのは py_inspect、公開は py_fix(publish="題")。')
-
-
-def install(path=None, remove=False, guard=False):
+def install(path=None, remove=False, hand=False):
+    real = path is None
     path = Path(path) if path else Path.home() / ".claude" / "settings.json"
     data, old = {}, None
     if path.exists():
@@ -249,16 +142,21 @@ def install(path=None, remove=False, guard=False):
             hooks[event] = lst
         else:
             hooks.pop(event, None)
-    pre = hooks.get("PreToolUse", [])
-    had = [g for g in pre if any(MARK in str(h.get("command", "")) for h in g.get("hooks", []))]
-    if had or guard:                             # 前に足してあれば、--install だけでも残す（道を新しくする）
-        pre = [g for g in pre if g not in had]
-        if not remove:
-            pre.append({"matcher": GUARD_TOOLS, "hooks": [{"type": "command", "command": base + " guard", "timeout": 10}]})
-        if pre:
-            hooks["PreToolUse"] = pre
+    def ours(g):
+        return any(MARK in str(h.get("command", "")) for h in g.get("hooks", []))
+    # 前に足してあれば（手直しを止めていた前の版も）、--install だけでも残す
+    hand = hand or any(ours(g) for ev in ("PreToolUse", "PostToolUse") for g in hooks.get(ev, []))
+    for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+        lst = [g for g in hooks.get(event, []) if not ours(g)]
+        if hand and not remove and event != "PreToolUse":
+            import py_hand
+            lst.append({"matcher": py_hand.MATCHER, "hooks": [{"type": "command", "command": base + " after", "timeout": 90}]})
+        if lst:
+            hooks[event] = lst
         else:
-            hooks.pop("PreToolUse", None)
+            hooks.pop(event, None)
+    if hand and not remove and real:                 # いまの姿を覚えておく（次に手で直した分だけを拾うため）
+        py_hand.changed(HERE, _Hand.PATS)
     try:
         if old is not None:
             path.with_name(path.name + ".bak").write_text(old, encoding="utf-8")
@@ -375,17 +273,18 @@ def left_reason(data, path=LEFT_STATE, wait=3.0):
 
 def main(argv):
     if argv[:1] in (["--install"], ["--uninstall"]):
-        print(install(remove=argv[0] == "--uninstall", guard="guard" in argv[1:]))
+        print(install(remove=argv[0] == "--uninstall", hand="hand" in argv[1:] or "guard" in argv[1:]))
         return 0
-    if argv[:1] == ["guard"]:                    # 道具を撃つたびに通る。ほかの部品は読み込まない
+    if argv[:1] == ["guard"]:                    # 手直しを止めていた前の版の登録が残っていても、何もしない
+        return 0
+    if argv[:1] == ["after"]:                    # 道具を撃つたびに通る
         try:
-            why = guard_reason(json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace") or "{}"))
+            import py_hand
+            text = py_hand.hook(sys.stdin.buffer.read(), HERE, _Hand())
         except Exception:
-            why = ""
-        if why:
-            sys.stdout.buffer.write(json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}},
-                ensure_ascii=False).encode("utf-8"))
+            text = ""
+        if text:
+            sys.stdout.buffer.write(text.encode("utf-8"))
             sys.stdout.flush()
         return 0
     kind = "done" if argv[:1] == ["done"] else "ask"
@@ -398,9 +297,12 @@ def main(argv):
             done = json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace") or "{}")
         except Exception:
             done = {}
-        for check in ("tests", "excel"):
+        for check in ("hand", "tests", "excel"):
             try:
-                if check == "tests":
+                if check == "hand":
+                    import py_hand
+                    why = py_hand.stop_reason(done, HERE, vbam_pytools.sid())
+                elif check == "tests":
                     import vbam_testpick
                     why = vbam_testpick.stop_reason(done)
                 else:
@@ -412,7 +314,12 @@ def main(argv):
                 sys.stdout.flush()
                 return 0
     try:
-        vbam_pytools.mark(kind)
+        if kind == "done":
+            vbam_pytools.close_turn()
+        else:
+            vbam_pytools.mark(kind)
+            import py_hand
+            py_hand.changed(HERE, _Hand.PATS, lambda rel, m: False)      # 前の頼みまでの姿を覚え直す
     except Exception:
         pass
     if kind == "done":
@@ -429,7 +336,9 @@ def main(argv):
         return 0
     try:
         # 頼みの文に出た道具の関数の定義・当たる試験の 1 本を先に差し込む（読む往復を消す・2026-12-10）
-        pre = vbam_pytools.prefetch(prompt) if vbam_pytools else ""
+        pre = vbam_pytools.prefetch(prompt, talk=str(data.get("transcript_path") or "")) if vbam_pytools else ""
+        if len(text) + len(pre) > 9800:          # フックが渡せるのは 1 万字まで（超えると丸ごと別のファイルに回される）
+            pre = pre[:9800 - len(text)].rpartition("\n")[0]
     except Exception:
         pre = ""
     text = "\n\n".join(t for t in (text, pre) if t)

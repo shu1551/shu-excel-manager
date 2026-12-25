@@ -80,6 +80,34 @@ def test_inspect_outline_for_bare_file_target(tmp_path):
     assert "見取り図" not in pt.inspect(["../m.py"], root=sub)  # 道具のフォルダの外は読まない
 
 
+def test_inspect_reads_js_and_vba_inside_strings_by_name(tmp_path):
+    """文字列の中の JS・VBA は定数の中身としか見えず、手で読むしかなかった（手読みの 4 割・2026-12-25）。"""
+    (tmp_path / "page.py").write_text(
+        '_JS = """\nfunction paintRow(i) {\n  return drawCell(i);\n}\nfunction drawCell(i) {\n  return i;\n}\n'
+        'el.onclick = paintRow;\n\nvar a = 1;\n"""\n\n\ndef outer():\n    def deep_one():\n        return 1\n    return deep_one\n',
+        encoding="utf-8")
+    for target in ("paintRow", "page.py:paintRow"):
+        out = pt.inspect([target], root=tmp_path)
+        assert "### page.py:L2-L4 (paintRow・文字列の中の JS)" in out and "L3:   return drawCell(i);" in out, out
+        assert "page.py:L8: el.onclick = paintRow;" in out and "中で呼ぶ関数: page.py:L5-7 drawCell" in out, out
+    assert "— paintRow（L2-L4）" in pt.inspect(["/drawCell\\(i\\);/"], root=tmp_path)   # 当たりの持ち主も関数の名前で
+    assert "### page.py:L15-L16 (deep_one)" in pt.inspect(["deep_one"], root=tmp_path)    # 関数の中の関数も名前だけで
+
+
+def test_inspect_reads_documents_of_the_same_work_only(tmp_path):
+    work = tmp_path / "work"
+    tool = work / "tool"
+    tool.mkdir(parents=True)
+    (work / "CLAUDE.md").write_text("決まり\n二行目\n", encoding="utf-8")
+    (work / "M.bas").write_bytes("Sub あ()\r\nEnd Sub\r\n".encode("cp932"))
+    (work / "api_token.txt").write_text("abc", encoding="utf-8")
+    (tmp_path / "other.md").write_text("よそ", encoding="utf-8")
+    out = pt.inspect(["CLAUDE.md", "../M.bas", "../CLAUDE.md:L2"], root=tool)
+    assert "L1: 決まり" in out and "L1: Sub あ()" in out and "## ../CLAUDE.md:L2-L2（全 2 行）\nL2: 二行目" in out, out
+    for bad in ("../api_token.txt", "../../other.md", str(tmp_path / "other.md")):
+        assert "ファイルがありません" in pt.inspect([bad], root=tool), bad
+
+
 def test_publish_now_stops_at_failed_step(tmp_path, monkeypatch):
     import sys
     ok = [sys.executable, "-c", "print('ok')"]
@@ -89,6 +117,40 @@ def test_publish_now_stops_at_failed_step(tmp_path, monkeypatch):
     assert out.startswith("[NG]") and "1 failed" in out and "公開していません" in out
     monkeypatch.setattr(pt, "publish_steps", lambda *a, **k: [ok, ok])
     assert pt.publish_now("題", [], root=tmp_path).startswith("[OK] 全部の試験を通して公開")
+
+
+def test_search_with_many_hits_gives_the_lines_only_and_one_file_can_be_named(tmp_path):
+    """当たりの多い検索は当たった行だけ（前後の行は 3 割しか使われなかった）。ファイルを名指しして探せる（2026-12-25）。"""
+    (tmp_path / "vbam_a.py").write_text("def f():\n    pass\n\n\n" + "".join(f"def g{i}():\n    x = {i}\n    return x\n\n\n" for i in range(50)), encoding="utf-8")
+    (tmp_path / "vbam_b.py").write_text("def h():\n    y = 1\n    return y\n", encoding="utf-8")
+    out = pt.inspect(["/return /"], root=tmp_path, max_chars=20000)
+    assert "51 件と多い" in out and "x = 3\n" not in out and "L7> return x  ← g0\nL12> " in out, out[:600]
+    out = pt.inspect(["vbam_b.py:/return /"], root=tmp_path)
+    assert "（1 件）" in out and "y = 1" in out and "vbam_a.py" not in out, out
+
+
+def test_inspect_lists_only_the_real_callers_and_tests(tmp_path):
+    (tmp_path / "vbam_a.py").write_text("def mark(x):\n    return x\n\n\ndef use():\n    return mark(1)\n", encoding="utf-8")
+    (tmp_path / "vbam_b.py").write_text("class Pen:\n    def mark(self, x):\n        return x\n\n    def go(self):\n        return self.mark(2)\n", encoding="utf-8")
+    (tmp_path / "test_a.py").write_text("import vbam_a\n\n\ndef test_use():\n    assert vbam_a.mark(1) == 1\n\n\ndef test_no():\n    remark = 1\n    assert remark\n", encoding="utf-8")
+    out = pt.inspect(["vbam_a.py:mark"], root=tmp_path)
+    assert "vbam_a.py:L6: return mark(1)（use の中）" in out and "self.mark(2)" not in out, out
+    assert "関連テスト: test_a.py:test_use" in out and "test_no" not in out, out
+    out = pt.inspect(["Pen.mark"], root=tmp_path)
+    assert "self.mark(2)" in out and "vbam_a.py:L6" not in out, out
+
+
+def test_run_again_and_moves_are_told_in_the_reply(monkeypatch, tmp_path):
+    import py_hand
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    monkeypatch.setattr(pt, "mark", lambda *a, **k: None)
+    monkeypatch.setattr(pt, "publish_note", lambda *a, **k: "")
+    monkeypatch.setattr(pt.Hand, "marks", staticmethod(lambda: [{"kind": "ask", "sid": pt.sid()}, {"kind": "inspect", "sid": pt.sid()}, {"kind": "read", "sid": pt.sid()}]))
+    assert "前の試し撃ちがありません" in pt.fix(run="again")
+    (tmp_path / "a.py").write_text("print('値は 5')\n", encoding="utf-8")
+    assert "値は 5" in pt.fix(run=f'"{tmp_path / "a.py"}"') and "値は 5" in pt.fix(run="again")
+    assert py_hand.last_run(pt.HERE, pt.sid()) == f'"{tmp_path / "a.py"}"'
+    assert "読むのは 2 回目" in pt.look(["vbam_pytools.py:sid"])
 
 
 def test_run_after_runs_scripts_in_order_and_stops_at_failure(tmp_path):
@@ -147,48 +209,6 @@ def test_publish_watches_ci_in_background(tmp_path, monkeypatch):
 
 
 # ---- 撃ち直しを減らす（2026-12-24） ----
-SRC = '''class A:
-    def f(self, x):
-        if x > 1:  # 大きい（全角）
-            y = foo(x,  1)
-
-            return y
-        return 0
-'''
-
-
-def _loose(old, new, seg=SRC):
-    hit = pt.loose_match(seg, old, new)
-    return None if hit is None else (seg[:hit[0]] + hit[2] + seg[hit[1]:], hit[3])
-
-
-def test_loose_match_fits_indent_spaces_width_and_line_numbers():
-    """写し違いを合わせて当てる。変えていない行は元の字のまま残す（全角の（）や 2 つ空きを書き換えない）。"""
-    want = SRC.replace("            return y", "            z = 1\n            return y")
-    old = "def f(self, x):\n    if x > 1:  # 大きい(全角)\n        y = foo(x, 1)\n\n        return y"
-    got, what = _loose(old, old.replace("        return y", "        z = 1\n        return y"))
-    assert got == want and "字下げ" in what, got
-    got, what = _loose("L3:         if x > 1:  # 大きい（全角）\nL4:             y = foo(x,  1)",
-                       "L3:         if x > 2:  # 大きい（全角）\nL4:             y = foo(x,  1)")
-    assert got == SRC.replace("x > 1", "x > 2") and "行番号" in what, got
-
-
-def test_loose_match_refuses_when_it_cannot_be_sure():
-    twice = SRC + SRC.replace("class A", "class B")
-    old = "if x > 1:  # 大きい(全角)\n    y = foo(x, 1)"
-    assert _loose(old, old.replace("1)", "2)"), twice) is None                    # 2 か所に当たる
-    assert _loose("y=foo(x, 1)", "y=foo(x, 2)") is None                           # 短い文は、たまたま当たる
-    assert _loose("if x > 1:  # 大きい(全角)\n    y = foo(x, 1)\n    return y", "") is None      # 行の並びが違う
-    add = "return y\n    return 0\n\n\ndef g():\n    return 1"
-    assert _loose("y = foo(x, 1)\n\n        return y\n    return 0", "y = foo(x, 1)\n\n        " + add) is None  # 足す def がどこの物か
-
-
-def test_near_text_shows_the_real_lines():
-    out = pt.near_text(SRC, "if x > 1:  # 大きい\n    y = foo(x, 9)\n\n    return y")
-    assert out.splitlines()[0] == "    L3:         if x > 1:  # 大きい（全角）" and "L4:             y = foo(x,  1)" in out, out
-    assert pt.near_text(SRC, "まったく関わりの無い文がここにある") == ""
-
-
 def test_take_pending_replaces_only_the_missed_one(tmp_path):
     p = tmp_path / "sub" / "pending.json"
     first = [{"file": "a.py", "old": "x", "new": "y"}, {"file": "b.py", "old": "p", "new": "q", "func": "f"}]
@@ -198,13 +218,15 @@ def test_take_pending_replaces_only_the_missed_one(tmp_path):
     got, why = pt.take_pending(p, [{"redo": 2, "old": "P", "new": "q"}, {"file": "c.py", "content": "1"}])
     assert not why and got == [first[0], {"file": "b.py", "old": "P", "new": "q"}, {"file": "c.py", "content": "1"}], got
     assert pt.take_pending(p, [{"redo": 2, "count": 2}])[0][1] == {**first[1], "count": 2}       # 一言だけ足す
+    assert pt.take_pending(p, [{"redo": 2, "old": "P"}])[0][1] == {**first[1], "old": "P"}       # 外れた「直す前の文」だけ（直した文は前のまま）
+    assert pt.take_pending(p, [{"redo": 1, "start": "x ="}])[0][0] == {"file": "a.py", "new": "y", "start": "x ="}
     assert pt.take_pending(p, [{"redo": 1, "drop": True}])[0] == [first[1]]
     assert "ありません" in pt.take_pending(p, [{"redo": 3}])[1]
 
 
 def test_inspect_lists_functions_called_inside(tmp_path):
     out = pt.inspect(["wrap_it"], root=_tree(tmp_path))
-    assert "中で呼ぶ関数" in out and "vbam_mod.py:L5 inner_one(x)" in out, out
+    assert "中で使う物" in out and "vbam_mod.py:L5 inner_one(x)" in out, out
 
 
 def test_fix_stats_counts_turns_reasons_and_seconds(tmp_path):
@@ -226,3 +248,24 @@ def test_fix_stats_counts_turns_reasons_and_seconds(tmp_path):
         f.write(json.dumps({"ts": time.time(), "kind": "fixed", "sid": "a", "ok": True, "undo": True}) + "\n")
     assert pt.fixed_since_publish(log, "a") == [] and pt.fix_stats(14, log)["fixed"] == s["fixed"]
     assert "ありません" in pt.fix_stats_text(14, tmp_path / "none.jsonl")
+
+
+def test_in_tool_work_includes_hand_and_read(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess1234")
+    log = tmp_path / ".py_turns.jsonl"
+    pt.mark("read", log=log)
+    assert pt.in_tool_work(log=log)
+
+
+def test_inspect_file_regex_with_comma(tmp_path):
+    (tmp_path / "a.py").write_text("def foo():\n    return 'aa'\n", encoding="utf-8")
+    out = pt.inspect("a.py:/a{1,2}/", root=tmp_path)
+    assert "検索: a.py:/a{1,2}/" in out
+    assert "return 'aa'" in out
+
+
+def test_run_after_quoted_env_and_python3(tmp_path):
+    s = tmp_path / "echo_env.py"
+    s.write_text("import os; print(os.environ.get('MY_VAL'))\n", encoding="utf-8")
+    ok, out = pt.run_after('MY_VAL="hello world" python3 echo_env.py', root=tmp_path)
+    assert ok and "hello world" in out

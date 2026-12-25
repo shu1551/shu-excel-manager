@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -95,6 +96,15 @@ def test_pick_function_without_tests_goes_to_tests_of_its_users(tree):
     assert _pick(tree, "small(x) * 2", "2 * small(x)")["ids"] == ["test_top.py::test_top"]
 
 
+def test_pick_takes_the_direct_test_first_and_never_a_namesake(tree):
+    """新しい部品を足したとき、同じ名前の別物（よそのファイルの small）を使う試験を選ばない。直に使う試験は、軽い通りすがりより先。"""
+    (tree / "vbam_far.py").write_text("def fresh(x):\n    return 0\n\n\ndef far(x):\n    return fresh(x)\n", encoding="utf-8")
+    (tree / "test_far.py").write_text("import vbam_far\n\n\ndef test_far():\n    assert vbam_far.far(1) == 0\n", encoding="utf-8")
+    (tree / "test_new.py").write_text("import vbam_mod\n\n\ndef test_fresh():\n    assert vbam_mod.fresh(1) == 4\n    assert vbam_mod.small(1) == 2\n", encoding="utf-8")
+    got = tp.pick([("vbam_mod.py", MOD, MOD.replace("small(x) * 2", "2 * small(x)"))], tree, map_path=tree / "map.json")
+    assert got["ids"][0] == "test_new.py::test_fresh" and "test_far.py::test_far" not in got["ids"], got
+
+
 def test_pick_changed_tests_and_their_helpers(tree):
     r = _pick(tree, "assert vbam_mod.uses_limit(4)", "assert vbam_mod.uses_limit(5)", name="test_mod.py")
     assert r["ids"] == ["test_mod.py::test_limit"], r
@@ -179,6 +189,23 @@ def test_background_never_starts_or_stops_from_inside_tests():
     tp.bg_cancel()                                       # 裏の回が回す試験が、その回自身を止めない
     assert tp._read_bg(tp.BG) == before
     assert tp.bg_note() == "" and tp.stop_reason({}) == ""
+
+
+def test_background_result_is_reused_while_nothing_changed(tmp_path):
+    """裏で回した結果は、中身が変わらない間はそのまま使う（test="all" だけの撃ち直しを待たせない・2026-12-25）。"""
+    (tmp_path / "vbam_x.py").write_text("A = 1\n", encoding="utf-8")
+    p = tmp_path / "bg.json"
+    d = {"token": "t", "running": False, "ts": time.time(), "sig": tp._sig(tmp_path), "rc": 0, "summary": "9 passed", "sec": 12}
+    p.write_text(json.dumps(d), encoding="utf-8")
+    assert tp.bg_result(tmp_path, p).startswith("[OK]") and "9 passed" in tp.bg_result(tmp_path, p)
+    p.write_text(json.dumps({**d, "rc": 1, "fails": ["FAILED a"], "n_fail": 1, "more": "[期待の書き直し"}), encoding="utf-8")
+    out = tp.bg_result(tmp_path, p)
+    assert out.startswith("[NG]") and "FAILED a" in out and "期待の書き直し" in out and tp.bg_note(p) == "", out      # 同じ物を 2 度知らせない
+    p.write_text(json.dumps({**d, "running": True}), encoding="utf-8")
+    assert tp.bg_result(tmp_path, p, wait=0) == ""
+    (tmp_path / "vbam_x.py").write_text("A = 22\n", encoding="utf-8")
+    p.write_text(json.dumps(d), encoding="utf-8")
+    assert tp.bg_result(tmp_path, p) == ""               # 中身が変わったら、前の結果は使わない
 
 
 def test_undo_stops_the_background_run(tmp_path, monkeypatch):

@@ -65,77 +65,83 @@ def test_install_skips_wrong_shape(tmp_path):
         assert not (tmp_path / "settings.json.bak").exists()
 
 
-def test_guard_stops_hand_edits_of_tools_only():
-    """道具の .py を手で書き換える手だけを止める。読むだけ・控えや試しの写し・よその .py は通す（2026-12-25）。"""
-    ps = str(eh.HERE)
-    unix = ps.replace("\\", "/")
-    bash = lambda c, cwd="C:/x": eh.hand_edit("Bash", {"command": c}, cwd)
-    q = "'"
-    stop = [
-        f"cd \"{unix}\"; py - <<'EOF'\np='vbam_core.py'; s=open(p,encoding='utf-8').read()\nopen(p,'w',encoding='utf-8').write(s)\nEOF",
-        f"py - <<'EOF'\nP=r{q}{ps}{q}\nopen(P+r'\\vbam_core.py','w').write('')\nEOF",
-        f"py - <<'EOF'\nimport pathlib\np=pathlib.Path(r'{ps}')/'vbam_core.py'\np.write_text('x')\nEOF",
-        f"cd '{unix}' && sed -i 's/a/b/' vbam_core.py", "cd \"$P/python_scripts\" && sed -i 's/a/b/' vbam_core.py",
-        f"cd \"{unix}/../publish\"; sed -i 's/a/b/' ../{eh.HERE.name}/vbam_core.py",
-        f"cp /tmp/a.py \"{unix}/vbam_core.py\"", f"cp /tmp/vbam_core.py \"{unix}\"", f"echo x >> \"{unix}/vbam_core.py\"",
-        f"cd \"{unix}\"\npy - <<'EOF'\ndef sub(f,a,b):\n    s=open(f).read(); open(f,'w').write(s.replace(a,b))\nsub('vbam_core.py','a','b')\nEOF",
-    ]
-    stop += [
-        f"cd /tmp/a; cat > /tmp/a/e.py <<'E'\nf='x.py'; s=open(f).read()\nf=r'{ps}'+r'\\vbam_core.py'; open(f,'w').write(s)\nE\npy e.py",
-        f"cd \"{unix}\"; py - <<'E'\nF={{'vbam_core.py':'x'}}\nfor p,s in F.items(): open(p,'w').write(s)\nE\ncd /tmp",
-        f"py - <<'E'\nP=r'{ps}'\ndef save(n,s): open(P+'/'+n,'w').write(s)\nsave('vbam_core.py','x')\nE",
-        "cat > /tmp/e.py <<'E'\np='vbam_core.py'; s=open(p).read()\nopen(p,'w').write(s)\nE",
-        f"cd \"{unix}\"; py - <<'E'\ndef edit(p,s):\n    open(p,'wb').write(s)\nedit('vbam_core.py',b'')\np='memo.py'; open(p,'w').write('')\nE",
-    ]
-    for c in stop:
-        assert bash(c) == "vbam_core.py", c
-    assert eh.hand_edit("Edit", {"file_path": ps + "\\vbam_core.py"}) == "vbam_core.py"
-    assert eh.hand_edit("PowerShell", {"command": f"Set-Content -Path \"{ps}\\vbam_core.py\" -Value x"}) == "vbam_core.py"
-    go = [
-        f"cd \"{unix}\"; grep -n x vbam_core.py | head > /tmp/o.txt", f"cp \"{unix}/vbam_core.py\" /tmp/keep/",
-        f"cd \"{unix}\"; py sync_tools.py --from proj 2>&1 | tail -3",
-        "py - <<'EOF'\nopen(r'C:\\tmp\\vbam_core.py','w').write('x')\nEOF", "cd /tmp && sed -i 's/a/b/' vbam_core.py",
-        f"cd \"{unix}\"; py - <<'EOF'\ns=open('vbam_core.py').read(); open('C:/tmp/out.txt','w').write(s)\nEOF",
-    ]
-    go += [f"cd /c/tmp && cp a.py copy/{eh.HERE.name}/vbam_core.py", f"echo x > C:/tmp/{eh.HERE.name}/vbam_core.py"]
-    go += [                                              # py_fix に渡す頼みを作る台本・手引きや試しの台本の直し
-        f"cd \"{unix}\"; py - <<'E'\nT='vbam_core.py'; L=open(T).read()\njson.dump(L,open(sys.argv[1]+'/e.json','w'))\nE",
-        f"cd \"{unix}\"; py - <<'E'\np='../HANDOVER.md'; s=open(p).read()\nopen(p,'w').write(s+'vbam_core.py')\nE",
-    ]
-    for c in go:
-        assert bash(c) == "", c
-    assert eh.hand_edit("Edit", {"file_path": "C:/other/vbam_core.py"}) == ""
-    assert eh.hand_edit("Write", {"file_path": "C:/other/a.py", "content": "print('vbam_core.py')"}) == ""
-    why = eh.guard_reason({"tool_name": "Edit", "tool_input": {"file_path": ps + "/vbam_core.py"}})
-    assert "py_fix(edits=" in why and "vbam_core.py" in why
-
-
-def test_guard_is_installed_only_when_asked_and_kept_after(tmp_path):
+def test_after_hook_is_installed_only_when_asked_and_replaces_the_old_guard(tmp_path):
     p = tmp_path / "settings.json"
     other = {"matcher": "Edit", "hooks": [{"type": "command", "command": "other.py"}]}
-    p.write_text(json.dumps({"hooks": {"PreToolUse": [other]}}), encoding="utf-8")
-    pre = lambda: json.loads(p.read_text(encoding="utf-8"))["hooks"].get("PreToolUse")
+    p.write_text(json.dumps({"hooks": {"PreToolUse": [other], "PostToolUse": [other]}}), encoding="utf-8")
+    hooks = lambda: json.loads(p.read_text(encoding="utf-8"))["hooks"]
     eh.install(p)
-    assert pre() == [other]                              # 頼まなければ足さない
-    eh.install(p, guard=True)
+    assert hooks()["PreToolUse"] == [other] and hooks()["PostToolUse"] == [other]      # 頼まなければ足さない
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["hooks"]["PreToolUse"].append({"matcher": "Edit|Write|Bash|PowerShell", "hooks": [{"type": "command", "command": '"py" "x/excel_hooks.py" guard'}]})
+    p.write_text(json.dumps(d), encoding="utf-8")
+    eh.install(p)                                        # 手直しを止めていた前の版は、後半を引き受ける形に替わる
     eh.install(p)
-    assert len(pre()) == 2 and pre()[1]["hooks"][0]["command"].endswith(" guard")
+    h = hooks()
+    assert h["PreToolUse"] == [other] and len(h["PostToolUse"]) == 2 and len(h["PostToolUseFailure"]) == 1, h
+    assert h["PostToolUse"][1]["hooks"][0]["command"].endswith(" after") and "Read" in h["PostToolUse"][1]["matcher"]
     eh.install(p, remove=True)
-    assert pre() == [other]
+    assert hooks() == {"PreToolUse": [other], "PostToolUse": [other]}
 
 
-def test_tool_names_with_cell_inside_are_not_sheet_talk():
-    """「エクセルマネージャー」は「セル」を含むだけ。道具を直す頼みに、表の手順を差し込まない（2026-12-24）。"""
-    assert eh.kinds("エクセルマネージャーの更新登録が遅い") == []
-    assert eh.kinds("エクセルマネージャーで表を直して") == ["sheet"]
+def test_after_hook_never_stops_the_work(monkeypatch, capsysbinary):
+    import io
+
+    import py_hand
+    got = []
+    monkeypatch.setattr(py_hand, "hook", lambda raw, root, kit: got.append((raw, root, kit.PATS)) or '{"x": 1}')
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"{}"), encoding="utf-8"))
+    assert eh.main(["after"]) == 0 and capsysbinary.readouterr().out == b'{"x": 1}' and got == [(b"{}", eh.HERE, ("*.py",))]
+    monkeypatch.setattr(py_hand, "hook", lambda *a: 1 / 0)
+    assert eh.main(["after"]) == 0 and eh.main(["guard"]) == 0 and capsysbinary.readouterr().out == b""
+
+
+def test_a_hand_fix_goes_through_the_real_hook_scripts(tmp_path):
+    """フックの台本そのもので: 頼み → 手で直す → 構文を壊す → 終わろうとすると止まる → 直せば終われる（道具の一式を台に写して通す）。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+    root, tmp = tmp_path / "台", tmp_path / "tmp"
+    root.mkdir()
+    tmp.mkdir()
+    for n in ('excel_hooks.py', 'vbam_pytools.py', 'vbam_testpick.py', 'py_hand.py', 'py_fails.py', 'py_symbols.py', 'py_locate.py'):
+        shutil.copy2(Path(eh.__file__).parent / n, root)
+    part = root / "part.py"
+    part.write_text("LIMIT = 3\n\n\ndef small(x):\n    return x + LIMIT\n", encoding="utf-8")
+    (root / "test_part.py").write_text("import part\n\n\ndef test_small():\n    assert part.small(1) == 4\n", encoding="utf-8")
+    env = {**os.environ, "TEMP": str(tmp), "TMP": str(tmp), "TMPDIR": str(tmp), "CLAUDE_CODE_SESSION_ID": "bench"}
+
+    def fire(kind, **d):
+        r = subprocess.run([sys.executable, str(root / "excel_hooks.py"), *([kind] if kind != "ask" else [])], cwd=root, env=env, capture_output=True,
+                           input=json.dumps({"session_id": "bench", "cwd": str(root), **d}).encode("utf-8"), timeout=60)
+        assert r.returncode == 0 and not r.stderr, r.stderr.decode("utf-8", "replace")
+        return json.dumps(json.loads(r.stdout), ensure_ascii=False) if r.stdout.startswith(b"{") else r.stdout.decode("utf-8")
+
+    def edit(old, new):
+        part.write_text(part.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+        return fire("after", tool_name="Edit", tool_input={"file_path": str(part), "old_string": old, "new_string": new}, tool_response={})
+    fire("ask", prompt="part.py の small を直して")
+    out = edit("x + LIMIT", "LIMIT + x")
+    assert "手直しの後" in out and "1 passed" in out, out
+    out = edit("def small(x):", "def small(x:")
+    assert "構文が壊れている" in out, out
+    assert '"block"' in fire("done", stop_hook_active=False)
+    assert "1 passed" in edit("def small(x:", "def small(x):")
+    assert '"block"' not in fire("done", stop_hook_active=False)
+    row = [json.loads(x) for x in (root / ".py_turns.jsonl").read_text(encoding="utf-8").splitlines()][-1]
+    assert (row["kind"], row["reads"], row["fixes"]) == ("done", 0, 3) and row["more"], row
 
 
 def test_stop_asks_to_go_on_only_when_background_tests_failed(monkeypatch, capsysbinary):
     import io
 
+    import py_hand
     import vbam_pytools
     import vbam_testpick
     marks = []
+    monkeypatch.setattr(py_hand, "stop_reason", lambda *a: "")
     monkeypatch.setattr(vbam_pytools, "mark", lambda kind, *a, **k: marks.append(kind))
     for why in ("落ちています", ""):
         monkeypatch.setattr(vbam_testpick, "stop_reason", lambda d, w=why: w if d == {"stop_hook_active": False} else "読めていない")

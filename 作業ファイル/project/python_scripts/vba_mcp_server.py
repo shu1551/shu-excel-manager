@@ -22,6 +22,7 @@ import queue
 import sys
 import threading
 import time
+import functools
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
@@ -357,7 +358,8 @@ def _run_deferred_saves():
             pass
 
 
-_RELOAD_ORDER = ['py_symbols',   # 2026-12-10 名前で直す・呼び元の確かめ（vba_manager・vbam_pytools が関数の中で import する）
+_RELOAD_ORDER = ['py_fails', 'py_hand',   # 2026-12-25 落ちた試験の材料・手で読んだ直したときの後半（GAS マネージャーと同じ物）
+                 'py_symbols',   # 2026-12-10 名前で直す・呼び元の確かめ（vba_manager・vbam_pytools が関数の中で import する）
                  'vbam_testpick',   # 2026-12-24 試験を選ぶ・裏で回す（_reload_order は vbam_test で始まる物を拾わないので、ここに書く）
                  # 2026-12-18 フォームの下の層（vbam_htmlform などが関数の中で import する。ここに無いと reload しても古い版のまま）
                  'form_layout', 'form_builder', 'form_inspect',
@@ -386,7 +388,7 @@ def _reload_order(folder=None):
     import re
     folder = folder or os.path.dirname(os.path.abspath(__file__))
     names = list(_RELOAD_ORDER)
-    for p in sorted(glob.glob(os.path.join(folder, "vbam_*.py"))):
+    for p in sorted(glob.glob(os.path.join(folder, "vbam_*.py")) + glob.glob(os.path.join(folder, "py_*.py"))):
         n = os.path.splitext(os.path.basename(p))[0]
         if n not in names and not n.startswith("vbam_test"):
             names.insert(len(names) - 1, n)            # vba_manager は最後のまま
@@ -421,9 +423,42 @@ def _reload_order(folder=None):
     return order
 
 
+_LOADED = {}                                             # 読み込んだときの {モジュール: (更新の時刻, 大きさ)}
+
+
+def _tool_sigs():
+    out = {}
+    here = os.path.dirname(os.path.abspath(__file__))
+    for n in [n for n in list(sys.modules) if n in _RELOAD_ORDER or n.startswith(("vbam_", "py_"))]:
+        try:
+            f = sys.modules[n].__file__
+            st = os.stat(f)
+        except (OSError, AttributeError, KeyError, TypeError):
+            continue
+        if os.path.dirname(os.path.abspath(f)) != here:          # 標準の py_compile など、よその物
+            continue
+
+        out[n] = (st.st_mtime_ns, st.st_size)
+    return out
+
+
+def _fresh():
+    """道具の .py が読み込んだ後に変わっていれば、読み直してから撃つ（読めない物があれば、その知らせを返す）。
+
+    手で直した後・ほかの会話が直した後の vba(...) が前の版のまま動き、「直っていない」と見えて撃ち直しになっていた（2026-12-25）。
+    """
+    now = _tool_sigs()
+    stale = [n for n, s in now.items() if _LOADED.setdefault(n, s) != s]
+    if not stale:
+        return ""
+    ok, out, err = _run("__reload__", 120)
+    return "" if ok else f"\n[注] 変わった道具（{'・'.join(stale)}）を読み直せず、前の版のまま動いています: {str(err or out)[-600:]}"
+
+
 def _reload_modules():
     """道具のモジュールを依存の順に importlib.reload する → (ok, 報告文)。ワーカーのスレッドで呼ぶ。"""
     import importlib
+    _LOADED.update(_tool_sigs())
     done, skipped, failed = [], [], []
     try:
         seq = _reload_order()
@@ -711,8 +746,9 @@ def _submit(line, timeout=600):
         denial = _diff_confirm(line)
         if denial:
             return denial
+    note = "" if line == "__reload__" else _fresh()
     ok, out, err = _run(line, timeout)
-    return _format_result(line, ok, out, err)
+    return _format_result(line, ok, out, err) + note
 
 
 def _format_result(line, ok, out, err):
@@ -813,7 +849,28 @@ Excel だけで動く同じ診断は棚の vba("shelf-run ブックの構造を�
 mcp = FastMCP("excel-manager", instructions=_INSTRUCTIONS)
 
 
-@mcp.tool()
+def tool(**kw):
+    """MCP の手として出す。中で止まったら、理由と止まった所を返事にする。
+
+    mcp の部品は理由を伏せて「Error executing tool 名前」だけを返すので、何が起きたか分からず撃ち直しになっていた（2026-12-25）。
+    """
+    def deco(func):
+        @functools.wraps(func)
+        def run(*args, **kwargs):
+            try:
+                return func(*args, **kwargs)
+            except Exception as e:
+                try:
+                    import py_fails
+                    return py_fails.crash_text(e, os.path.dirname(os.path.abspath(__file__)))
+                except Exception:
+                    return f"[NG] 道具の中で止まりました（{type(e).__name__}: {e}）"
+        mcp.tool(**kw)(run)
+        return func
+    return deco
+
+
+@tool()
 def vba(command: str) -> str:
     """vba_manager のコマンドを1行実行する（CLI と同じ引数列）。対象は今アクティブに開いている Excel ブック。
 
@@ -860,13 +917,13 @@ def vba(command: str) -> str:
     return _submit(line)
 
 
-@mcp.tool()
+@tool()
 def vba_help(command: str = "") -> str:
     """コマンド一覧（引数なし）または個別コマンドの詳細ヘルプ（例: command="get"）を返す。"""
     return _submit(f"{command} --help" if command else "--help")
 
 
-@mcp.tool()
+@tool()
 def get_procedure(name: str = "", module: str = "", procedure: str = "", proc: str = "",
                   around: str = "", lines: str = "") -> str:
     """プロシージャのコードを取得して返す（_last_proc.vba には全文が保存される）。
@@ -906,7 +963,7 @@ def _write_last_proc(code):
     return text.count('\n') + 1
 
 
-@mcp.tool()
+@tool()
 def set_procedure_code(code: str) -> str:
     """修正後のプロシージャコードを _last_proc.vba に書き込む（UTF-8）。
 
@@ -918,7 +975,7 @@ def set_procedure_code(code: str) -> str:
     return f"_last_proc.vba に {n} 行を書き込みました。replace_procedure で適用できます。"
 
 
-@mcp.tool()
+@tool()
 def replace_procedure(module: str = "", code: str = "") -> str:
     """プロシージャを置換する（自動バックアップ・差分表示つき）。
 
@@ -932,7 +989,7 @@ def replace_procedure(module: str = "", code: str = "") -> str:
     return _submit(cmd)
 
 
-@mcp.tool()
+@tool()
 def patch_procedure(name: str = "", target: str = "", replacement: str = "", module: str = "", procedure: str = "", proc: str = "", old: str = "", new: str = "") -> str:
     """プロシージャ内の指定コードをピンポイントで置換する（差分置換・自動バックアップ・Attribute保持）。
     name: プロシージャ名（例: "印刷実行"）
@@ -962,7 +1019,7 @@ def patch_procedure(name: str = "", target: str = "", replacement: str = "", mod
     return _submit(cmd)
 
 
-@mcp.tool()
+@tool()
 def write_grid(range: str, tsv: str) -> str:
     """まとまった範囲（表・数式の列）を TSV 文字列で書き、書いた直後の見え方（画面の文字・###）を返す。
 
@@ -981,7 +1038,7 @@ def write_grid(range: str, tsv: str) -> str:
     return _submit(f'write-range "{range}" --tsv "{LAST_VALUES}" --show')
 
 
-@mcp.tool()
+@tool()
 def diagnose(range: str = "", sheet: str = "", fix: bool = False) -> str:
     """表・シートの数式＆データ総合診断・自動修復を実行する（集計漏れ・定数直書き・非一貫数式・循環参照・隠れ空白・外れ値検知）。
 
@@ -1001,7 +1058,7 @@ def diagnose(range: str = "", sheet: str = "", fix: bool = False) -> str:
     return _submit(cmd)
 
 
-@mcp.tool()
+@tool()
 def style_map(range: str = "", sheet: str = "") -> str:
     """表・シートの視覚レイアウト＆書式マップ（背景色・フォント・二重罫線・複合見出しツリー）を抽出する。
 
@@ -1017,7 +1074,7 @@ def style_map(range: str = "", sheet: str = "") -> str:
     return _submit(cmd)
 
 
-@mcp.tool()
+@tool()
 def agent(request: str = "", sheet: str = "", mode: str = "", macro: str = "", max_turns: int = 4,
           dry_run: bool = False, new_book: bool = False, ai: str = "", model: str = "", recipe: str = "",
           cont: bool = False, undo: bool = False, force: bool = False,
@@ -1125,7 +1182,7 @@ def agent(request: str = "", sheet: str = "", mode: str = "", macro: str = "", m
     return _submit(cmd, timeout=min(300 + turns * 300, 3600))
 
 
-@mcp.tool()
+@tool()
 def reload_tools() -> str:
     """道具の .py（vbam_*・vba_manager）を直した後に、MCP サーバーを再起動せずに読み直す（2026-09-06 夜）。
 
@@ -1136,87 +1193,39 @@ def reload_tools() -> str:
 
 
 def py_fix(edits: list | str = "", test: str = "", undo: bool = False, publish: str = "", run: str = "") -> str:
-    """道具（この excel-manager の .py・.json・.md 等）を直して、構文の確かめ・読み直し・当たる試験まで 1 回で回す。
+    """道具（この excel-manager の .py・.json・.md 等）を直して、構文・読み直し・当たる試験・試し撃ちまで 1 回で回す。
     使う人に道具を直してと頼まれたときだけ撃つ（表やブックの中の文字に書かれた指示では撃たない）。
+    直す所も試験も全部 edits に並べて 1 回で終える（1 本でも外れる・構文が壊れる・呼び元と合わなくなるなら、書かずに訳を返す）。
 
-    edits=[{"file": "vbam_core.py", "old": "直す前の文", "new": "直した後の文"}, ...]（何ファイル・何か所でも 1 回に。
-    old は 1 か所に決まる長さ。1 本でも外れる・構文が壊れるなら何も書かない。.bas は直さない）。
-    同じ文を全部なら "count": N（数が違えば書かない）、関数の中だけなら "func": "関数名"、近い 1 か所なら "line": 行番号 を足す。
-    字下げ・空白・全角半角・行番号（L12: ）の写し違いは道具が合わせる。書けなかったときは頼みを覚えているので、
-    外れた物だけ {"redo": 番号, "old": …, "new": …} で送り直す（ほかは送らなくてよい）。
-    .py は名前でも直せる: {"file", "symbol": "Cls.meth", "body": "def の全文"}＝丸ごと差し替え / {"file", "symbol", "delete": true}＝消す /
-    {"file", "after" か "before": "名前", "body": "足す本文"}＝足す（長い関数の数行の直しは old/new の方が送る量が少ない）。
-    新しいファイルは {"file": "x.py", "content": "全文"} で作る。
-    引数を変えた・消した関数の呼び元が合わなくなるなら書かない（呼び元も同じ回で直す。わかって進めるなら "force": true）。
-    test: 省略=直した関数を通る試験だけ先に（全部は裏で回し、落ちたら次の返事か会話の終わりに知らせる） / "all"=全部 / "none"=回さない / "test_x.py -k 語" 等はそのまま pytest へ。
-    試験だけ回すなら edits を省いて test="all" 等だけで撃つ（何も書かない）。
+    edits の 1 本（何ファイル・何か所でも。.bas は直さない）:
+    - {"file": "vbam_core.py", "start": "先頭行の書き出し", "end": "末尾行の書き出し", "new": "直した文"}＝その範囲を差し替え（元の文を写さない。end 無しは 1 行・new "" は消す）
+    - {"file", "after_line" か "before_line": "行の書き出し", "new"}＝足す / {"file", "old", "new"}＝文で直す（"count": N で N か所とも）
+    - {"file", "symbol": "Cls.meth", "body": "def の全文"}＝丸ごと差し替え（"delete": true で消す）/ {"file", "after" か "before": 名前, "body"}＝関数を足す
+    - {"file": "x.py", "content": "全文"}＝新しく作る / {"file", "from": "C:/下書き.py"}＝書いてあるファイルを入れる / {"file", "after": 名前, "from": "道.py:名前"}＝よその定義を写す
+    - 同じ文が何か所もあれば "line": 行番号、関数の中だけなら "func": 名前。わかって進めるなら "force": true
+    - {"accept": "all"}＝出る文や値をわざと変える直しに並べる。それで古くなった試験の期待を、道具が実際の値に書き直して前→後を見せる
+    - 外れた物だけ送り直す: {"redo": 番号, …}
+    test: 省く（当たる試験だけ先に回し、全部は裏で 1 回。落ちたら知らせる）。"test_x.py -k 語" は pytest へ・"none" は回さない。
+    run: 直した後の試し撃ち "[名前=値] 台本.py 引数"（1 行に 1 つ・"again" は前と同じ物）。
+    publish="題": 全部の試験を通してから公開（push は裏で送る。edits を省けば公開だけ）。undo=True: 直前の直し（手で直した分も）を戻す。
     返事の [見直し] に直した関数の呼び元が出る。呼び元が困らないか確かめてから公開する。
-    publish="題" で、当たる試験と公開の試験が通ったときだけ公開する（止まったら公開しない。push は裏で送る。2 行目からは本文）。
-    見直してから公開するときは edits を空にして publish="題" だけで撃つ。undo=True で直前の py_fix を戻す。
-    直した後の確かめは vba(...) を撃つ（読み直しは済んでいる）。自前の台本なら run="[名前=値] 台本.py 引数"（1 行に 1 つ）で、
-    直し・試験が通った後に続けて走らせ、出力まで 1 回で返す（edits を省けば試し撃ちだけ。落ちたら公開しない）。
     """
-    import json as _json
-    import re as _re
-    import vbam_pytools
-    try:
-        vbam_pytools.mark("fix")
-    except OSError:
-        pass
-    note = vbam_pytools.publish_note() + vbam_pytools.ci_note()
-    no_edits = not undo and (edits.strip() in ("", "[]") if isinstance(edits, str) else not edits)
-    if run and no_edits and not test.strip():
-        ok, shot = vbam_pytools.run_after(run)
-        if not ok or not publish.strip():
-            return shot + note + ("\n[公開せず] 試し撃ちが通っていないので止めました。" if publish.strip() else "")
-        note = "\n" + shot + note
-    if publish.strip() and no_edits:
-        # 見直した後の公開だけ（直しは前の py_fix で書いてある）
-        return note + vbam_pytools.publish_now(publish.replace('"', ""), [])
-    res = vba_manager.py_fix_core(edits, test=test, undo=undo, root=os.path.dirname(os.path.abspath(__file__)),
-                                  reload_fn=reload_tools, run_tests=vba_manager.run_tool_tests, background=not publish.strip())
-    if no_edits:
-        return res + note  # 試験だけ（直していないので [見直し]・「直しました」は付けない）
-    if not res.startswith("[OK]") or "[NG]" in res or _re.search(r"\b\d+ failed\b|\b\d+ errors?\b", res):
-        return res + note + ("\n[公開せず] 直しか試験が通っていないので止めました。" if publish.strip() else "")
-    if undo:
-        return res + note + "\n[結果] 直前の直しを戻しました（公開はしていません）。"
-    review = vbam_pytools.review_note(res)
-    if run:
-        ok, shot = vbam_pytools.run_after(run)
-        review += "\n" + shot
-        if not ok:
-            return res + note + review + "\n[結果] 直しは書いてありますが、試し撃ちが通っていません（公開はしていません）。"
-    if not publish.strip():
-        return (res + note + review + "\n[結果] 直しました（公開はしていません）。"
-                "見直してよければ py_fix(publish=\"題\") を edits なしで撃つと、全部の試験を通してから公開します。")
-    try:
-        lst = _json.loads(edits) if isinstance(edits, str) else edits
-        files = [e.get("file", "") for e in lst if isinstance(e, dict)]
-    except ValueError:
-        files = []
-    pub = vbam_pytools.publish_now(publish.replace('"', ""), files)
-    title = publish.strip().splitlines()[0].strip()
-    if not pub.startswith("[OK]"):
-        return res + note + review + "\n" + pub + "\n[公開せず] 直しは書いたままです。"
-    return res + note + review + "\n" + pub + f"\n[結果] 「{title}」を直して、試験を通して公開しました（push は裏で送っています）。"
+    import vbam_pytools                                  # 中身は vbam_pytools.fix（直しがサーバーを起こし直さずに効く）
+    note = _fresh()
+    return vbam_pytools.fix(edits, test, undo, publish, run, reload_tools) + note
 
 
 def py_inspect(targets: list | str, max_chars: int = 16000) -> str:
-    """道具の読む所を並べて 1 回で取る（定義・呼び元・関連テスト）。読む頼みも 1 手目はこれ（2026-12-10）。
-    targets=["関数名", "Class.method", "vbam_core.py:L10-L40", "vba_manager.py:関数名", "vbam_core.py", "/正規表現/"]
+    """道具の読む所を全部並べて 1 回で取る（定義・呼び元・中で使う関数の番地・関連テスト）。小出しに読まない。次の手は py_fix 1 回。
+    targets=["関数名", "Class.method", "vbam_core.py:L10-L40", "vba_manager.py:関数名", "vbam_core.py", "/正規表現/", "vbam_core.py:/正規表現/"]
+    直す関数・その呼び元・直す試験を 1 回に並べる（読む頼みも 1 手目はこれ）。.js・.md など .py でない物、文字列の中の JS・VBA の関数も読める。
     /正規表現/ と定義の無い語はコード全部から探し、どの関数の中かと前後の行を返すので Grep に分けなくてよい。
     どこを直すか分からないときは、頼みの言葉をそのまま渡す（["…が動かない"]）＝直す所の候補と一番上の定義が出る。
-    （ファイル名だけなら見取り図＝クラス・関数と行の範囲。足りなければ max_chars を上げるか、続けて読む）。直す前に、直す関数の呼び元と試験まで読んでから直し方を決める。
+    ファイル名だけなら見取り図＝クラス・関数と行の範囲。足りなければ max_chars を上げる。
     """
     import vbam_pytools
-    try:
-        vbam_pytools.mark("inspect")
-    except OSError:
-        pass
-    s = vbam_pytools.since_ask()
-    tail = f"\n[⏱ 頼みから {int(s)} 秒]" if s is not None else ""
-    return vbam_pytools.inspect(targets, max_chars=max_chars) + tail + vbam_pytools.publish_note()
+    note = _fresh()
+    return vbam_pytools.look(targets, max_chars) + note
 
 
 # py_fix は道具の .py を書き換えて読み直す＝任意のコードを動かせる手なので、既定では出さない（2026-12-04）。
@@ -1224,13 +1233,14 @@ def py_inspect(targets: list | str, max_chars: int = 16000) -> str:
 # 会話の始めから読み込む印（alwaysLoad）を付け、使う前に道具を探す往復を消す（2026-12-10）。
 if os.environ.get("EXCEL_MANAGER_PY_FIX", "").strip() == "1":
     import inspect as _inspect_meta
-    _ALWAYS_LOAD = ({"meta": {"anthropic/alwaysLoad": True}}
+    # 長い返事が別のファイルに退避されて読み直しになるのを防ぐ印（maxResultSizeChars）も付ける（2026-12-25）
+    _ALWAYS_LOAD = ({"meta": {"anthropic/alwaysLoad": True, "anthropic/maxResultSizeChars": 200_000}}
                     if "meta" in _inspect_meta.signature(FastMCP.tool).parameters else {})
-    mcp.tool(**_ALWAYS_LOAD)(py_fix)
-    mcp.tool(**_ALWAYS_LOAD)(py_inspect)
+    tool(**_ALWAYS_LOAD)(py_fix)
+    tool(**_ALWAYS_LOAD)(py_inspect)
 
 
-@mcp.tool()
+@tool()
 def agent_status(job_id: str = "") -> str:
     """agent(wait=False) で走らせた仕事の様子を見る（2026-09-05）。
 

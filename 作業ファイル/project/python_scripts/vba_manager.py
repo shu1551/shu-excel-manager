@@ -2289,15 +2289,41 @@ def run_tool_tests(extra=None):
         cmd += ["-n", str(max(1, min(8, os.cpu_count() or 2))), "--dist", "worksteal"]
     cmd += extra
     t0 = time.perf_counter()
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+    fails_path = ""
     if not any(a.startswith("-n") for a in cmd):
-        # 1 本の手で回すときは pytest の追加部品を読み込まない（起こすだけで 0.5 秒・2026-12-25）
+        # 1 本の手で回すときは pytest の追加部品を読み込まない（起こすだけで 0.5 秒・2026-12-25）。
+        # 同時に py_fails で落ちた所の値も控え、落ちた後にもう 1 度同じ試験を回し直す往復を消す。
         env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+        cmd[3:3] = ["-o", "addopts="]
+        try:
+            import tempfile as _tf
+            fd, fails_path = _tf.mkstemp(prefix="py_fails_", suffix=".jsonl")
+            os.close(fd)
+            env["PY_FAILS"] = fails_path
+            env["PYTHONPATH"] = os.pathsep.join(x for x in (here, env.get("PYTHONPATH", "")) if x)
+            cmd[3:3] = ["-p", "py_fails"]
+        except OSError:
+            fails_path = ""
     try:
         r = subprocess.run(cmd, cwd=here, capture_output=True, timeout=900, env=env, stdin=subprocess.DEVNULL,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if fails_path and r.returncode != 0 and os.path.exists(fails_path) and os.path.getsize(fails_path) > 0:
+            try:
+                import json as _fj
+                import py_fails as _pf
+                with open(fails_path, encoding="utf-8") as f:
+                    _pf.stash_records(here, [_fj.loads(ln) for ln in f if ln.strip()])
+            except Exception:
+                pass
     except subprocess.TimeoutExpired:
         return "[NG] 道具の試験が 900 秒で終わらなかったので止めました。"
+    finally:
+        if fails_path:
+            try:
+                os.unlink(fails_path)
+            except OSError:
+                pass
     sec = time.perf_counter() - t0
     out = (r.stdout + r.stderr).decode("utf-8", "replace").replace("\r\n", "\n")
     lines = [ln for ln in out.split("\n") if ln.strip()]
@@ -2341,13 +2367,22 @@ def _related_test_files(root, stems):
     return tests
 
 
-def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_tests=None, background=True):
+def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_tests=None, background=True, info=None):
     """直す・構文の確かめ・読み直し・当たる試験までを 1 回で回す（中身は _py_fix_run）。
     結末（通った・外れた理由・秒・直した関数の名前）を .py_turns.jsonl に 1 行残す（stats --fix が読む・2026-12-24）。
-    background=False: 全部の試験を裏で回さない（すぐ後に公開するとき。公開は全部の試験を自分で回す）。"""
+    background=False: 全部の試験を裏で回さない（すぐ後に公開するとき。公開は全部の試験を自分で回す）。
+    info: 辞書を渡せば、結末（"ok"＝書いて試験まで通ったか・"why"＝外れた理由 など）を入れて返す。"""
+    import os as _os
     import time as _time
-    t0, info = _time.perf_counter(), {"background": background}
-    res = _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info)
+    t0, info = _time.perf_counter(), {} if info is None else info
+    info["background"] = background
+    try:
+        res = _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info)
+    except Exception as e:                       # 理由の無い「Error executing tool」だけが返り、直しが書かれたかも分からなかった（2026-12-25）
+        import py_fails
+        info.update(ok=False, why="crash")
+        res = py_fails.crash_text(e, _os.path.dirname(_os.path.abspath(__file__))) + (
+            "\n直しは書いてあります（試験の結果は出ていません。戻すなら py_fix(undo=True)）。" if info.get("wrote") else "\n1 文字も書いていません。")
     if len(info) > 1:
         try:
             import vbam_pytools as _vpt
@@ -2369,8 +2404,10 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
       どれか 1 本でも当たらない・構文が壊れる・知らない名前を使う・呼び元と合わなくなるなら、1 文字も書かずに理由を返す
       （呼び元の止めは、どれか 1 本に "force": true で外せる）。書かずに返したときは頼みを覚えておくので、
       外れた物だけ {"redo": 番号, "old": …, "new": …} で送り直せる（ほかは前の頼みのまま・2026-12-24）。
-    test: ""=直した関数を通る試験だけ先に回し、全部は裏で回す / "all"=全部 / "none"=回さない / それ以外=pytest に渡す引数。
-      edits が無くて test があれば、何も書かずに試験だけ回す（読み直しも控えもしない・2026-12-24）。
+    edits に {"accept": "all"} を並べると、この直しで古くなった試験の期待を、道具が実際の値に書き直して見せる（py_fails・2026-12-25）。
+      試験が落ちた返事に出た下書きだけを当てるなら {"accept": [番号, …]}。
+    test: ""=直した関数を通る試験だけ先に回し、全部は裏で回す / "none"=回さない / それ以外=pytest に渡す引数。
+      "all" は、直しと並んでいれば "" と同じ（全部は裏で 1 回）。edits が無くて test があれば、何も書かずに試験だけ回す（読み直しも控えもしない・2026-12-24）。
     undo: True で直前の py_fix を元に戻す（読み直しまでする）。
     """
     import difflib
@@ -2382,6 +2419,8 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
     import re as _re
     from pathlib import Path as _P
 
+    import py_fails as _pf
+    import py_hand as _ph
     import py_symbols as _pysym
     import vbam_pytools as _vpt
 
@@ -2400,24 +2439,44 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
         except Exception as e:
             return f"読み直し: 失敗（{e}）"
 
+    def _own(paths):
+        """自分で書いた分を、手直しの見張り（py_hand）に覚え直させる。"""
+        try:
+            _ph.register(root, _vpt.Hand.PATS, paths)
+        except Exception:                    # 覚え直せなくても、直しは済んでいる
+            pass
+
+    def _told(res, before=None):
+        """落ちた試験の返事を、次の 1 手で直せる材料（期待の書き直しの下書き・落ちた所の前後と両辺の値）に替える → (文, 材料)。"""
+        text = str(res)
+        got = {} if text.startswith("[OK]") else _pf.look(text, root, before=before)
+        if not got:
+            return text, got
+        last = next((ln.strip("= ") for ln in reversed(text.splitlines()) if _re.search(r"\d+ (?:failed|error)", ln)), "")
+        return f"{text.splitlines()[0]} {last}\n{_pf.describe(got, root)}", got
+
     if undo:
         if not last_file.exists():
             return "[NG] 戻せる py_fix がありません。"
         import vbam_testpick as _tp
         _tp.bg_cancel()                      # 戻す前の直しで回っている裏の試験は、もう当てにならない
         last = _json.loads(last_file.read_text(encoding="utf-8"))
-        back = []
+        back, same = [], []
         for item in last.get("files", []):
             p = _P(item["path"])
+            was = p.read_bytes().decode("utf-8-sig", "replace") if p.exists() else ""
             if item.get("created"):
                 if p.exists():
                     p.unlink()
                 back.append(f"- {p.relative_to(root)}（作ったファイルを消した）")
             else:
                 shutil.copy2(item["backup"], p)
+                same.append((p.relative_to(root).as_posix(), was, p.read_bytes().decode("utf-8-sig", "replace")))
                 back.append(f"- {p.relative_to(root)}")
         last_file.unlink()
-        info.update(undo=True)
+        info.update(undo=True, ok=True)
+        _own([x["path"] for x in last.get("files", [])])
+        back += _ph.share(root, same)        # もう一方のマネージャーに写した分も戻す
         return "[OK] 直前の py_fix を戻しました\n" + "\n".join(back) + "\n" + _reload()
 
     if isinstance(edits, str):
@@ -2429,11 +2488,19 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
         if run_tests is None or args is None or args == "":
             return ("使い方: py_fix(edits=[{\"file\": \"相対パス\", \"old\": \"直す前\", \"new\": \"直した後\"}], test=\"\")"
                     " / 試験だけ回すなら py_fix(test=\"all\") か py_fix(test=\"test_x.py -k 語\")")
-        return f"{run_tests(args)}\n（試験だけ・何も直していません・全体 {_time.perf_counter() - t0:.1f} 秒）"
+        if args == []:
+            import vbam_testpick as _tp
+            had = _tp.bg_result(root)        # いまの中身のまま裏で回してあれば、回し直さない
+            if had:
+                return had
+        return f"{_told(run_tests(args))[0]}\n（試験だけ・何も直していません・全体 {_time.perf_counter() - t0:.1f} 秒）"
 
     pend_file = bak_base / f"pending_{_vpt.sid() or _os.getpid()}.json"      # 会話ごと（ほかの会話の頼みを当ててしまわない）
     info["redo"] = sum(1 for e in edits if isinstance(e, dict) and e.get("redo"))
     edits, redo_err = _vpt.take_pending(pend_file, edits)
+    rewrite = _pf.wants_rewrite(edits)       # {"accept": "all"}＝この直しで古くなる試験の期待は、その場で書き直してよい
+    if not redo_err:
+        edits, redo_err = _pf.open_accept(edits, root)
     info.update(n=len(edits), files=sorted({str(e.get("file") or e.get("path") or "") for e in edits if isinstance(e, dict)}))
     if redo_err:
         info["why"] = "redo"
@@ -2449,10 +2516,10 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
     def _ng(why, text, who=()):
         """書かずに返す。頼みは覚えておき、外れた物だけ送り直せばよいことを添える。"""
         info["why"] = why
-        _vpt.keep_pending(pend_file, edits)
+        _vpt.keep_pending(pend_file, edits + ([{"accept": "all"}] if rewrite else []))
         who = sorted(set(who))
         if len(edits) > 1 and who:
-            text += (f'\n送り直すのは外れた物だけでよい: py_fix(edits=[{{"redo": {who[0]}, "old": "…", "new": "…"}}])'
+            text += (f'\n送り直すのは外れた物の、違っていた所だけでよい: py_fix(edits=[{{"redo": {who[0]}, "{"old" if why == "miss" else "new"}": "…"}}])'
                      f"（{'・'.join(map(str, who))} 本目。ほかの {len(edits) - len(who)} 本は道具が覚えている）")
         return text
 
@@ -2568,6 +2635,10 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
             errs.append(f"{i} 本目 {f}: 直す前の文が {c} か所{where}あり、count の {want_n} と合いません。"
                         "数を合わせるか、func で関数の中に絞ってください")
             continue
+        if c == 1 and o in n and n != o and len(n.strip()) >= 12 and seg.count(n) == 1 and 0 <= seg.find(o) - seg.find(n) <= len(n) - len(o):
+            # 同じ直しの送り直し（足した文の中に元の文が残る形）を 2 度当てない
+            loose_notes.append(f"{i} 本目は、もうこの形になっているので何もしていない（L{st['cur'].count(chr(10), 0, scope_s + seg.find(n)) + 1}）")
+            continue
         if c > 1 and str(e.get("line") or "").lstrip("Ll").isdigit():
             # 行番号を添えてあれば、一番近い 1 か所（前の直しで少しずれていてもよい。離れすぎ・同じ近さなら決めない）
             aim, spots, k0 = int(str(e["line"]).lstrip("Ll")), [], seg.find(o)
@@ -2587,7 +2658,7 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
         if c != 1:
             # 字面で当たらなくても、行番号・字下げ・空白・全角半角の写し違いだけなら合わせて当てる（2026-12-24）
             seg_n = seg.replace("\r\n", "\n")
-            hit = _vpt.loose_match(seg_n, old.replace("\r\n", "\n"), new.replace("\r\n", "\n")) \
+            hit = _pysym.loose_match(seg_n, old.replace("\r\n", "\n"), new.replace("\r\n", "\n")) \
                 if nl == "\n" or seg.count("\n") == seg.count("\r\n") else None
             if hit:
                 a0, b0, put, what = hit
@@ -2595,7 +2666,11 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
                 st["cur"] = st["cur"][:scope_s] + (seg_n[:a0] + put + seg_n[b0:]).replace("\n", nl) + st["cur"][scope_e:]
                 loose_notes.append(f"{i} 本目は{what}（L{at}）")
                 continue
-            near = _vpt.near_text(st["cur"].replace("\r\n", "\n"), old.replace("\r\n", "\n"))
+            if seg.count(n) == 1 and (o in st["orig"] or len(n.strip()) >= 40):
+                # この回の前の直し（accept など）か、前の回で、もう直っている
+                loose_notes.append(f"{i} 本目は、もうこの形になっているので何もしていない（L{st['cur'].count(chr(10), 0, scope_s + seg.find(n)) + 1}）")
+                continue
+            near = _pysym.near_text(st["cur"].replace("\r\n", "\n"), old.replace("\r\n", "\n"))
             errs.append(f"{i} 本目 {f}: 直す前の文が 0 か所。"
                         + (f"一番近い所の実物:\n{near}" if near else "似た所も見つかりません（py_inspect で読み直す）"))
             continue
@@ -2675,13 +2750,9 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
                 rows.append(f"{j1 + 1}" if j2 - j1 <= 1 else f"{j1 + 1}-{j2}")
         report.append(f"- {p.relative_to(root)}: {', '.join(rows[:8]) or '-'} 行目（+{plus} −{minus}）" + ("（新しく作った）" if st["created"] else ""))
     last_file.write_text(_json.dumps({"files": rec}, ensure_ascii=False), encoding="utf-8")
+    info["wrote"] = True
     pend_file.unlink(missing_ok=True)
-    if run_tests is not None and _py_fix_test_args(test) is not None:
-        try:
-            import vbam_testpick as _tp
-            _tp.pretest_start(root)          # 公開の試験を、いま裏で始めておく
-        except Exception:                    # 始められなければ、公開が自分で回す
-            pass
+    _own(list(plan))
     if loose_notes:
         info["loose"] = len(loose_notes)
 
@@ -2698,6 +2769,9 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
         reloading = _threading.Thread(target=lambda: reload_res.append(_reload()))
 
     args = _py_fix_test_args(test)
+    if args == [] and info.get("background"):
+        test = args = ""                     # 直すたびに全部を待つと、当たる試験の 2 秒が 15 秒になる
+        out.append('（test="all" は「当たる試験を先に・全部は裏で 1 回」に読み替えた。待たなくてよい）')
     picked = None
     if args == "":
         # 直した関数を通る試験だけを先に回す（モジュールを読み込む試験を丸ごと回すと、1 本の関数の直しで 800 本・2026-12-24）
@@ -2714,11 +2788,18 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
             out.append('試験: 直した所を通る試験はありません（全部なら test="all"）')
     if reloading is not None:
         reloading.start()                    # 試験を選び終えてから（選ぶ所と同時だと取り合って遅くなる）
-    passed = True
+    passed, accepted_changes = True, []
     if args is not None and run_tests is not None:
         t1 = _time.perf_counter()
         res = run_tests(args)
         passed = str(res).startswith("[OK]")
+        if not passed:
+            res, got = _told(res, {p.relative_to(root).as_posix(): st["orig"] for p, st in plan.items() if p.name.startswith("test_")})
+            if rewrite and got and got["texts"] and not got["stuck"] and len(got["ids"]) <= _pf.MAX_TESTS:
+                res, passed = _pf.rewrite_now(got, root, last_file), True
+                info["accepted"] = len(got["drafts"])
+                accepted_changes = [(rel, old, new) for rel, (old, new) in got["texts"].items()]
+                _own([root / rel for rel in got["texts"]])
         info.update(tests=len(args), tsec=round(_time.perf_counter() - t1, 1))
         if not passed:
             info["why"] = "test"
@@ -2728,10 +2809,15 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
     if reloading is not None:
         reloading.join()
         out.insert(reload_at, reload_res[0] if reload_res else "")
+    info["ok"] = passed
+    share_items = [(p.relative_to(root).as_posix(), st["orig"], st["cur"]) for p, st in plan.items() if not st["created"]] + accepted_changes
+    out += _ph.share(root, share_items, passed)
     wants = _py_fix_test_args(test)          # None＝回さない・[]＝もう全部を回した
     if passed and info.get("background") and wants is not None and wants != [] and run_tests is not None:
         try:
             import vbam_testpick as _tp
+            # 当たる試験・share と CPU を奪い合わないよう、前の確かめが通った後に裏を始める
+            _tp.pretest_start(root)
             if _tp.bg_start(root):
                 out.append("全部の試験は裏で回しています（待たなくてよい。落ちたら次の返事か、会話の終わりに知らせる）")
         except Exception as bg_err:

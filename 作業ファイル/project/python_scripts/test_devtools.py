@@ -1119,6 +1119,29 @@ def test_py_fix_miss_or_syntax_error_writes_nothing(tmp_path, monkeypatch):
     assert calls["reload"] == 0 and calls["tests"] == []
 
 
+def test_py_fix_same_edit_twice_is_not_applied_twice(tmp_path, monkeypatch):
+    """送り直した同じ直し・accept が先に直した所は、外れにも二重にもしない（2026-12-25）。"""
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
+    _calls, rf, rt = _pyfix_setup(tmp_path)
+    one = {"file": "mod_a.py", "old": "return 1", "new": "return 1 + len('abcdef')"}
+    out = vm.py_fix_core([one, dict(one)], root=tmp_path, reload_fn=rf, run_tests=rt)
+    text = (tmp_path / "mod_a.py").read_text(encoding="utf-8")
+    assert out.startswith("[OK]") and "2 本目は、もうこの形" in out and text.count("len('abcdef')") == 1, (out, text)
+    two = {"file": "mod_a.py", "old": "return 1 + len('abcdef')", "new": "return 7 + 0"}
+    out = vm.py_fix_core([two, dict(two)], root=tmp_path, reload_fn=rf, run_tests=rt)
+    assert out.startswith("[OK]") and "もうこの形" in out and (tmp_path / "mod_a.py").read_text(encoding="utf-8").count("return 7 + 0") == 1, out
+
+
+def test_py_fix_crash_tells_the_reason_the_place_and_whether_it_wrote(tmp_path, monkeypatch):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
+    _calls, rf, _rt = _pyfix_setup(tmp_path)
+    info = {}
+    out = vm.py_fix_core([{"file": "mod_a.py", "old": "return 1", "new": "return 2"}], root=tmp_path, reload_fn=rf,
+                         run_tests=lambda args: 1 // 0, info=info)
+    assert out.startswith("[NG] 道具の中で止まりました（ZeroDivisionError") and "test_devtools.py:L" in out, out
+    assert "直しは書いてあります" in out and info["why"] == "crash" and not info["ok"]
+
+
 def test_py_fix_symbol_edits_count_and_func_scope(tmp_path, monkeypatch):
     """名前で直す（差し替え・足す）・count（数が合えば全部・違えば場所を返して書かない）・func で関数の中に絞る（2026-12-10 Serena に学んだ）。"""
     monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
@@ -1256,6 +1279,65 @@ def test_py_fix_fits_copy_slips_and_resends_only_the_miss(tmp_path, monkeypatch)
     assert ok.startswith("[OK]") and "1 本目は字下げのずれを合わせた（L2）" in ok, ok
     assert (tmp_path / "m.py").read_bytes() == src.replace("if x:", "if x > 0:").replace("a + b", "a * b").encode("utf-8")
     assert "全部を送って" in vm.py_fix_core([{"redo": 1}], test="none", root=tmp_path)      # 書いた後は、前の頼みを持ち越さない
+
+
+def _stale(tmp_path, monkeypatch):
+    """道具と、その値を見ている試験が 1 本ずつ。run_tests は本物の pytest。"""
+    import py_fails
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    root = tmp_path / "台"
+    root.mkdir()
+    (root / "mod_a.py").write_text("def f():\n    return '前'\n\n\ndef g():\n    return 1\n", encoding="utf-8")
+    (root / "test_mod_a.py").write_text("import mod_a\n\n\ndef test_f():\n    assert mod_a.f() == '前'\n\n\ndef test_g():\n    assert mod_a.g() + 0 == 1\n",
+                                         encoding="utf-8")
+
+    def run(args):
+        rc, out = py_fails.run_tests(args or ["test_mod_a.py"], root)
+        return f"[{'OK' if rc == 0 else 'NG'}] 道具の試験（0 秒）\n{out}"
+    return root, run
+
+
+def test_py_fix_brings_the_stale_expectation_as_a_draft_and_accepts_it(tmp_path, monkeypatch):
+    """試験が落ちたら、期待の書き直しの下書きまで返し、次の 1 手は番号だけで済む。初めから accept を並べれば 1 手で終わる（2026-12-25）。"""
+    root, run = _stale(tmp_path, monkeypatch)
+    info = {}
+    out = vm.py_fix_core([{"file": "mod_a.py", "old": "'前'", "new": "'後'"}], root=root, run_tests=run, info=info)
+    assert "期待の書き直し 1 か所" in out and info["why"] == "test" and not info["ok"] and "'前'  →  " in out, out
+    out = vm.py_fix_core([{"accept": "all"}], root=root, run_tests=run, info=info)
+    assert info["ok"] and "== '後'" in (root / "test_mod_a.py").read_text(encoding="utf-8"), out
+    # 道具と期待を 1 手で。戻すときは両方とも戻る
+    out = vm.py_fix_core([{"file": "mod_a.py", "old": "'後'", "new": "'次'"}, {"accept": "all"}], root=root, run_tests=run, info=info)
+    assert info["ok"] and info["accepted"] == 1 and "期待が古かった 1 か所" in out and "== '次'" in (root / "test_mod_a.py").read_text(encoding="utf-8"), out
+    assert vm.py_fix_core(undo=True, root=root).startswith("[OK]")
+    assert "'後'" in (root / "mod_a.py").read_text(encoding="utf-8") and "== '後'" in (root / "test_mod_a.py").read_text(encoding="utf-8")
+
+
+def test_py_fix_never_rewrites_expectations_when_the_tool_itself_is_broken(tmp_path, monkeypatch):
+    root, run = _stale(tmp_path, monkeypatch)
+    before = (root / "test_mod_a.py").read_bytes()
+    out = vm.py_fix_core([{"file": "mod_a.py", "old": "'前'", "new": "'後'"}, {"file": "mod_a.py", "old": "return 1", "new": "return [][0]"},
+                          {"accept": "all"}], root=root, run_tests=run)
+    assert "期待の書き直し 1 か所" in out and "IndexError" in out and "mod_a.py:L6" in out, out
+    assert (root / "test_mod_a.py").read_bytes() == before
+
+
+def test_py_fix_never_rewrites_an_expectation_written_in_the_same_fix(tmp_path, monkeypatch):
+    """直しと一緒に書いた期待は狙いそのもの。実際の値に合わせて書き直すと、道具の間違いを見逃す（2026-12-25）。"""
+    root, run = _stale(tmp_path, monkeypatch)
+    out = vm.py_fix_core([{"file": "mod_a.py", "old": "return 1", "new": "return 3"},
+                          {"file": "test_mod_a.py", "old": "mod_a.g() + 0 == 1", "new": "mod_a.g() + 0 == 2"}, {"accept": "all"}], root=root, run_tests=run)
+    assert "今の直しで書いたもの" in out and "期待の書き直し" not in out, out
+    assert "== 2" in (root / "test_mod_a.py").read_text(encoding="utf-8")
+
+
+def test_py_fix_all_with_edits_waits_only_for_the_near_tests(tmp_path, monkeypatch):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "tmp"))
+    calls, rf, rt = _pyfix_setup(tmp_path)
+    out = vm.py_fix_core([{"file": "mod_a.py", "old": "    return 1", "new": "    return 2"}], test="all", root=tmp_path, reload_fn=rf, run_tests=rt)
+    assert calls["tests"] == [["test_mod_a.py"]] and "読み替えた" in out, out
+    vm.py_fix_core([{"file": "mod_a.py", "old": "    return 2", "new": "    return 3"}], test="all", root=tmp_path, reload_fn=rf, run_tests=rt, background=False)
+    assert calls["tests"][-1] == []                      # 公開の前など、裏で回さないときは言われたとおり全部
 
 
 def test_py_fix_line_picks_the_nearest_of_same_texts(tmp_path, monkeypatch):
