@@ -2290,6 +2290,9 @@ def run_tool_tests(extra=None):
     cmd += extra
     t0 = time.perf_counter()
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    if not any(a.startswith("-n") for a in cmd):
+        # 1 本の手で回すときは pytest の追加部品を読み込まない（起こすだけで 0.5 秒・2026-12-25）
+        env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     try:
         r = subprocess.run(cmd, cwd=here, capture_output=True, timeout=900, env=env, stdin=subprocess.DEVNULL,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -2680,8 +2683,11 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
     if sym_notes:
         out.append("名前で: " + " / ".join(sym_notes[:6]))
     out.extend("[呼び元] " + x for x in caller_notes[:4])
+    reloading, reload_at, reload_res = None, len(out), []
     if any(p.suffix == ".py" for p in plan):
-        out.append(_reload())
+        # 読み直しは試験（別のプロセス）と同時に回す（順に回すと毎回 1.5 秒の上乗せ・2026-12-25）
+        import threading as _threading
+        reloading = _threading.Thread(target=lambda: reload_res.append(_reload()))
 
     args = _py_fix_test_args(test)
     picked = None
@@ -2698,6 +2704,8 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
             out.append(f"（試験を選ぶ所が落ちたので、ファイルごと回した: {type(pk_err).__name__}: {pk_err}）")
         if not args:
             out.append('試験: 直した所を通る試験はありません（全部なら test="all"）')
+    if reloading is not None:
+        reloading.start()                    # 試験を選び終えてから（選ぶ所と同時だと取り合って遅くなる）
     passed = True
     if args is not None and run_tests is not None:
         t1 = _time.perf_counter()
@@ -2709,6 +2717,9 @@ def _py_fix_run(edits, test, undo, root, reload_fn, run_tests, info):
         if picked and picked["total"] > len(args):
             res = f"{res}\n（直した所を通る {picked['total']} 本のうち、近い {len(args)} 本を先に回した）"
         out.append(res)
+    if reloading is not None:
+        reloading.join()
+        out.insert(reload_at, reload_res[0] if reload_res else "")
     wants = _py_fix_test_args(test)          # None＝回さない・[]＝もう全部を回した
     if passed and info.get("background") and wants is not None and wants != [] and run_tests is not None:
         try:
