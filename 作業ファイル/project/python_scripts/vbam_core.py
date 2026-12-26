@@ -384,6 +384,29 @@ def release_instance(pid):
     return closed
 
 
+def close_own_excel(xl, pid):
+    """自分で起こした Excel（DispatchEx）を、窓を出さずに閉じる。ブックは保存しない。終わったら True。
+
+    片付け中の Excel に閉じる合図（WM_CLOSE）を重ねると「Microsoft Excel を終了できません」の窓が出る（2026-12-27）。
+    合図は送らず、ブックが全部閉じたのを見てから、自分の PID だけを止める（cleanup_excel と同じ手）"""
+    import signal
+    try:
+        xl.DisplayAlerts = False
+        for i in range(xl.Workbooks.Count, 0, -1):
+            xl.Workbooks.Item(i).Close(SaveChanges=False)
+        xl.Quit()
+    except Exception as ex:
+        print(f'[DEBUG] close_own_excel: {ex}')
+    if pid and _pid_is_excel(pid):
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+        for _ in range(50):
+            if not _pid_is_excel(pid):
+                break
+            time.sleep(0.1)
+    return not (pid and _pid_is_excel(pid))
+
+
 def cleanup_excel():
     """新規起動されたExcelインスタンスがあれば（複数でも）全て終了し、COMを初期化解除する"""
     global _created_instances, _created_xl, _created_xl_pid
@@ -4025,7 +4048,7 @@ __all__ = ['is_vbproject_protected',
     'protect_safe',
     'argparse',
     'check_vba_identifier',
-    'cleanup_excel',
+    'cleanup_excel', 'close_own_excel',
     'is_fresh_instance',
     'release_created_instances',
     'get_or_start_excel',
