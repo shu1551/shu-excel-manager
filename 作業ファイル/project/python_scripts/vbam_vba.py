@@ -1379,7 +1379,7 @@ _CAPABILITIES = {
         ("turbo-module", "VBA ターボ基盤（64bit 純 VBA WebView2 ランタイム TurboWV2）をブックに入れる・更新する"),
         ("turbo-from-userform", "UserForm を VBA ターボ（WebView2 専用・DPI/文字拡大率自動補正・開いたまま統一イベント）へ変換する"),
         ("turbo-estimate", "UserForm もブックも変えずに、VBA ターボへの変換で通らない行・理由・直し方と全体の見立てを 1 枚で返す"),
-        ("turbo-from-table", "表から、検索・追加・修正ができる HTML フォーム（VBA ターボ）を作る（--embed・--theme・--png）"),
+        ("turbo-from-table", "表から、検索・追加・修正ができる HTML フォーム（VBA ターボ）を作る（--embed・--folder・--theme・--png）"),
         ("turbo-build", "設計図 JSON からモダン HTML フォーム（Flex/Grid・CSS変数・UXフィードバック内蔵）を直接生成する"),
         ("turbo-palette", "複数テーマを一括撮影して比較シートPNGと全テーマWCAG監査表を生成する"),
         ("turbo-shot", "本物の WebView2 窓を描画・PrintWindow 撮影し、はみ出し・DPI 整合を実測検査する"),

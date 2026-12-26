@@ -28,6 +28,24 @@ def test_runtime_is_pure_webview2_with_dpi_and_textscale_fix():
     assert wv2.turbo_runtime_version(src) == wv2.TURBO_RUNTIME_VERSION
 
 
+def test_folder_screen_is_opt_in_and_cleans_up():
+    """見せるフォルダ を渡したときだけ仮の https で開く。渡さなければ今まで通り文字で渡し、ファイルを書かない"""
+    import re
+    src = wv2.turbo_runtime_source()
+
+    def body(name):
+        return re.search(rf'^(?:Public|Private) (?:Sub|Function) {name}\(.*?^End (?:Sub|Function)', src, flags=re.S | re.M).group(0)
+
+    assert 'Optional ByVal 見せるフォルダ As String = "") As Boolean' in body('フォームを実行')
+    move = body('画面を移す')
+    assert move.index('.見せ先) = 0 Then') < move.index('TB_VT_WV2_NAVIGATE_STR') < move.index('Else') < move.index('仮のhttpsで移す(')
+    assert src.count('画面を書く(m枠') == 1 and '画面を書く(m枠' in body('仮のhttpsで移す')
+    # 隠すときも壊すときも通る所で、中身の有無を見る前に消す
+    off = body('便りの口を外す')
+    assert off.index('仮を消す 槽') < off.index('.中身 = 0 Then Exit Sub')
+    assert 'Now - 1' in body('古い画面を掃く')
+
+
 def test_converter_unifies_buttons_and_closes_only_on_unload_or_hide():
     """全ボタンは type=button で統一し、Unload Me / Me.Hide の実行時だけ TB_閉じる = True"""
     info = {'caption': 'テスト', 'inside_width': 300, 'inside_height': 200, 'width': 310, 'height': 225, 'back_color': '#bfcddb'}
@@ -514,8 +532,8 @@ def _wcag_ratio(hex_fg, hex_bg):
 def test_runtime_v2_improvements_caption_ime_owner_visible_resident_and_no_dir():
     """TurboWV2 2026-12-23a: Dir$撤廃・作成オーナー・__caption/__ime・vbCrLf・常駐即処理・基準高・DWM全色/枠色/角丸・ライブテーマ切替・リサイズ枠"""
     src = wv2.turbo_runtime_source()
-    assert wv2.TURBO_RUNTIME_VERSION == '2026-12-25g'
-    assert wv2.turbo_runtime_version(src) == '2026-12-25g'
+    assert wv2.TURBO_RUNTIME_VERSION == '2026-12-26a'
+    assert wv2.turbo_runtime_version(src) == '2026-12-26a'
     assert 'DwmSetWindowAttribute' in src
     assert 'Private Sub タイトルバー色を合わせる(' in src
     assert 'Private Function HEXを色番に(' in src
@@ -1405,6 +1423,30 @@ def test_embedded_screen_needs_no_html_file():
         assert max(len(x.encode('cp932')) for x in text.split('\r\n')) < 1023      # CP932 に無い字が残っていれば落ちる
         assert max(len(x.encode('cp932')) for x in re.split(r'(?m)^End (?:Function|Sub)', text)) < 60000
     assert "window.__turboNonce" in tb._TURBO_JS and "window.__turboNonce" in wv2.turbo_runtime_source()
+
+
+def test_folder_option_reaches_the_open_call():
+    """--folder: 窓を開く行の 9 番目の引数に、見せるフォルダを渡す。付けなければ今までと同じ文"""
+    home = r'C:\仕事\表'
+    expr, full, why = tb.turbo_folder_expr(home, '画面/')
+    assert (expr, full, why) == ('ThisWorkbook.Path & "\\画面"', home + r'\画面', None)
+    assert tb.turbo_folder_expr(home, home.lower() + r'\画面')[0] == expr          # ブックの下なら、ブックごと移せる式
+    assert tb.turbo_folder_expr(home, r'D:\共有\画面')[0] == '"D:\\共有\\画面"'
+    for bad in ('', '.', '..', r'..\表', 'C:\\', 'D:', r'C:\仕事', home):            # 丸ごと見せる形は断る
+        assert tb.turbo_folder_expr(home, bad)[2], bad
+    assert tb.turbo_folder_expr('https://d.docs.live.net/x', '画面')[2]
+
+    spec = tb.sample_turbo_modern_spec('split')
+    plain = tb.build_turbo_modern_module('TB_a', 'aOpen', 'aDisp', 'a.html', spec)
+    src = tb.show_turbo_folder(plain, expr)
+    assert src.replace(', _\r\n        ' + expr, '') == plain
+    call = tb._TURBO_OPEN_CALL.search(src).group(0).replace(' _\r\n', ' ')
+    assert call.rstrip().endswith('False, "",         ' + expr)
+    assert tb.shown_turbo_folder(src) == expr and tb.shown_turbo_folder(plain) is None
+    # 画面をモジュールに持たせる形とも一緒に使える
+    html = tb.build_turbo_modern_html(spec, theme='blue')[0]
+    both = tb.embed_turbo_screen(src, 'a.html', html)
+    assert 'TurboWV2.フォームを実行 TB_画面()' in both and tb.shown_turbo_folder(both) == expr
 
 
 def test_settings_live_in_the_workbook_not_in_code():

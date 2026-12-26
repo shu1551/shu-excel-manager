@@ -18,16 +18,17 @@
 import re
 
 TURBO_RUNTIME_NAME = 'TurboWV2'
-TURBO_RUNTIME_VERSION = '2026-12-25g'
+TURBO_RUNTIME_VERSION = '2026-12-26a'
 
 _TURBO_RUNTIME_VBA = r'''Attribute VB_Name = "TurboWV2"
 Option Explicit
 
 ' ============================================================
-'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-25g
+'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-26a
 '  64bit 純 VBA / UserForm なし / 外部 DLL なし / 複数階層モーダル対応
 '  画面の便りは受け皿（Scripting.Dictionary）にたまり、VBA が取りに行く。窓や画面から VBA を直に呼ばせない
 '  （呼ばせると、VBA が止まった・消えた瞬間に Excel ごと落ちる）。クリップボード・一時ファイル不使用
+'  （見せるフォルダ を渡したときだけ、そこへ画面を 1 つ書いて仮の https で開き、閉じるときに消す）
 ' ============================================================
 
 #If VBA7 And Win64 Then
@@ -131,6 +132,8 @@ Private Type TB_窓枠
     差番 As Long         ' 画面へ渡した差分の番号
     書き As Object       ' VBA が書いて、画面がまだ当てていない値（鍵 → 番号・操作の番号・一覧の中身）
     今の操作 As String   ' いまさばいている出来事の、操作の番号
+    見せ先 As String     ' 仮の https で見せるフォルダ（空なら画面を文字で渡す）
+    仮の画面 As String   ' 見せ先に書いた画面のファイル。閉じるときに消す
 End Type
 
 Private Declare PtrSafe Function LoadLibraryW Lib "kernel32" (ByVal lpLibFileName As LongPtr) As LongPtr
@@ -233,6 +236,8 @@ Private Const TB_IID_UNKNOWN As String = "{00000000-0000-0000-C000-000000000046}
 Private Const TB_IID_ENV As String = "{4e8a3389-c9d8-4bd2-b6b5-124fee6cc14d}"
 Private Const TB_IID_CTRL As String = "{6c4819f3-c9b7-4260-8127-c9f5bde7f68c}"
 Private Const TB_IID_SETTINGS9 As String = "{0528A73B-E92D-49F4-927A-E547DDDAA37D}"
+Private Const TB_IID_WV2_3 As String = "{A0D6DF20-3B92-416D-AA0C-437A9C727857}"
+Private Const TB_仮の宿 As String = "turbo.example"
 
 ' Vtable 番号（Microsoft.Web.WebView2 1.0.2903.40 WebView2.h 実測）
 Private Const TB_VT_ADDREF As Long = 1
@@ -256,6 +261,8 @@ Private Const TB_VT_WV2_ADD_MSG As Long = 34
 Private Const TB_VT_WV2_REM_MSG As Long = 35
 Private Const TB_VT_WV2_ADD_HOST As Long = 49
 Private Const TB_VT_WV2_REM_HOST As Long = 50
+Private Const TB_VT_WV23_SET_FOLDER As Long = 71
+Private Const TB_VT_WV23_CLEAR_FOLDER As Long = 72
 
 Private Const TB_KIND_ENV As Long = 1
 Private Const TB_KIND_CTRL As Long = 2
@@ -294,21 +301,23 @@ Private m通算連番 As Long
 
 ' HTML を WebView2 ネイティブ窓で開き、イベントを 窓口マクロ へ届ける。
 ' 親フォームが開いたまま子フォームを呼んだ場合は、自動的に上位スロットへ子モーダル窓を重ねて開く。
+' 見せるフォルダ を渡すと、そのフォルダを仮の https として見せて開く（1.5MB を超える画面も開け、フォルダのファイルを fetch で読める）。
 Public Function フォームを実行(ByVal HTMLパス As String, ByVal 題 As String, ByVal 幅 As Long, ByVal 高さ As Long, _
                              ByVal 窓口マクロ As String, Optional ByVal 初期パッチ As Object = Nothing, _
-                             Optional ByVal モードレス As Boolean = False, Optional ByVal 初期IME As String = "") As Boolean
+                             Optional ByVal モードレス As Boolean = False, Optional ByVal 初期IME As String = "", _
+                             Optional ByVal 見せるフォルダ As String = "") As Boolean
     Dim 前の値 As Long
     前の値 = 中断を止める()
     mEsc中 = False
     くるくるを止める
-    フォームを実行 = フォームを回す(HTMLパス, 題, 幅, 高さ, 窓口マクロ, 初期パッチ, モードレス, 初期IME)
+    フォームを実行 = フォームを回す(HTMLパス, 題, 幅, 高さ, 窓口マクロ, 初期パッチ, モードレス, 初期IME, 見せるフォルダ)
     くるくるを戻す
     If Not mEsc中 Then 中断を戻す 前の値
 End Function
 
 Private Function フォームを回す(ByVal HTMLパス As String, ByVal 題 As String, ByVal 幅 As Long, ByVal 高さ As Long, _
                              ByVal 窓口マクロ As String, ByVal 初期パッチ As Object, _
-                             ByVal モードレス As Boolean, ByVal 初期IME As String) As Boolean
+                             ByVal モードレス As Boolean, ByVal 初期IME As String, ByVal 見せるフォルダ As String) As Boolean
     Dim 画面 As String, 試しの口 As String, 試しの置き場 As String, 始め As Double
     Dim 誤り番 As Long, 誤り文 As String, 自分の番 As Long, 前窓 As LongPtr
     Dim 槽 As Long, オーナー As LongPtr, 前現在 As Long, 窓表示中 As Boolean
@@ -330,6 +339,12 @@ Private Function フォームを回す(ByVal HTMLパス As String, ByVal 題 As 
         Exit Function
     End If
 
+    If Len(見せるフォルダ) > 3 And Right$(見せるフォルダ, 1) = "\" Then 見せるフォルダ = Left$(見せるフォルダ, Len(見せるフォルダ) - 1)
+    If Len(見せるフォルダ) > 0 And Not フォルダ存在(見せるフォルダ) Then
+        最後の誤り = "見せるフォルダが見つかりません: " & 見せるフォルダ
+        最後の結末 = 最後の誤り
+        Exit Function
+    End If
     ' 同じフォームの常駐がもう開いていれば、手前に出すだけ（別のフォームは何枚でも並べて開ける）
     If モードレス Then
         If 前に出す(窓口マクロ) Then Exit Function
@@ -384,6 +399,7 @@ Private Function フォームを回す(ByVal HTMLパス As String, ByVal 題 As 
         .止め主 = 0
         .差番 = 0
         .今の操作 = ""
+        .見せ先 = 見せるフォルダ
         Set .書き = CreateObject("Scripting.Dictionary")
         .書き.CompareMode = vbTextCompare
     End With
@@ -1074,6 +1090,7 @@ End Sub
 
 Private Sub 便りの口を外す(ByVal 槽 As Long)
     Dim 印値 As LongPtr
+    仮を消す 槽
     If m枠(槽).中身 = 0 Then Exit Sub
     If Not m枠(槽).皿 Is Nothing Then
         呼ぶ1 m枠(槽).中身, TB_VT_WV2_REM_HOST, StrPtr("tbsara")
@@ -1792,6 +1809,7 @@ Private Function 窓を用意する(ByVal 槽 As Long, ByVal 画面 As String, B
     End If
     受け口をつなぐ 槽
     結果 = 画面を移す(槽, 画面)
+    If 結果 = &H80070005 And Len(m枠(槽).見せ先) > 0 Then 最後の誤り = "見せるフォルダに書けません: " & m枠(槽).見せ先: GoTo 失敗
     If 結果 <> TB_S_OK Then 最後の誤り = "Navigate 失敗 (0x" & Hex$(結果) & ")": GoTo 失敗
 
     窓を用意する = True
@@ -1802,8 +1820,85 @@ Private Function 窓を用意する(ByVal 槽 As Long, ByVal 画面 As String, B
 End Function
 
 Private Function 画面を移す(ByVal 槽 As Long, ByVal 画面 As String) As Long
-    画面を移す = 呼ぶ1(m枠(槽).中身, TB_VT_WV2_NAVIGATE_STR, StrPtr(画面))
+    If Len(m枠(槽).見せ先) = 0 Then
+        画面を移す = 呼ぶ1(m枠(槽).中身, TB_VT_WV2_NAVIGATE_STR, StrPtr(画面))
+    Else
+        画面を移す = 仮のhttpsで移す(槽, 画面)
+    End If
 End Function
+
+' 見せ先 のフォルダへ画面を書き、そのフォルダを仮の https（この窓の中だけで通じる番地）として見せて開く
+Private Function 仮のhttpsで移す(ByVal 槽 As Long, ByVal 画面 As String) As Long
+    Dim 名 As String, 宿 As String, 先 As String, 中身3 As LongPtr, 結果 As Long
+    仮を消す 槽
+    古い画面を掃く m枠(槽).見せ先
+    宿 = TB_仮の宿
+    名 = "_turbo_" & m枠(槽).目印 & ".html"
+    m枠(槽).仮の画面 = m枠(槽).見せ先 & "\" & 名
+    If Not 画面を書く(m枠(槽).仮の画面, 画面) Then
+        仮を消す 槽
+        仮のhttpsで移す = &H80070005
+        Exit Function
+    End If
+    中身3 = 中身の3番(槽)
+    If 中身3 = 0 Then
+        仮を消す 槽
+        仮のhttpsで移す = TB_E_NOINTERFACE
+        Exit Function
+    End If
+    結果 = 呼ぶ3(中身3, TB_VT_WV23_SET_FOLDER, StrPtr(宿), StrPtr(m枠(槽).見せ先), 2)    ' 2 = よその番地の画面からは読ませない
+    解放 中身3
+    先 = "https://" & 宿 & "/" & 名
+    If 結果 = TB_S_OK Then 結果 = 呼ぶ1(m枠(槽).中身, TB_VT_WV2_NAVIGATE, StrPtr(先))
+    If 結果 <> TB_S_OK Then 仮を消す 槽
+    仮のhttpsで移す = 結果
+End Function
+
+Private Function 中身の3番(ByVal 槽 As Long) As LongPtr
+    Dim 番号 As TB_GUID, 出 As LongPtr
+    If m枠(槽).中身 = 0 Then Exit Function
+    CLSIDFromString StrPtr(TB_IID_WV2_3), 番号
+    If 呼ぶ2(m枠(槽).中身, 0, VarPtr(番号), VarPtr(出)) = TB_S_OK Then 中身の3番 = 出
+End Function
+
+Private Function 画面を書く(ByVal 先 As String, ByVal 画面 As String) As Boolean
+    On Error GoTo 書けない
+    With CreateObject("ADODB.Stream")
+        .Type = 2: .Charset = "utf-8": .Open
+        .WriteText 画面
+        .SaveToFile 先, 2
+        .Close
+    End With
+    画面を書く = True
+書けない:
+End Function
+
+' この窓のために書いた画面を消し、フォルダの見せ口も閉じる
+Private Sub 仮を消す(ByVal 槽 As Long)
+    Dim 宿 As String, 中身3 As LongPtr
+    If Len(m枠(槽).仮の画面) = 0 Then Exit Sub
+    宿 = TB_仮の宿
+    中身3 = 中身の3番(槽)
+    If 中身3 <> 0 Then
+        呼ぶ1 中身3, TB_VT_WV23_CLEAR_FOLDER, StrPtr(宿)
+        解放 中身3
+    End If
+    On Error Resume Next
+    CreateObject("Scripting.FileSystemObject").DeleteFile m枠(槽).仮の画面, True
+    On Error GoTo 0
+    m枠(槽).仮の画面 = ""
+End Sub
+
+' Excel が落ちたときに残った画面を消す。ほかの Excel が開いている分に触らないよう、1 日より古い物だけ
+Private Sub 古い画面を掃く(ByVal 場所 As String)
+    Dim 物 As Object
+    On Error Resume Next
+    For Each 物 In CreateObject("Scripting.FileSystemObject").GetFolder(場所).Files
+        If 物.Name Like "_turbo_############_#*.html" Then
+            If 物.DateLastModified < Now - 1 Then 物.Delete True
+        End If
+    Next 物
+End Sub
 
 ' ファイルの画面も、モジュールに持たせた画面と同じ道（文字で渡す）で出す。頭に題の帯と便りの送り手を足せるように
 Private Function 画面を読む(ByVal 先 As String) As String
@@ -2137,6 +2232,18 @@ Private Function 呼ぶ2(ByVal 物 As LongPtr, ByVal 番号 As Long, ByVal 引1 
     If 結果 <> TB_S_OK Then 呼ぶ2 = 結果 Else 呼ぶ2 = CLng(戻)
 End Function
 
+Private Function 呼ぶ3(ByVal 物 As LongPtr, ByVal 番号 As Long, ByVal 引1 As LongPtr, ByVal 引2 As LongPtr, ByVal 引3 As Long) As Long
+    Dim 値(0 To 2) As Variant, 型(0 To 2) As Integer, 番(0 To 2) As LongPtr, 戻 As Variant, 添 As Long, 結果 As Long
+    値(0) = CLngPtr(引1)
+    値(1) = CLngPtr(引2)
+    値(2) = CLng(引3)
+    For 添 = 0 To 2
+        型(添) = VarType(値(添))
+        番(添) = VarPtr(値(添))
+    Next 添
+    結果 = DispCallFunc(物, CLngPtr(番号) * 8, TB_CC_STDCALL, TB_VT_I4, 3, VarPtr(型(0)), VarPtr(番(0)), 戻)
+    If 結果 <> TB_S_OK Then 呼ぶ3 = 結果 Else 呼ぶ3 = CLng(戻)
+End Function
 Private Function tb番地(ByVal 番地 As LongPtr) As LongPtr
     tb番地 = 番地
 End Function

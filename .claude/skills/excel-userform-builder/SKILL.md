@@ -196,6 +196,10 @@ py vba_manager.py turbo-build --sample 設計図.json                    # UserF
   `turbo-check` は、本当に変換して窓を開いて確かめる方。
 - 変換の前にブックを保存しておく。フォームは閉じておく（出ていると Designer が読めない）。
 - `--embed` を付けないと、画面はブックと同じフォルダの `フォーム名_turbo.html` になる（同じ名前があるときは `--overwrite`・控えを取る）。
+- `--folder 画面`（turbo-from-userform・turbo-from-table・turbo-build・turbo-check）: ブックの隣のフォルダ「画面」を、仮の https として画面に見せて開く。
+  画面から `fetch('値.json')` や `<img src="写真.png">` でそのフォルダのファイルを読める。1.5MB を超える画面も開ける。付けなければ今までどおり（文字で渡す）。
+  - 画面からは中のファイルが全部読めるので、専用のフォルダにする（ブックの入っているフォルダごと・ドライブ丸ごとは断る）。無ければ道具が作る。ブックを移す・配るときは一緒に渡す。
+  - 作り直すときも付ける（付け忘れたら返事の「注意」で知らせる）。画面側の保存（IndexedDB など）は、ほかのブックのフォームと共有になる。
 - `--theme` は standard（元の色）/ compact / calm / dark / modern / blue / wine / green / purple / brown / cream / orange / gray。
 - `--resident`（常駐）は元が ShowModal=False のフォームなら自動。`--with-modules` は元のブックだけにある依存モジュールも写す。
 - ブックには `TurboWV2` のほか、`ThisWorkbook` の `Workbook_BeforeClose` に片付けの 1 行が入る。開いたままの窓があるブックを

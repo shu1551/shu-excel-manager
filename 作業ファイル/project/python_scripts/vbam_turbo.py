@@ -6994,6 +6994,57 @@ def turbo_full_runtime_source():
     return src.rstrip('\r\n') + '\r\n' + '\r\n'.join(body) + '\r\n'
 
 
+def turbo_folder_expr(wb_path, folder):
+    """--folder の指定を、VBA に書く式と本当の場所にする（式, 場所, だめな訳）。ブックの下のフォルダなら、ブックごと移しても効く式にする"""
+    name = str(folder or '').strip().strip('"').replace('/', '\\').rstrip('\\')
+    if not name or name in ('.', '..'):
+        return None, None, '--folder には、画面に見せる専用のフォルダの名前を書いてください（例: --folder 画面）'
+    if re.fullmatch(r'[A-Za-z]:', name):
+        return None, None, f'{name}\\ を丸ごと画面に見せることはできません。専用のフォルダを作って指定してください'
+    if not os.path.isabs(name) and re.match(r'(?i)https?:', str(wb_path)):
+        return None, None, 'ブックが OneDrive などの https の場所にあるので、フォルダは C:\\ から始まる場所で指定してください'
+    try:
+        name.encode('cp932')
+    except UnicodeEncodeError:
+        return None, None, f'フォルダの名前に、VBA に書けない文字があります: {name}'
+    full = os.path.normpath(name if os.path.isabs(name) else os.path.join(wb_path, name))
+    home, low = os.path.normpath(str(wb_path)).lower(), full.lower()
+    if (home + '\\').startswith(low.rstrip('\\') + '\\'):
+        return None, None, f'ブックの入っているフォルダごと画面に見せることになります。専用のフォルダを作って指定してください: {full}'
+    if low.startswith(home.rstrip('\\') + '\\'):
+        return 'ThisWorkbook.Path & ' + _vb_quote_flat('\\' + full[len(home.rstrip('\\')) + 1:]), full, None
+    return _vb_quote_flat(full), full, None
+
+
+_TURBO_OPEN_CALL = re.compile(r'(?m)^    TurboWV2\.フォームを実行 (?:[^\r\n]* _\r?\n)*[^\r\n]*')
+
+
+def show_turbo_folder(vba_src, expr):
+    """生成モジュールの「窓を開く行」の最後に、見せるフォルダを足す（仮の https で開く形になる）"""
+    hits = list(_TURBO_OPEN_CALL.finditer(vba_src))
+    if len(hits) != 1:
+        raise ValueError(f'窓を開く行が 1 つに決まりません（{len(hits)} か所）')
+    at = hits[0].end()
+    return vba_src[:at] + ', _\r\n        ' + expr + vba_src[at:]
+
+
+def shown_turbo_folder(vba_src):
+    """生成モジュールが今渡している 見せるフォルダ の式（無ければ None）"""
+    m = _TURBO_OPEN_CALL.search(vba_src or '')
+    last = m.group(0).splitlines()[-1].strip() if m else ''
+    return last if re.fullmatch(r'(?:ThisWorkbook\.Path & )?"[^"]*\\[^"]*"', last) else None
+
+
+def _tell_turbo_folder(full, before):
+    """見せるフォルダの報告。無ければ作る"""
+    if full:
+        made = not os.path.isdir(full)
+        os.makedirs(full, exist_ok=True)
+        print(f'画面に見せるフォルダ: {full}{"（無かったので作りました）" if made else ""}。ブックを移す・配るときは一緒に')
+    elif before:
+        print(f'注意: 前は 見せるフォルダ（{before}）を渡していましたが、今回は渡していません。続けるなら --folder を付けて作り直してください')
+
+
 def embed_turbo_screen(vba_src, html_file, html_doc, bg=None, w=0, h=0, theme=None):
     """生成モジュールに画面（HTML）そのものを持たせる＝外の HTML ファイルが要らなくなる"""
     path_expr = f'ThisWorkbook.Path & {_vb_quote_flat(chr(92) + html_file)}'
@@ -8483,7 +8534,7 @@ def cmd_turbo_from_userform(args):
     """UserForm を VBA ターボ（WebView2 専用）へ変換し、VBE 全体コンパイルまで保証する"""
     t0 = time.time()
     if not args.posargs:
-        print('使い方: turbo-from-userform <フォーム名> [--name 名前] [--theme 名前] [--resident] [--with-modules] [--overwrite] [--png] [--test] [--keep-callers]')
+        print('使い方: turbo-from-userform <フォーム名> [--name 名前] [--theme 名前] [--resident] [--with-modules] [--embed] [--folder 見せるフォルダ] [--overwrite] [--png] [--test] [--keep-callers]')
         return False
     theme = (getattr(args, 'theme', None) or 'standard').strip().lower()
     if theme not in _TURBO_THEMES:
@@ -8500,6 +8551,14 @@ def cmd_turbo_from_userform(args):
     comp, owner, owner_name = t.comp, t.owner, t.owner_name
     module_name, open_macro, html_file = t.module_name, t.open_macro, t.html_file
     embed = bool(getattr(args, 'embed', False))
+    folder = getattr(args, 'folder', None)
+    folder_expr = folder_full = None
+    if folder is not None:
+        folder_expr, folder_full, why = turbo_folder_expr(wb.Path, folder)
+        if why:
+            print(f'エラー: {why}')
+            return False
+    folder_before = next((shown_turbo_folder(_comp_code(c)) for c in wb.VBProject.VBComponents if c.Name.lower() == module_name.lower()), None)
     html_path = os.path.join(wb.Path, html_file)
     if not embed and os.path.exists(html_path):
         if not getattr(args, 'overwrite', False):
@@ -8535,7 +8594,7 @@ def cmd_turbo_from_userform(args):
             posargs=[cfn], name=None, theme=theme, resident=False,
             with_modules=bool(getattr(args, 'with_modules', False)),
             clean_text=clean_text, align=align_flag, pad=pad_px, font_up=font_up,
-            overwrite=True, png=False, test_flag=False, embed=embed,
+            overwrite=True, png=False, test_flag=False, embed=embed, folder=folder,
             _active=active_set, _active_mods=active_mods, _as_child=True, _skip_compile=True,
         )
         if cmd_turbo_from_userform(sub_ns):
@@ -8544,6 +8603,8 @@ def cmd_turbo_from_userform(args):
     with_mods = bool(getattr(args, 'with_modules', False))
     vba_src, deps, copied, foreign = _resolve_cross_book_deps(owner, wb, comp, vba_src, with_modules=with_mods)
 
+    if folder_expr:
+        vba_src = show_turbo_folder(vba_src, folder_expr)
     if embed:
         vba_src = embed_turbo_screen(
             vba_src, html_file, html_doc,
@@ -8569,6 +8630,7 @@ def cmd_turbo_from_userform(args):
     print(f'HTML: {"モジュールの中" if embed else html_path}（{w_px}×{h_px}px / テーマ {theme} / 背景 {bg_disp} / コントロール {len(controls)} 個）')
     print(f'マクロ: {module_name}.{open_macro}（モード: {"常駐" if resident else "モーダル"}）')
     print(f'ランタイム: {TURBO_RUNTIME_NAME} {TURBO_RUNTIME_VERSION}（{st}）')
+    _tell_turbo_folder(folder_full, folder_before)
     if moved:
         print(f'設定の置き場: シート「{SETTINGS_SHEET}」（見えない状態）へ {"・".join(moved)} を移しました')
     if converted_children:
@@ -9096,7 +9158,7 @@ def cmd_turbo_check(args):
     from vbam_htmlform import diff, restore, snapshot
     pos = list(args.posargs or [])
     if not pos:
-        print('使い方: turbo-check <フォーム名> [--name 名前] [--theme 名前] [--resident] [--with-modules] [--out 画像.png] [--child ボタン] [--strict] [--keep]')
+        print('使い方: turbo-check <フォーム名> [--name 名前] [--theme 名前] [--resident] [--with-modules] [--folder 見せるフォルダ] [--out 画像.png] [--child ボタン] [--strict] [--keep]')
         return False
     xl, wb = get_workbook(None)
     theme = getattr(args, 'theme', None)
@@ -9111,7 +9173,7 @@ def cmd_turbo_check(args):
         clean_text=getattr(args, 'clean_text', None),
         align=bool(getattr(args, 'align', False)),
         pad=int(getattr(args, 'pad', 0) or 0), font_up=getattr(args, 'font_up', 0),
-        overwrite=True,
+        overwrite=True, folder=getattr(args, 'folder', None),
         png=False,
         test_flag=False,
     )
@@ -10737,7 +10799,7 @@ def cmd_turbo_build(args):
         print(f'モダン HTML フォーム設計図のサンプル（テンプレート: {tpl}）を書き出しました: {out_path}')
         return True
     if not pos:
-        print('使い方: turbo-build <設計図.json> [--name 名前] [--theme 名前] [--resident] [--overwrite] [--png] [--test] ／ --sample [出力先.json]')
+        print('使い方: turbo-build <設計図.json> [--name 名前] [--theme 名前] [--resident] [--embed] [--folder 見せるフォルダ] [--overwrite] [--png] [--test] ／ --sample [出力先.json]')
         return False
     spec_path = pos[0]
     if not os.path.exists(spec_path):
@@ -10785,6 +10847,12 @@ def _build_turbo_spec(args, spec, base, word='turbo-build', code=None, notes=())
             return False
 
     embed = bool(getattr(args, 'embed', False))
+    folder_expr = folder_full = None
+    if getattr(args, 'folder', None) is not None:
+        folder_expr, folder_full, why = turbo_folder_expr(wb.Path, args.folder)
+        if why:
+            print(f'エラー: {why}')
+            return False
     html_file = _html_filename(base + '_turbo')
     html_path = os.path.join(wb.Path, html_file)
     resident = bool(getattr(args, 'resident', False) or spec.get('resident', False))
@@ -10817,6 +10885,8 @@ def _build_turbo_spec(args, spec, base, word='turbo-build', code=None, notes=())
 
     html_doc, w_px, h_px = build_turbo_modern_html(spec, theme=theme)
     vba_src = build_turbo_modern_module(module_name, open_macro, dispatch_macro, html_file, spec, resident=resident, code=code)
+    if folder_expr:
+        vba_src = show_turbo_folder(vba_src, folder_expr)
     if embed:
         vba_src = embed_turbo_screen(vba_src, html_file, html_doc)
     if old_src is not None:
@@ -10852,6 +10922,7 @@ def _build_turbo_spec(args, spec, base, word='turbo-build', code=None, notes=())
     print(f'HTML: {"モジュールの中" if embed else html_path}（{w_px}×{h_px}px / テーマ {theme} / レイアウト {(spec.get("main") or {}).get("layout", "stack")}）')
     print(f'マクロ: {module_name}.{open_macro}（モード: {"常駐" if resident else "モーダル"}）')
     print(f'ランタイム: {TURBO_RUNTIME_NAME} {TURBO_RUNTIME_VERSION}（{st}）')
+    _tell_turbo_folder(folder_full, shown_turbo_folder(old_src))
     if carried is not None:
         print(f'前のモジュールの控え: {old_bak}')
         if carried['kept'] or carried['decls']:
@@ -11499,7 +11570,7 @@ def _text_width(text):
 
 
 def cmd_turbo_from_table(args):
-    """表から、検索・追加・修正ができる HTML フォームを作る: turbo-from-table [テーブル名|範囲|シート!範囲] [--name 名前] [--theme 名前] [--embed] [--overwrite]"""
+    """表から、検索・追加・修正ができる HTML フォームを作る: turbo-from-table [テーブル名|範囲|シート!範囲] [--name 名前] [--theme 名前] [--embed] [--folder 見せるフォルダ] [--overwrite]"""
     from vbam_htmlform import read_table_shape
     xl, wb = get_workbook(None)
     pos = list(args.posargs or [])
