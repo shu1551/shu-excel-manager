@@ -361,7 +361,7 @@ def load_form_pictures(wb, info, controls):
             mode = owner.get('picture_size') or 0
             box = [_px(owner.get(k)) for k in (('width', 'height') if name else ('inside_width', 'inside_height'))]
             try:
-                size = wb.Application.Run(f"'{wb.Name}'!{TURBO_RUNTIME_NAME}.TB_部品の絵をファイルへ", obj, path)
+                size = wb.Application.Run(f"{_book_ref(wb)}{TURBO_RUNTIME_NAME}.TB_部品の絵をファイルへ", obj, path)
                 if not size:            # 絵を持てる部品だが、貼っていない
                     continue
                 if name and owner.get('type') not in _PICTURE_KINDS:
@@ -7218,7 +7218,7 @@ def ensure_turbo_runtime(wb):
             break
     if found:
         try:
-            wb.Application.Run(f"'{wb.Name}'!{TURBO_RUNTIME_NAME}.完全に片付ける")
+            wb.Application.Run(f"{_book_ref(wb)}{TURBO_RUNTIME_NAME}.完全に片付ける")
         except Exception:
             pass
     if have == TURBO_RUNTIME_VERSION:
@@ -7849,16 +7849,21 @@ def _set_clipboard_text(text):
         user32.CloseClipboard()
 
 
+def _book_ref(wb):
+    """Run に渡すブックの名（名前の中の ' は 2 つ重ねる）"""
+    return "'" + str(wb.Name).replace("'", "''") + "'!"
+
+
 def _resolve_turbo_macro(wb, target):
     """フォーム名またはマクロ名から 'BookName'!Module.OpenMacro を解決する"""
     if '!' in target or '.' in target:
-        return target if '!' in target else f"'{wb.Name}'!{target}"
+        return target if '!' in target else f"{_book_ref(wb)}{target}"
     ident = turbo_ident(target, 'フォーム')
     mod_cand = f'TB_{ident}'[:31]
     mac_cand = f'{ident}をターボで開く'
     names = {c.Name.lower(): c.Name for c in wb.VBProject.VBComponents}
     if mod_cand.lower() in names:
-        return f"'{wb.Name}'!{names[mod_cand.lower()]}.{mac_cand}"
+        return f"{_book_ref(wb)}{names[mod_cand.lower()]}.{mac_cand}"
     # 何枚ものフォームを 1 モジュールにまとめた後は、開くマクロの名前で全部の標準モジュールから探す。最後はマクロ名そのまま
     texts = []
     for c in wb.VBProject.VBComponents:
@@ -7868,8 +7873,8 @@ def _resolve_turbo_macro(wb, target):
     for mac in (mac_cand, target):
         for mod_name, txt in texts:
             if re.search(rf'(?im)^\s*Public\s+Sub\s+{re.escape(mac)}\s*\(', txt):
-                return f"'{wb.Name}'!{mod_name}.{mac}"
-    return f"'{wb.Name}'!{target}"
+                return f"{_book_ref(wb)}{mod_name}.{mac}"
+    return f"{_book_ref(wb)}{target}"
 
 
 def _fg_window_info():
@@ -7981,7 +7986,7 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
 
     # 既存の温め窓で別ポートが固定されないよう一度解放してからテスト用 CDP ポートを開く
     try:
-        xl.Run(f"'{wb.Name}'!{TURBO_RUNTIME_NAME}.完全に片付ける")
+        xl.Run(f"{_book_ref(wb)}{TURBO_RUNTIME_NAME}.完全に片付ける")
     except Exception:
         pass
     if expect_vbe:
@@ -8371,7 +8376,7 @@ def _drive_live_turbo_session(xl, wb, macro_spec, out_png=None, actions=(), meas
         if orig_clip is not None:
             _set_clipboard_text(orig_clip)
         try:
-            xl.Run(f"'{wb.Name}'!{TURBO_RUNTIME_NAME}.完全に片付ける")
+            xl.Run(f"{_book_ref(wb)}{TURBO_RUNTIME_NAME}.完全に片付ける")
         except Exception:
             pass
         _clean_tt()
@@ -8989,7 +8994,7 @@ def cmd_turbo_palette(args):
                 all_ok = False
                 continue
             ident = turbo_ident(base, 'フォーム')
-            macro_spec = f"'{wb.Name}'!{('TB_' + ident)[:31]}.{ident}をターボで開く"
+            macro_spec = f"{_book_ref(wb)}{('TB_' + ident)[:31]}.{ident}をターボで開く"
             rep = _drive_live_turbo_session(xl, wb, macro_spec, out_png=t_png, actions=(), measure_reuse=False)
             aud = rep.get('audit') or {}
             errs, warns = _collect_turbo_lint_issues(aud)
@@ -9181,7 +9186,7 @@ def cmd_turbo_check(args):
         return False
     base = getattr(args, 'name', None) or pos[0]
     ident = turbo_ident(base, 'フォーム')
-    macro_spec = f"'{wb.Name}'!{('TB_' + ident)[:31]}.{ident}をターボで開く"
+    macro_spec = f"{_book_ref(wb)}{('TB_' + ident)[:31]}.{ident}をターボで開く"
     out_png = getattr(args, 'out_opt', None) or TURBO_SHOT_FILE
     actions = _collect_turbo_actions(args)
     expect_vbe = bool(getattr(args, 'expect_vbe', False))

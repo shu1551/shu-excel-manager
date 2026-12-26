@@ -1,0 +1,87 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>シフト表</title>
+<style>
+:root{--ink:#191919;--sub:#5c6670;--line:#dde2e7;--bad:#c62828;}
+*{box-sizing:border-box;margin:0;padding:0;}
+body,button{font-family:'BIZ UDPGothic','Meiryo UI',sans-serif;color:var(--ink);}
+body{background:#f2f4f6;overflow:hidden;}
+#app{position:fixed;inset:32px 0 0 0;padding:12px;display:flex;flex-direction:column;gap:10px;}
+#top{display:flex;align-items:center;gap:8px;} h1{font-size:22px;margin:0 14px 0 4px;white-space:nowrap;} .sp{flex:1;}
+.btn{height:34px;border-radius:8px;border:1px solid #b6bfc8;background:#fff;font-size:13px;font-weight:700;padding:0 14px;cursor:pointer;white-space:nowrap;}
+.btn:hover:enabled{background:#e8f1fc;} button:disabled{opacity:.4;cursor:default;} .btn.main,.btn.main:hover:enabled{background:#1a5fb0;border-color:#1a5fb0;color:#fff;}
+#pens{display:flex;gap:4px;align-items:center;font-size:12px;color:var(--sub);} #pens button{height:34px;min-width:36px;border:1px solid #b6bfc8;border-radius:8px;background:#fff;font-size:14px;font-weight:700;cursor:pointer;padding:0 9px;} #pens button[aria-pressed=true]{outline:3px solid #191919;outline-offset:-1px;}
+button:focus-visible,td:focus-visible{outline:3px solid #257de0;outline-offset:-2px;}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;}
+#gw{overflow:auto;flex:0 1 auto;min-height:200px;} table{border-collapse:separate;border-spacing:0;width:100%;user-select:none;table-layout:fixed;}
+th,td{border-right:1px solid var(--line);border-bottom:1px solid var(--line);text-align:center;font-size:14px;height:31px;overflow:hidden;white-space:nowrap;} th{font-size:12px;background:#fff;} thead th{position:sticky;top:0;z-index:2;height:42px;line-height:1.3;}
+th.n{width:104px;text-align:left;padding:0 8px;font-size:13px;position:sticky;left:0;z-index:1;text-overflow:ellipsis;} thead th.n{z-index:3;} th.k{width:40px;}
+th.h{color:#c02626;background:#fdf6f6;} td.c{cursor:pointer;font-weight:700;position:relative;} td.h{background:#fdf6f6;}
+.s1{background:#d3e5f9!important;}.s2{background:#fde3d5!important;}.s3{background:#d6efd9!important;}.s4{background:#fbeeb8!important;}.s5{background:#f7d9ea!important;}.s6{background:#cdeef0!important;}.s7{background:#e5dcf7!important;}.a1{background:#45408c!important;color:#fff!important;}.a2{background:#1f5f66!important;color:#fff!important;}.a3{background:#7a3b52!important;color:#fff!important;}
+.rest{background:#eceff1!important;color:#69727b!important;} td.oth{background:repeating-linear-gradient(135deg,#fff,#fff 5px,#e9edf0 5px,#e9edf0 7px)!important;cursor:default;} td.l2,#pens .l2{font-size:12px;} td.l3{font-size:10px;letter-spacing:-.5px;}
+td.w::after{content:'';position:absolute;right:0;top:0;border:5px solid;border-color:#00966f #00966f transparent transparent;} td.w.ng::after{border-color:#e08600 #e08600 transparent transparent;border-width:7px;}
+td.bad{box-shadow:inset 0 0 0 3px var(--bad);} td.look{outline:3px solid #191919;outline-offset:-3px;}
+tfoot td{font-size:13px;color:var(--sub);} tfoot td.s{background:#c62828;color:#fff;font-weight:700;} tfoot td.o{background:#fff3cd;color:#6b4e00;font-weight:700;} td.t{font-size:13px;font-weight:700;}
+#low{flex:1 1 130px;min-height:110px;display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:10px;} #low>div{padding:10px 14px;overflow:auto;}
+#low h2{font-size:14px;margin-bottom:6px;} #list{display:flex;flex-wrap:wrap;gap:6px;} #list button{border:1px solid #e4a3a3;background:#fff5f5;color:#8e1c1c;border-radius:14px;font-size:12px;font-weight:700;padding:5px 11px;cursor:pointer;} #list button.m{border-color:#e6c77a;background:#fffaeb;color:#6b4e00;} #list p{font-size:13px;line-height:1.6;}
+#msg{font-size:13px;line-height:1.6;min-height:42px;} #msg.bad{color:var(--bad);font-weight:700;} #rule{font-size:12px;color:var(--sub);line-height:1.7;margin-top:6px;}
+#bar{height:8px;border-radius:4px;background:#e4e8ec;overflow:hidden;margin:6px 0;visibility:hidden;} #bar i{display:block;height:100%;width:0;background:#1a5fb0;} .busy #bar{visibility:visible;} .deep #bar i{width:30%!important;animation:go 1.4s ease-in-out infinite alternate;} @keyframes go{to{margin-left:70%;}} [hidden]{display:none!important;}
+</style></head><body><div id="app">
+<div id="top"><h1 id="ttl"></h1><button class="btn main" id="auto">自動で組む</button><button class="btn" id="fill" title="今入っているマスはそのまま残します">空きだけ自動で埋める</button><button class="btn" id="stop" hidden>ここまでで決める</button><button class="btn" id="undo" disabled>元に戻す</button><button class="btn" id="clear">全部空にする</button><span class="sp"></span><div id="pens" role="group" aria-label="マスに入れる物"></div></div>
+<div class="card" id="gw"><table id="tb"></table></div>
+<div id="low"><div class="card"><h2 id="lt"></h2><div id="list"></div></div><div class="card"><div id="msg" role="status"></div><div id="bar"><i></i></div><div id="rule"></div></div></div>
+</div><script src="shift_model.js"></script><script>
+let D=/*DATA*/null/*END*/;
+const $=id=>document.getElementById(id),E=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');let K=[],CL=[];
+const parse=s=>s.split('|').map(r=>[...r].map(Number)),pack=G=>G.map(r=>r.join('')).join('|');
+let G,sure,pen=-1,wait=false,busy=false,hist=[],paint=null,down=false,note='';
+function take(x){D=prep(x);K=['',...D.K.map(k=>k.n),D.rest];let s=0,a=0;CL=['',...D.K.map(k=>k.a?'a'+(a++%3+1):'s'+(s++%7+1)),'rest'];CL[9]='oth';
+ const w=D.people.map(()=>D.days.map(()=>0));for(const[p,d,v]of D.w0)w[p][d]=v;D.want=w;D.need=D.days.map(d=>[0,...(d.h?D.needH:D.needW)]);G=parse(D.g);sure=D.g;build();pens();draw();}
+function build(){ $('ttl').textContent=D.title;const nd=a=>D.K.map((k,i)=>E(k.n)+a[i]).join('・'),af=D.K.filter(k=>k.a).map(k=>E(k.n)).join('・');
+ $('rule').innerHTML=`連勤は${D.rule.max}日まで${af?`／${af}の次の日は休み`:''}／休みは${D.rule.off}日以上${D.ake?`（${E(D.ake)}は数えない）`:''}／人数 平日 ${nd(D.needW)}、土日祝 ${nd(D.needH)}。<br>マスの右上の三角は希望のある日、しま模様は動かさない字です。決まりと希望は「${E(D.sheet)}」シートで変えられます。`;
+ const h=d=>D.days[d].h?' class="h"':'';
+ $('tb').innerHTML='<thead><tr><th class="n">名前</th>'+D.days.map((x,d)=>`<th${h(d)}>${x.n}<br>${x.w}</th>`).join('')+''+(af?`<th class="k" title="${af}の回数">${af.length<3?af:'夜勤'}</th>`:'<th class="k"></th>')+'<th class="k">休み</th><th class="k">勤務</th></tr></thead><tbody>'+
+ D.people.map((P,p)=>`<tr><th class="n" title="${E(P.n)}${P.ng.length?'（'+P.ng.map(k=>E(K[k])).join('・')+' はできない）':''}">${E(P.n)}</th>`+D.days.map((x,d)=>`<td class="c" data-p="${p}" data-d="${d}" tabindex="${p||d?-1:0}"></td>`).join('')+'<td class="t"></td><td class="t"></td><td class="t"></td></tr>').join('')+'</tbody><tfoot>'+
+ D.K.map((_,i)=>i+1).map(k=>`<tr><th class="n">${E(K[k])}の人数</th>`+D.days.map(()=>'<td></td>').join('')+'<td colspan="3"></td></tr>').join('')+'</tfoot>'; }
+function draw(live){ const L=live?[]:check(D,G),bad=new Map();for(const x of L)if(x.p>=0&&x.d>=0)bad.set(x.p+','+x.d,Math.max(x.lv,bad.get(x.p+','+x.d)||0));
+ const B=$('tb').tBodies[0].rows;G.forEach((r,p)=>{const c=B[p].cells;r.forEach((v,d)=>{const e=c[d+1],q=D.want[p][d];const t=v==9?D.oth[p+','+d]||'':v==D.R&&D.ake&&D.A[d?r[d-1]:D.people[p].last]?D.ake:K[v];e.textContent=t;e.className='c'+(v?' '+CL[v]:'')+(t.length>2?' l3':t.length>1?' l2':'')+(D.days[d].h?' h':'')+(q?' w':'')+(q&&v&&v!=9&&q!=v?' ng':'')+(bad.get(p+','+d)==2?' bad':'');e.title=(t.length>2?t+'　':'')+(q?'希望: '+K[q]:v==9?'動かさない字（シートで直します）':'');});
+  const m=r.length+1;c[m].textContent=D.A.includes(true)?r.filter(v=>D.A[v]).length:'';c[m+1].textContent=offs(D,p,r);c[m+2].textContent=r.filter(v=>v>0&&v<=D.N).length;});
+ D.K.map((_,i)=>i+1).forEach((k,i)=>{const c=$('tb').tFoot.rows[i].cells;D.days.forEach((x,d)=>{const n=G.filter(r=>r[d]==k).length,q=D.need[d][k];c[d+1].textContent=n;c[d+1].className=n<q?(G.some(r=>!r[d])?'':'s'):n>q?'o':'';c[d+1].title='必要 '+q+' 人';});});
+ if(live)return; const V=L.filter(x=>x.t),blank=G.flat().filter(v=>!v).length,h=V.filter(x=>x.lv==2).length,none=G.every(r=>r.every(v=>!v||v==9));
+ $('lt').textContent=(blank?`空いているマス ${blank}`:'全部のマスが埋まっています')+(V.length?`　／　決まりに合わない所 ${h}　／　希望などに合わない所 ${V.length-h}`:blank?'':'。決まりも希望も全部守れています');
+ $('list').replaceChildren(...V.map(x=>{const b=document.createElement('button');b.textContent=x.t;if(x.lv<2)b.className='m';b.onclick=()=>look(x);return b;})); if(!V.length){const p=document.createElement('p');p.textContent=blank?'マスを押すと「'+K.slice(1).join('・')+'」と順に替わります。右上で字を選ぶと、なぞって続けて入れられます。何人分か先に決めてから、残りを自動で埋めることもできます。':'このまま使えます。直したい所があれば、マスを押して替えてください。';$('list').append(p);}
+ for(const id of ['auto','fill','clear'])$(id).disabled=busy;$('fill').disabled=busy||!blank||none;$('clear').disabled=busy||none;$('undo').disabled=busy||!hist.length; }
+function look(x){document.querySelectorAll('.look').forEach(e=>e.classList.remove('look'));const R=x.p<0?[...G.keys()]:[x.p];for(const p of R)for(const d of x.d<0?D.days.keys():[x.d]){const e=$('tb').tBodies[0].rows[p].cells[d+1];e.classList.add('look');if(p==R[0])e.scrollIntoView({block:'nearest',inline:'nearest'});}setTimeout(()=>document.querySelectorAll('.look').forEach(e=>e.classList.remove('look')),2500);}
+const say=(t,b)=>{$('msg').textContent=t;$('msg').classList.toggle('bad',!!b);};
+// シートへ。返事を待つ間に変えた分は、返ってきてからまとめて送る
+function send(){const now=pack(G);if(wait||now===sure)return;wait=now;window.__turboSend('書く',{__old:sure,__new:now});}
+window.taken=(x,err)=>{const w=wait;wait=false;if(err){hist=[];if(x)take(x);else{G=parse(sure);draw();}say(err,true);return;}if(w){sure=w;if(note){say(note);note='';}send();}else{hist=[];take(x);say('シートを読み直しました。');}};
+const mark=()=>{hist.push(pack(G));if(hist.length>200)hist.shift();};
+function put(p,d,v){if(G[p][d]===9){say('「'+(D.oth[p+','+d]||'')+'」は勤務の表に無い字なので、画面では動かしません。シートで直してください。');return;}if(G[p][d]===v)return;G[p][d]=v;draw();}
+const cell=e=>{const t=e.target.closest&&e.target.closest('td.c');return t&&[+t.dataset.p,+t.dataset.d];};
+$('tb').addEventListener('pointerdown',e=>{const c=cell(e);if(!c||busy||e.button)return;down=true;mark();if(pen<0)put(...c,(G[c[0]][c[1]]+1)%(D.R+1));else{paint=true;put(...c,pen);}});
+$('tb').addEventListener('pointerover',e=>{const c=paint&&cell(e);if(c)put(...c,pen);});
+addEventListener('pointerup',()=>{if(!down)return;down=false;paint=null;if(hist.length&&hist[hist.length-1]===pack(G))hist.pop();if(!busy){draw();send();}});
+$('tb').addEventListener('keydown',e=>{const c=cell(e);if(!c||busy)return;const mv={ArrowLeft:[0,-1],ArrowRight:[0,1],ArrowUp:[-1,0],ArrowDown:[1,0]}[e.key];if(mv){const r=$('tb').tBodies[0].rows[c[0]+mv[0]],t=r&&r.cells[c[1]+1+mv[1]];if(t&&t.classList.contains('c')){e.target.tabIndex=-1;t.tabIndex=0;t.focus();}e.preventDefault();return;}
+ const v=e.key==' '||e.key=='Enter'?(G[c[0]][c[1]]+1)%(D.R+1):e.key=='Delete'||e.key=='Backspace'?0:/^[0-9]$/.test(e.key)&&+e.key<=D.R?+e.key:-1;if(v<0)return;e.preventDefault();mark();put(...c,v);send();});
+function pens(){if(pen>D.R)pen=-1;$('pens').replaceChildren(...[['順に替える',-1],...K.slice(1).map((n,i)=>[n,i+1]),['消す',0]].map(([t,v])=>{const b=document.createElement('button');b.textContent=t;b.className=v>0?CL[v]:'';b.setAttribute('aria-pressed',v===pen);b.onclick=()=>{pen=v;[...$('pens').children].forEach(x=>x.setAttribute('aria-pressed',x===b));};return b;}));}
+const wakeup=()=>new Promise(r=>setTimeout(r,0));
+// HiGHS（計算の部品）に、決まりを式にして解かせる。画面が止まらないよう裏で動かす
+let W=null,halt=null;
+function solve(keep){ return new Promise(done=>{ const end=x=>{halt=null;done(x);}; halt=()=>{if(W)W.terminate();W=null;end({halt:true});};
+ try{ if(!W)W=new Worker('shift_worker.js'); W.onmessage=e=>end(e.data); W.onerror=e=>{W=null;end({err:e.message||'部品を読めません'});}; W.postMessage({D,G,keep}); }catch(e){W=null;end({err:String(e)});} }); }
+async function run(keep){ if(busy||wait)return;busy=true;document.body.classList.add('busy');const before=pack(G),t0=performance.now(),ALL=1200,TRY=2;const S=makeSolver(D,G,keep),deep=solve(keep);let got=null;deep.then(x=>got=x);draw();$('stop').hidden=false;say('下組みをしています…');
+ for(let k=0;k<TRY;k++){S.start();const a=performance.now(),len=ALL/TRY;let u=0,shown=0;while((u=(performance.now()-a)/len)<1){const T=40*Math.pow(.01,u),e=performance.now()+24;while(performance.now()<e)for(let i=0;i<200;i++)S.step(T);$('bar').firstChild.style.width=(k+u)/TRY*100+'%';if(performance.now()-shown>90){shown=performance.now();G=S.best.map(r=>r.slice());draw(true);}await wakeup();}}
+ G=S.finish();draw(true);if(!got){document.body.classList.add('deep');say('もっと良い組み方が無いか、確かめています…');}
+ const x=await deep;let sure=false;if(x.g&&(x.best||shiftScore(D,x.g)<shiftScore(D,G))){sure=x.best;if(shiftScore(D,x.g)<shiftScore(D,G)-1e-6||L2(G)>L2(x.g))G=x.g;}
+ window.lastSolve={...x,g:undefined,own:shiftScore(D,S.finish()),used:shiftScore(D,G)};
+ busy=false;$('stop').hidden=true;document.body.classList.remove('busy','deep');if(pack(G)!==before)hist.push(before);draw();const L=check(D,G),h=L.filter(x=>x.lv==2&&x.t).length,m=L.filter(x=>x.lv==1).length;
+ note=`${D.people.length}人・${D.days.length}日分を ${((performance.now()-t0)/1000).toFixed(1)} 秒で組みました。`+(h?`守れない決まりが ${h} あります。左を見て直してください。`:'決まりは全部守れています。')+(m?`希望などに合わない所が ${m} あります。`:h?'':'希望も全部通りました。')
+  +(sure?'これより良い組み方が無いことまで確かめました。':x.none?'残したマスが決まりに合わないので、近い形で組んでいます。':x.err?`計算の部品（HiGHS）が動かなかったので、下組みのままです。${x.err}`:x.halt?'途中で止めたので、そこまでの組み方です。':'時間内に見つかった一番良い組み方です。');say(note);send(); }
+const L2=g=>check(D,g).filter(x=>x.lv==2).length;
+$('stop').onclick=()=>halt&&halt();
+$('auto').onclick=()=>run(false);$('fill').onclick=()=>run(true);
+$('clear').onclick=()=>{mark();G=G.map(r=>r.map(v=>v==9?9:0));draw();note='空にしました。「元に戻す」で戻せます。';send();};
+$('undo').onclick=()=>{if(wait)return;G=parse(hist.pop());draw();note='1 つ前に戻しました。';send();};
+take(D);say('「自動で組む」を押すと、決まりと希望を見ながら全部の日を組みます。');
+</script>
+<!--動き-->
+</body></html>

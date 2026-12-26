@@ -152,6 +152,8 @@ from vbam_htmlform import (cmd_html_form_module, cmd_html_form_from_table,  # no
 from vbam_turbo import (cmd_turbo_module, cmd_turbo_from_userform,  # noqa: F401  (2026-12-20 VBA ターボ WebView2 専用)
                         cmd_turbo_build, cmd_turbo_from_table, cmd_turbo_palette, cmd_turbo_shot, cmd_turbo_test, cmd_turbo_check, cmd_turbo_estimate)
 from vbam_analysis import cmd_turbo_analyze  # noqa: F401  (2026-12-26 触れる分析画面)
+from vbam_calendar import cmd_turbo_calendar  # noqa: F401  (2026-12-27 つかんで動かせるカレンダー)
+from vbam_shift import cmd_turbo_shift  # noqa: F401  (2026-12-27 画面で組むシフト表)
 from vbam_devtools import *  # noqa: F401,F403  (2026-09-16 職場向け VBA ツール作りの手)
 from vbam_lineage import *  # noqa: F401,F403  (2026-09-17 系譜と閉じたブック: versions・history・list-file・grep-files・export-file)
 from vbam_audit import *  # noqa: F401,F403  (2026-09-17 数式・データ総合診断エンジン)
@@ -1161,6 +1163,30 @@ def build_parser():
     p.add_argument("--by", default=None, help="分け方の見出しをカンマ区切りで 3 つまで（棒,縦,横。既定は自動）")
     p.add_argument("--button", action="store_true", help="表の右上に、画面を開くボタンを置く")
     p.add_argument("--overwrite", action="store_true", help="前に作った画面を作り直す（控えを取る）")
+    p.add_argument("--png", action="store_true", help="作った直後に実窓を撮影する")
+    p = sub.add_parser("turbo-calendar", help="予定の表から、つかんで動かせるカレンダー（動かすとシートの日付が変わる）を作る")
+    p.add_argument("posargs", nargs="*", help="[テーブル名|範囲|シート!範囲]（省略は選んでいるセルの表）")
+    p.add_argument("--name", default=None, help="出力名（既定はテーブル名かシート名）")
+    p.add_argument("--title", default=None, help="予定の名前にする見出し（既定は自動。予定・件名・工事名など）")
+    p.add_argument("--start", default=None, help="開始日（1 日だけの予定なら、その日付）の見出し（既定は自動）")
+    p.add_argument("--end", default=None, help="終了日の見出し（既定は自動。使わないなら「なし」）")
+    p.add_argument("--who", default=None, help="担当の見出し（既定は自動。使わないなら「なし」）")
+    p.add_argument("--kind", default=None, help="色分けに使う見出し（既定は自動。使わないなら「なし」）")
+    p.add_argument("--button", action="store_true", help="表の右上に、カレンダーを開くボタンを置く")
+    p.add_argument("--overwrite", action="store_true", help="前に作ったカレンダーを作り直す（控えを取る）")
+    p.add_argument("--png", action="store_true", help="作った直後に実窓を撮影する")
+    p = sub.add_parser("turbo-shift", help="シフト表を画面で組む（自動で組むボタンつき）。今ある表を使うか、--people で新しく作る")
+    p.add_argument("posargs", nargs="*", help="[シート名|シート!範囲]（省略は今のシート。日付が横・名前が縦の表）")
+    p.add_argument("--people", default=None, help="新しく作るときの名前（カンマ区切り）か人数")
+    p.add_argument("--month", default=None, help="何年何月か（2027-1。新しく作るときの既定は来月）")
+    p.add_argument("--kinds", default=None, help="勤務の字を早い順に（早,遅,夜*。* は次の日が休み。既定は表の中身から）")
+    p.add_argument("--need", default=None, help="1 日に要る人数を勤務の順に、平日/土日祝 で（3/2,3/2,2/2）")
+    p.add_argument("--rest", default=None, help="休みの字（既定は表の中身から。無ければ 休）")
+    p.add_argument("--max", type=int, default=None, help="連勤は何日まで（既定 5）")
+    p.add_argument("--off", type=int, default=None, help="休みは何日以上（既定は土日の日数）")
+    p.add_argument("--name", default=None, help="出力名（既定はシート名）")
+    p.add_argument("--button", action="store_true", help="表の右上に、画面を開くボタンを置く")
+    p.add_argument("--overwrite", action="store_true", help="前に作った画面を作り直す（控えを取る。決まりのシートの中身は残す）")
     p.add_argument("--png", action="store_true", help="作った直後に実窓を撮影する")
     p = sub.add_parser("turbo-build", help="設計図 JSON からモダン HTML フォーム（Flex/Grid・CSS変数・UXフィードバック内蔵）を直接生成する")
     p.add_argument("posargs", nargs="*", help="<設計図.json>（--sample 時は出力先.json）")
@@ -2982,6 +3008,8 @@ def _raw_command_table():
         "turbo-build":       cmd_turbo_build,
         "turbo-from-table":  cmd_turbo_from_table,
         "turbo-analyze":     cmd_turbo_analyze,
+        "turbo-calendar":    cmd_turbo_calendar,
+        "turbo-shift":       cmd_turbo_shift,
         "turbo-palette":     cmd_turbo_palette,
         "turbo-shot":        cmd_turbo_shot,
         "turbo-test":        cmd_turbo_test,

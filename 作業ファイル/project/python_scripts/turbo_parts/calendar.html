@@ -1,0 +1,124 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>カレンダー</title>
+<!-- 秀エクセルマネージャー turbo-calendar の画面。使う列は CONFIG、予定の中身は開くたびに VBA が DATA に入れる -->
+<style>
+:root{--ink:#191919;--sub:#5c6670;--line:#dde2e7;--acc:#257de0;}
+*{box-sizing:border-box;margin:0;padding:0;}
+body,button,input,select{font-family:'BIZ UDPGothic','Meiryo UI',sans-serif;color:var(--ink);}
+body{background:#f2f4f6;overflow:hidden;}
+#app{position:fixed;inset:32px 0 0 0;padding:12px;display:grid;gap:10px;grid-template-columns:minmax(0,1fr) 268px;grid-template-rows:auto minmax(0,1fr);}
+#top{grid-column:1/3;display:flex;align-items:center;gap:8px;min-width:0;}
+h1{font-size:22px;font-weight:700;margin:0 12px 0 6px;white-space:nowrap;min-width:150px;}
+.btn{height:32px;border-radius:8px;border:1px solid #b6bfc8;background:#fff;font-size:13px;font-weight:700;padding:0 12px;cursor:pointer;white-space:nowrap;}
+.btn:hover:enabled{background:#e8f1fc;} button:disabled{opacity:.4;cursor:default;}
+.ar{width:34px;padding:0;font-size:18px;line-height:1;}
+.seg{display:flex;} .seg .btn{border-radius:8px 0 0 8px;padding:0 16px;} .seg .btn+.btn{border-radius:0 8px 8px 0;border-left:0;} .seg [aria-pressed=true],.seg [aria-pressed=true]:hover:enabled{background:#1a5fb0;border-color:#1a5fb0;color:#fff;}
+#kinds{flex:1;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;min-width:0;}
+.kind{height:32px;border:1px solid var(--line);background:#fff;border-radius:16px;font-size:13px;font-weight:700;padding:0 12px 0 10px;display:flex;align-items:center;gap:6px;cursor:pointer;max-width:150px;} .kind i{flex:none;width:12px;height:12px;border-radius:3px;background:var(--c);} .kind span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.kind[aria-pressed=false]{color:#7a838c;text-decoration:line-through;background:transparent;} .kind[aria-pressed=false] i{background:#c9d0d7;}
+select{height:32px;border:1px solid #b6bfc8;border-radius:8px;background:#fff;font-size:13px;padding:0 6px;cursor:pointer;max-width:130px;}
+button:focus-visible,input:focus-visible,select:focus-visible,.fc-event:focus-visible{outline:3px solid var(--acc);outline-offset:1px;}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;min-height:0;min-width:0;}
+#calw{padding:8px;} #cal{height:100%;}
+#right{padding:14px;display:flex;flex-direction:column;gap:10px;overflow:auto;} #right>*{flex:none;}
+#right h2{font-size:13px;color:var(--sub);font-weight:700;} #right h3{font-size:17px;font-weight:700;line-height:1.4;overflow-wrap:anywhere;}
+#tips{font-size:13px;line-height:1.7;} #tips li{margin:0 0 8px 18px;}
+#one{display:flex;flex-direction:column;gap:10px;} #one label{display:block;font-size:12px;color:var(--sub);} #one input{display:block;width:100%;height:32px;margin-top:4px;border:1px solid #b6bfc8;border-radius:8px;padding:0 8px;font-size:14px;}
+dl{display:grid;grid-template-columns:fit-content(92px) minmax(0,1fr);gap:6px 10px;font-size:14px;} dt{color:var(--sub);font-size:12px;line-height:20px;overflow-wrap:anywhere;} dd{white-space:pre-line;max-height:120px;overflow:auto;overflow-wrap:anywhere;line-height:20px;}
+[hidden]{display:none!important;} .noedit .mv,.nospan .sp{display:none!important;}
+#msg{margin-top:auto;font-size:13px;line-height:1.5;max-height:120px;overflow:auto;} #msg.bad{color:#b3261e;font-weight:700;} #foot{display:flex;gap:8px;} #foot .btn{flex:1;padding:0;}
+/* カレンダーの見た目 */
+.fc{--fc-border-color:var(--line);--fc-today-bg-color:#eaf3fe;font-size:13px;}
+.fc .fc-col-header-cell-cushion{padding:5px;font-weight:700;color:var(--sub);} .fc .fc-daygrid-day-top{flex-direction:row;}
+.fc .fc-daygrid-day-number{display:flex;align-items:center;gap:6px;width:100%;padding:3px 6px;font-size:14px;font-weight:700;} .fc-daygrid-day-number small{font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.sun .fc-daygrid-day-number,.sun .fc-col-header-cell-cushion{color:#c02626;} .sat .fc-daygrid-day-number,.sat .fc-col-header-cell-cushion{color:#1a5fb0;}
+.sun:not(.fc-day-today){background:#fdf6f6;} .sat:not(.fc-day-today){background:#f6f9fd;} .fc-col-header-cell{background:#fff!important;}
+.fc .fc-day-today .fc-daygrid-day-number b{background:#1a5fb0;color:#fff;border-radius:11px;min-width:22px;height:22px;line-height:22px;text-align:center;padding:0 5px;}
+.fc .fc-daygrid-event{border-width:0 0 0 5px;border-radius:4px;margin-top:2px;cursor:grab;box-shadow:none;} .fc .fc-event-mirror{cursor:grabbing;box-shadow:0 4px 12px rgba(0,0,0,.25);opacity:.95;}
+.fc .fc-daygrid-event:not(.fc-event-start){border-left-width:0;} .ev{padding:2px 5px;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:700;} .ev span{font-weight:400;} .ev .t{margin-right:4px;} .ev .w{margin-left:6px;color:#4a535c;}
+.ev p{font-weight:400;color:#4a535c;overflow:hidden;text-overflow:ellipsis;}
+.fc .fc-event.sel{outline:2px solid #191919;outline-offset:0;} .fc .fc-daygrid-event .fc-event-resizer{display:block;width:8px;} .fc .fc-daygrid-event:hover .fc-event-resizer{background:rgba(0,0,0,.12);}
+.fc .fc-daygrid-more-link{font-size:12px;font-weight:700;color:#1a5fb0;padding:1px 5px;} .fc .fc-popover{border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.2);} .fc .fc-more-popover-misc{display:none;} .fc .fc-highlight{background:rgba(37,125,224,.18);}
+</style></head><body>
+<div id="app">
+ <div id="top"><button class="btn ar" id="prev" aria-label="前へ">‹</button><button class="btn" id="now">今日</button><button class="btn ar" id="next" aria-label="次へ">›</button><h1 id="ttl"></h1>
+  <div id="kinds" role="group" aria-label="色分け（押すと隠れます）"></div><select id="who"></select><div class="seg"><button class="btn" id="vM">月</button><button class="btn" id="vW">週</button></div></div>
+ <div class="card" id="calw"><div id="cal"></div></div>
+ <div class="card" id="right">
+  <ul id="tips"><li class="mv">予定をつかんで、別の日へ動かせます。シートの日付も変わります。</li><li class="sp">予定の端を引っぱると、日数が変わります。</li><li>予定を押すと、ここに中身が出ます。<span class="mv">離れた月へは、ここで日付を入れて移せます。</span></li></ul>
+  <div id="one" hidden><h2>選んだ予定</h2><h3 id="oN"></h3><dl id="oD"></dl><label class="mv"><span id="lS"></span><input type="date" id="oS" min="1950-01-01" max="2199-12-31"></label><label class="sp"><span id="lE"></span><input type="date" id="oE" min="1950-01-01" max="2199-12-31"></label><button class="btn mv" id="oGo" disabled>この日付にする</button><button class="btn" id="oSee">シートで見る</button></div>
+  <div id="msg" role="status"></div><div id="foot"><button class="btn" id="again" title="シートを直したあとに、画面へ取り込みます">読み直す</button><button class="btn mv" id="undo" disabled>元に戻す</button></div>
+ </div>
+</div>
+<script src="fullcalendar.min.js"></script>
+<script>
+const K=/*CONFIG*/{}/*CEND*/, RAW=/*DATA*/[]/*END*/;
+const $=id=>document.getElementById(id), DAY=864e5, W='日月火水木金土';
+const ms=s=>Date.parse(s+'T00:00:00Z'), iso=t=>new Date(t).toISOString().slice(0,10), add=(s,n)=>iso(ms(s)+n*DAY), dow=s=>new Date(ms(s)).getUTCDay();
+const md=s=>Number(s.slice(5,7))+'/'+Number(s.slice(8,10)), jp=s=>md(s)+'（'+W[dow(s)]+'）', span=(s,e)=>s===e?jp(s):jp(s)+'〜'+jp(e);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const today=(()=>{const d=new Date();return iso(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()));})();
+// ---- 祝日（今の決まりで計算する）
+const hol=new Map(), made=new Set();
+function holidays(y){ if(made.has(y))return; made.add(y); if(y<2022)return; const L=[], p=(m,d,n)=>{const k=iso(Date.UTC(y,m-1,d));L.push(k);hol.set(k,n);};
+ const mon=(m,n)=>1+(8-new Date(Date.UTC(y,m-1,1)).getUTCDay())%7+(n-1)*7, eq=a=>Math.floor(a+.242194*(y-1980))-Math.floor((y-1980)/4);
+ p(1,1,'元日');p(1,mon(1,2),'成人の日');p(2,11,'建国記念の日');p(2,23,'天皇誕生日');p(3,eq(20.8431),'春分の日');p(4,29,'昭和の日');p(5,3,'憲法記念日');p(5,4,'みどりの日');p(5,5,'こどもの日');
+ p(7,mon(7,3),'海の日');p(8,11,'山の日');p(9,mon(9,3),'敬老の日');p(9,eq(23.2488),'秋分の日');p(10,mon(10,2),'スポーツの日');p(11,3,'文化の日');p(11,23,'勤労感謝の日');
+ for(const k of L){const t=add(k,1);if(!hol.has(t)&&hol.has(add(t,1))&&dow(t))hol.set(t,'国民の休日');}
+ for(const k of L)if(!dow(k)){let t=k;while(hol.has(t))t=add(t,1);hol.set(t,'振替休日');} }
+const holiday=s=>{holidays(Number(s.slice(0,4)));return hol.get(s)||'';}, tone=s=>holiday(s)||!dow(s)?['sun']:dow(s)==6?['sat']:[];
+// ---- 予定（id は表の中の行の番号。行がずれていないかは Excel の側で確かめる）
+const COL=['#257de0','#f47230','#00b894','#f2a600','#ee7fac','#008a17','#6a4ce2','#ec4647'], GRAY='#8b949e', OTHER='（そのほか）', BLANK='（空欄）';
+let E=[], kinds=null, sel=null, who='', wait=null, buf=[]; const hide=new Set(), stack=[];
+document.body.classList.toggle('noedit',!K.edit);document.body.classList.toggle('nospan',!K.edit||!K.span);
+$('lS').textContent=K.start;$('lE').textContent=K.end;$('who').setAttribute('aria-label',K.who+'で絞る');
+const color=k=>K.kind?COL[kinds.indexOf(k)]||GRAY:COL[0], tint=h=>'#'+[1,3,5].map(i=>Math.round(255-(255-parseInt(h.slice(i,i+2),16))*.2).toString(16).padStart(2,'0')).join('');
+const make=r=>({id:r[0],key:[r[1],...r.slice(4)].join('|'),name:r[1]||'（名前なし）',s:r[2],e0:r[3],e:r[3]>r[2]?r[3]:r[2],time:r[4],who:r[5],k0:r[6],more:r.slice(7)});
+// all=false は、変わった行だけが来たとき（日付が消えた行は番号だけ）
+function load(rows,all){ if(all)E=rows.map(make);else{const M=new Map(E.map(d=>[d.id,d]));for(const r of rows)r.length>1?M.set(r[0],make(r)):M.delete(r[0]);E=[...M.values()];}
+ if(!kinds){const n=new Map();for(const d of E)if(d.k0)n.set(d.k0,(n.get(d.k0)||0)+1);kinds=[...n.keys()];if(kinds.length>8){const top=new Set(kinds.slice().sort((a,b)=>n.get(b)-n.get(a)).slice(0,8));kinds=kinds.filter(k=>top.has(k));}}
+ for(const d of E){if(d.k0&&!kinds.includes(d.k0)&&kinds.length<8)kinds.push(d.k0);d.kind=!K.kind?'':!d.k0?BLANK:kinds.includes(d.k0)?d.k0:OTHER;}
+ const has=new Set(E.map(d=>d.kind)), chips=K.kind?[...kinds,OTHER,BLANK].filter(k=>has.has(k)):[]; $('kinds').replaceChildren(...(chips.length>1?chips:[]).map(k=>{const b=document.createElement('button');b.className='kind';b.title=k;b.style.setProperty('--c',color(k));b.setAttribute('aria-pressed',!hide.has(k));b.innerHTML='<i></i><span>'+esc(k)+'</span>';b.onclick=()=>{hide.has(k)?hide.delete(k):hide.add(k);b.setAttribute('aria-pressed',!hide.has(k));cal.refetchEvents();};return b;}));
+ const P=[...new Set(E.map(d=>d.who).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ja'));if(!P.includes(who))who='';$('who').replaceChildren(new Option(K.who+': すべて',''),...P.map(p=>new Option(p,p)));$('who').value=who;$('who').hidden=!K.who||P.length<2; }
+const tm=t=>/^\d:/.test(t)?'0'+t:t||'99';
+const shown=(a,b)=>E.filter(d=>d.s<b&&d.e>=a&&!hide.has(d.kind)&&(!who||d.who===who)).map(d=>({id:String(d.id),title:d.name,start:d.s,end:add(d.e,1),allDay:true,backgroundColor:tint(color(d.kind)),borderColor:color(d.kind),textColor:'#191919',extendedProps:{d,days:(ms(d.e)-ms(d.s))/DAY,time:tm(d.time)}}));
+const cell=(i,v)=>{const t=K.more[i].t,n=Number(v);return v===''||t=='s'||isNaN(n)?v:t=='p'?Math.round(n*1e4)/100+'%':n.toLocaleString('ja-JP',{maximumFractionDigits:4});}, place=d=>K.place<0?'':d.more[K.place];
+const find=id=>E.find(d=>String(d.id)===String(id));
+const at=()=>{const L=E.map(d=>d.s).sort();return !L.length||(today>=L[0]&&today<=L[L.length-1])?today:today<L[0]?L[0]:L[L.length-1];};
+load(RAW,true);                  // カレンダーは作った瞬間に予定を取りに来るので、先に読んでおく
+const cal=new FullCalendar.Calendar($('cal'),{locale:'ja',timeZone:'UTC',now:today,initialDate:at(),initialView:'dayGridMonth',headerToolbar:false,height:'100%',fixedWeekCount:false,
+ editable:K.edit,eventDurationEditable:K.span,eventResizableFromStart:true,eventInteractive:true,dragRevertDuration:200,eventOrder:['-days','time','title'],dayMaxEvents:true,moreLinkContent:a=>'ほか '+a.num+' 件',moreLinkHint:n=>'ほか '+n+' 件を見る',closeHint:'閉じる',
+ events:(i,ok)=>ok(shown(i.startStr.slice(0,10),i.endStr.slice(0,10))),
+ dayHeaderClassNames:a=>a.view.type=='dayGridWeek'?tone(iso(a.date)):a.dow==0?['sun']:a.dow==6?['sat']:[],
+ dayHeaderContent:a=>{if(a.view.type!='dayGridWeek')return W[a.dow];const s=iso(a.date);return jp(s)+(holiday(s)?' '+holiday(s):'');},
+ dayCellClassNames:a=>tone(iso(a.date)),
+ dayCellContent:a=>{if(a.view.type!='dayGridMonth')return '';const s=iso(a.date);return {html:'<b>'+(s.slice(8)=='01'?md(s):Number(s.slice(8)))+'</b><small>'+holiday(s)+'</small>'};},
+ eventContent:a=>{const d=a.event.extendedProps.d,t=d.time?'<span class="t">'+esc(d.time)+'</span>':'';return {html:a.view.type=='dayGridWeek'?'<div class="ev">'+t+esc(d.name)+'<p>'+esc([d.who,place(d)].filter(Boolean).join('・'))+'</p></div>':'<div class="ev">'+t+esc(d.name)+(d.who?'<span class="w">'+esc(d.who)+'</span>':'')+'</div>'};},
+ eventDidMount:a=>{const d=a.event.extendedProps.d;a.el.dataset.id=a.event.id;a.el.title=[d.name,span(d.s,d.e)+(d.time?' '+d.time:''),d.who,place(d)].filter(Boolean).join('\n');a.el.classList.toggle('sel',a.event.id===String(sel));},
+ datesSet:a=>{const s=iso(a.view.currentStart),e=iso(a.view.currentEnd-DAY);$('ttl').textContent=a.view.type=='dayGridMonth'?s.slice(0,4)+'年'+Number(s.slice(5,7))+'月':s.slice(0,4)+'年 '+md(s)+' 〜 '+md(e);$('vM').setAttribute('aria-pressed',a.view.type=='dayGridMonth');$('vW').setAttribute('aria-pressed',a.view.type!='dayGridMonth');},
+ eventClick:a=>pick(a.event.id), eventDrop:a=>drop(a,'m'), eventResize:a=>drop(a,'r')});
+function drop(a,how){ const s=a.event.startStr, e=a.event.endStr?add(a.event.endStr,-1):s; move(find(a.event.id),s,e,how,a.revert); }
+// ---- 予定を移す: Excel に頼み、書けたら新しい中身が返る
+function move(d,s,e,how,back,undo){ if(!d||wait||(s===d.s&&e===d.e)){if(back)back();return;} wait={name:d.name,key:d.key,id:d.id,s0:d.s,e0:d.e,s,e,how,back,undo,blank:K.span&&!d.e0}; window.__turboSend('移す',{__id:d.id,__s:s,__e:undo&&undo.blank?'':e,__how:how}); }
+window.part=rows=>{for(const r of rows)buf.push(r);};
+window.taken=(rows,all,err)=>{ const w=wait;wait=null;rows=buf.concat(rows);buf=[]; if(err&&w&&w.back)w.back(); load(rows,all);if(sel!==null&&!find(sel))sel=null;cal.refetchEvents();
+ const now=w&&find(w.id);if(now&&!err){w.s=now.s;w.e=now.e;}   // 終了日が式のときは、式の答えに合わせる
+ if(err)say(err,true); else if(!w)say('シートから '+E.length+' 件を読み直しました。');
+ else if(!now)say('「'+w.name+'」は、日付が読めなくなりました。シートを見てください。',true);
+ else{ if(w.undo)stack.pop();else stack.push(w); sel=w.id; const h=holiday(w.s)||(dow(w.s)==0?'日曜日':dow(w.s)==6?'土曜日':''); say('「'+w.name+'」を '+span(w.s0,w.e0)+' から '+span(w.s,w.e)+' にしました。'+(h&&!w.undo?md(w.s)+' は'+h+'です。':'')); const v=cal.view;if(ms(w.e)<+v.activeStart||ms(w.s)>=+v.activeEnd)cal.gotoDate(w.s); mark(); }
+ panel(); };
+function say(t,bad){$('msg').textContent=t;$('msg').classList.toggle('bad',!!bad);}
+const mark=()=>{for(const e of document.querySelectorAll('.fc-event'))e.classList.toggle('sel',e.dataset.id===String(sel));};
+function pick(id){sel=find(id).id;mark();panel();}
+function panel(){ const d=sel===null?null:find(sel); $('one').hidden=!d;$('tips').hidden=!!d;$('undo').disabled=!stack.length; if(!d)return;
+ $('oN').textContent=d.name;$('oD').innerHTML=[[K.time||'時刻',d.time],[K.who,d.who],[K.kind,d.k0],...K.more.map((c,i)=>[c.h,cell(i,d.more[i])])].filter(x=>x[1]).map(x=>'<dt>'+esc(x[0])+'</dt><dd>'+esc(x[1])+'</dd>').join('');$('oS').value=d.s;$('oE').value=d.e;check(); }
+const dates=()=>{const d=find(sel),s=$('oS').value,e=!d?'':K.span?$('oE').value:s>='1950'?add(s,(ms(d.e)-ms(d.s))/DAY):'';return s&&e&&s>='1950'&&e>='1950'&&e>=s?[s,e]:null;};
+function check(){const d=find(sel),n=dates();$('oGo').disabled=!d||!n||(n[0]===d.s&&n[1]===d.e);}
+$('oS').oninput=()=>{const d=find(sel),s=$('oS').value;if(d&&s>='1950')$('oE').value=add(s,(ms(d.e)-ms(d.s))/DAY);check();}; $('oE').oninput=check;
+$('oGo').onclick=()=>{const n=dates();const d=find(sel);if(n&&d)move(d,n[0],n[1],ms(n[1])-ms(n[0])===ms(d.e)-ms(d.s)?'m':'r');}; $('oSee').onclick=()=>{const d=find(sel);if(d)window.__turboSend('見る',{__id:d.id});};
+$('undo').onclick=()=>{const w=stack[stack.length-1];if(!w)return;const same=E.filter(x=>x.key===w.key&&x.s===w.s&&x.e===w.e),d=same.find(x=>x.id===w.id)||(same.length===1?same[0]:null);if(!d){stack.pop();panel();return say('シートの方が変わっているので、「'+w.name+'」は戻しませんでした。',true);}move(d,w.s0,w.e0,w.how,null,w);};
+$('again').onclick=()=>window.__turboSend('読み直す',{}); $('who').onchange=()=>{who=$('who').value;cal.refetchEvents();};
+$('prev').onclick=()=>cal.prev(); $('next').onclick=()=>cal.next(); $('now').onclick=()=>cal.gotoDate(today); $('vM').onclick=()=>cal.changeView('dayGridMonth'); $('vW').onclick=()=>cal.changeView('dayGridWeek',sel!==null&&find(sel)?find(sel).s:cal.getDate());
+cal.render(); panel(); new ResizeObserver(()=>cal.updateSize()).observe($('calw'));
+</script>
+<!--動き-->
+</body></html>

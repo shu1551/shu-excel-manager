@@ -392,10 +392,10 @@ def analysis_names(base):
     return f'TA_{ident}'[:31], f'{ident}を分析画面で開く', f'{ident}の分析窓口'
 
 
-def analysis_module(shape, base, where, html_file):
-    """画面を開くマクロと受け口のモジュール（CRLF）"""
+def fill_module(src, shape, names, where, folder, html_file, title, mark):
+    """画面のマクロのひな形に、表の場所・名前・置き場を差し込む（CRLF）。カレンダー（vbam_calendar）も使う"""
     from vbam_turbo import _vb_literal
-    module, opener, disp = analysis_names(base)
+    module, opener, disp = names
     if shape['table']:
         rng, what = _RANGE_TABLE.replace('@TABLE@', _vb_literal(shape['table'])), 'テーブル ' + shape['table']
     else:
@@ -404,15 +404,20 @@ def analysis_module(shape, base, where, html_file):
         for k, v in (('@CODE@', _vb_literal(shape['code_name'])), ('@SHEET@', _vb_literal(shape['sheet'])),
                      ('@HEAD@', str(shape['header_row'])), ('@C0@', str(shape['first_col'])), ('@C1@', str(shape['last_col']))):
             rng = rng.replace(k, v)
-    src = _VBA.replace('@RANGE@', rng)
+    src = src.replace('@RANGE@', rng)
     what = what.encode('cp932', errors='replace').decode('cp932').replace('"', '""')
-    for k, v in (('@MARK@', _MARK), ('@MOD@', module), ('@OPEN@', opener), ('@DISP@', disp), ('@WHERE@', where), ('@FOLDER@', SCREEN_FOLDER),
-                 ('@HTML@', _vb_literal(html_file)), ('@TITLE@', _vb_literal(base + ' の分析')), ('@WHAT@', what)):
+    for k, v in (('@MARK@', mark), ('@MOD@', module), ('@OPEN@', opener), ('@DISP@', disp), ('@WHERE@', where), ('@FOLDER@', folder),
+                 ('@HTML@', _vb_literal(html_file)), ('@TITLE@', _vb_literal(title)), ('@WHAT@', what)):
         src = src.replace(k, v)
     return src.replace('\r\n', '\n').replace('\n', '\r\n')
 
 
-def _put_button(shape, wb, macro, name):
+def analysis_module(shape, base, where, html_file):
+    """画面を開くマクロと受け口のモジュール（CRLF）"""
+    return fill_module(_VBA, shape, analysis_names(base), where, SCREEN_FOLDER, html_file, base + ' の分析', _MARK)
+
+
+def _put_button(shape, wb, macro, name, label):
     """表の右上に、画面を開くボタンを 1 つ置く（同じ名前があれば付け直す）"""
     ws = shape['ws']
     try:
@@ -420,13 +425,16 @@ def _put_button(shape, wb, macro, name):
     except Exception:
         pass
     at = ws.Cells(shape['header_row'], shape['last_col'] + 2)
+    for s in ws.Shapes:                                  # 分析画面とカレンダーのボタンが同じ所で重ならないように、下へずらす
+        if str(s.Name).startswith(('btn_TA_', 'btn_TC_', 'btn_TS_')) and s.TopLeftCell.Address == at.Address:
+            at = ws.Cells(s.BottomRightCell.Row + 1, at.Column)
     b = ws.Shapes.AddShape(5, at.Left, at.Top, 170, 32)
     b.Name = name
     b.Fill.ForeColor.RGB = 0xB05F1A
     b.Line.Visible = 0
     b.Placement = 3
     t = b.TextFrame2
-    t.TextRange.Text = '分析画面を開く'
+    t.TextRange.Text = label
     t.TextRange.Font.Size = 12
     t.TextRange.Font.Bold = -1
     t.TextRange.Font.Fill.ForeColor.RGB = 0xFFFFFF
@@ -436,57 +444,49 @@ def _put_button(shape, wb, macro, name):
     return str(at.Address).replace('$', '')
 
 
-def cmd_turbo_analyze(args):
-    """表から、触れる分析画面（グラフと明細が連動し、直した数がシートに入る）を作る: turbo-analyze [テーブル名|範囲|シート!範囲] [--date 列] [--value 列] [--by 列,列,列] [--name 名前] [--button] [--overwrite] [--png]"""
-    from types import SimpleNamespace
-
+def open_table_for_screen(args, parts, screen_folder):
+    """部品・ブック・置き場・表をそろえる → (xl, wb, 置き場の式, 置き場, 表の見立て)。だめなら訳を出して None"""
     from vbam_htmlform import read_table_shape
-    from vbam_turbo import _comp_code, _html_filename, _import_vba_module, cmd_turbo_shot, ensure_turbo_runtime, turbo_folder_expr
-    from vbam_vba import _compile_vbproject
-    t0 = time.time()
-    lost = [f for f in ('analysis.html', *PART_FILES) if not os.path.exists(os.path.join(PARTS_DIR, f))]
+    from vbam_turbo import turbo_folder_expr
+    lost = [f for f in parts if not os.path.exists(os.path.join(PARTS_DIR, f))]
     if lost:
         print(f'エラー: 部品がありません（{PARTS_DIR}）: ' + '・'.join(lost))
-        return False
+        return None
     xl, wb = get_workbook(None)
     if not wb.Path:
         print('エラー: 先にブックを保存してください（画面と部品を同じ場所に置きます）')
-        return False
-    where, folder, why = turbo_folder_expr(wb.Path, SCREEN_FOLDER)
+        return None
+    where, folder, why = turbo_folder_expr(wb.Path, screen_folder)
     if why:
         print(f'エラー: {why}')
-        return False
+        return None
     pos = list(args.posargs or [])
     shape = read_table_shape(xl, wb, pos[0] if pos else None)
     if isinstance(shape, str):
         print(f'エラー: {shape}')
-        return False
-    if shape['data_n'] < 2:
-        print('エラー: 表の中身が 2 行もありません')
-        return False
-    roles = column_roles(shape)
-    plan, why = analysis_plan(roles, lambda a, b: _pairs(shape, a, b), getattr(args, 'date', None), getattr(args, 'value', None), getattr(args, 'by', None))
-    if why:
-        print(f'エラー: {why}')
-        return False
+        return None
+    return xl, wb, where, folder, shape
 
-    base = str(getattr(args, 'name', None) or shape['table'] or shape['sheet'])
-    module, opener, disp = analysis_names(base)
-    for nm in (module, opener, disp):
+
+def install_screen(args, wb, shape, base, names, mark, word, folder, part_files, html, module_of, label):
+    """マクロ・画面・部品（とボタン）を置く → ボタンの番地（無ければ ''）。前の物は控えを取る。だめなら訳を出して None"""
+    from vbam_turbo import _comp_code, _html_filename, _import_vba_module, ensure_turbo_runtime
+    module, opener, _disp = names
+    for nm in names:
         why = check_vba_identifier(nm)
         if why:
             print(f'エラー: {why}（--name で名前を変えてください）')
-            return False
+            return None
     html_file = _html_filename(base)
     html_path = os.path.join(folder, html_file)
     old = next((c for c in wb.VBProject.VBComponents if c.Name.lower() == module.lower()), None)
     old_code = _comp_code(old) if old is not None else ''
-    if old is not None and (_MARK not in old_code or f'Public Sub {opener}()' not in old_code):
+    if old is not None and (mark not in old_code or f'Public Sub {opener}()' not in old_code):
         print(f'エラー: モジュール {module} は別の物が使っています（--name で名前を変えてください）')
-        return False
+        return None
     if (old is not None or os.path.exists(html_path)) and not getattr(args, 'overwrite', False):
-        print(f'エラー: {base} の分析画面は既にあります（作り直すなら --overwrite。前の物は控えを取ります）')
-        return False
+        print(f'エラー: {base} の{word}は既にあります（作り直すなら --overwrite。前の物は控えを取ります）')
+        return None
     old_bak = None
     stamp = f'{os.path.splitext(wb.Name)[0]}_{module}_{time.strftime("%Y%m%d_%H%M%S")}'
     if old is not None or os.path.exists(html_path):
@@ -499,40 +499,76 @@ def cmd_turbo_analyze(args):
         shutil.copy2(html_path, os.path.join(BACKUP_DIR, stamp + '.html'))
 
     st = ensure_turbo_runtime(wb)
-    if st == 'failed' or not _import_vba_module(wb, analysis_module(shape, base, where, html_file), module):
+    if st == 'failed' or not _import_vba_module(wb, module_of(html_file), module):
         print('エラー: マクロをブックに入れられませんでした' + (f'（前の控え: {old_bak}）' if old_bak else ''))
-        return False
+        return None
     os.makedirs(folder, exist_ok=True)
-    for f in PART_FILES:
+    for f in part_files:
         src, dst = os.path.join(PARTS_DIR, f), os.path.join(folder, f)
         if not os.path.exists(dst) or Path(src).read_bytes() != Path(dst).read_bytes():
             shutil.copy2(src, dst)
-    Path(html_path).write_text(analysis_html(plan), encoding='utf-8', newline='\n')
-    res = _compile_vbproject(xl, wb) or {}
-    bad = res.get('ok') is False
-    spot = _put_button(shape, wb, f'{module}.{opener}', f'btn_{module}') if getattr(args, 'button', False) and not shape['protected'] else None
+    Path(html_path).write_text(html, encoding='utf-8', newline='\n')
+    if not getattr(args, 'button', False) or shape['protected']:
+        return ''
+    return _put_button(shape, wb, f'{module}.{opener}', f'btn_{module}', label)
 
-    print(f'===== turbo-analyze: {base} → 触れる分析画面（{time.time() - t0:.1f} 秒）=====')
+
+def close_report(args, xl, wb, shape, names, folder, spot, notes, what):
+    """出来た物の報告と、全体コンパイル・写真。what は、保護されたシートに入らない物（「画面で直した数は」）"""
+    from types import SimpleNamespace
+
+    from vbam_turbo import cmd_turbo_shot
+    from vbam_vba import _compile_vbproject
+    module, opener, _disp = names
     print(f'表: {"テーブル " + shape["table"] if shape["table"] else shape["sheet"] + "!" + shape["address"]}（今 {shape["data_n"]} 行。中身は開くたびに読む）')
     print(f'マクロ: {module}.{opener}' + (f'（ボタン: {spot}）' if spot else ''))
     print(f'画面と部品: {folder}（ブックを移すときは、このフォルダも一緒に）')
-    word = {'sum': '合計', 'avg': '平均'}[plan['agg']]
-    print('最初に見せる形（画面の中で選び直せる）: ' + ' ／ '.join(filter(None, [
-        f'見る数 {plan["value"]}の{word}' if plan['value'] else '見る数 件数', f'日付 {plan["date"]}' if plan['date'] else '日付なし',
-        f'棒 {plan["bar"]}' if plan['bar'] else '', f'表 {plan["y"]}×{plan["x"]}' if plan['y'] else ''])))
-    print('画面から直せる列: ' + ('・'.join(c['h'] for c in roles if c['role'] == 'num' and not c['formula']) or 'なし'))
+    for x in notes:
+        print(x)
     if getattr(args, 'button', False) and not spot:
         print('注意: シートが保護されているので、ボタンは置いていません')
     if shape['protected']:
-        print('注意: シートが保護されています。画面で直した数は、保護を外すまでシートに入りません')
+        print(f'注意: シートが保護されています。{what}、保護を外すまでシートに入りません')
     if int(wb.FileFormat) == 51:
         print('注意: このブックは .xlsx です。マクロを残すには .xlsm で保存してください')
     if shape['data_n'] > 30000:
         print('注意: 3 万行を超えています。開くのと絞り込みに時間がかかります')
-    if bad:
+    res = _compile_vbproject(xl, wb) or {}
+    if res.get('ok') is False:
         print(f'全体コンパイル: NG（{res.get("detail")}）')
         return False
     print('全体コンパイル: PASS')
     if getattr(args, 'png', False):
         return cmd_turbo_shot(SimpleNamespace(posargs=[f'{module}.{opener}'], out_opt=None))
     return True
+
+
+def cmd_turbo_analyze(args):
+    """表から、触れる分析画面（グラフと明細が連動し、直した数がシートに入る）を作る: turbo-analyze [テーブル名|範囲|シート!範囲] [--date 列] [--value 列] [--by 列,列,列] [--name 名前] [--button] [--overwrite] [--png]"""
+    t0 = time.time()
+    got = open_table_for_screen(args, ('analysis.html', *PART_FILES), SCREEN_FOLDER)
+    if got is None:
+        return False
+    xl, wb, where, folder, shape = got
+    if shape['data_n'] < 2:
+        print('エラー: 表の中身が 2 行もありません')
+        return False
+    roles = column_roles(shape)
+    plan, why = analysis_plan(roles, lambda a, b: _pairs(shape, a, b), getattr(args, 'date', None), getattr(args, 'value', None), getattr(args, 'by', None))
+    if why:
+        print(f'エラー: {why}')
+        return False
+    base = str(getattr(args, 'name', None) or shape['table'] or shape['sheet'])
+    names = analysis_names(base)
+    spot = install_screen(args, wb, shape, base, names, _MARK, '分析画面', folder, PART_FILES, analysis_html(plan),
+                          lambda html_file: analysis_module(shape, base, where, html_file), '分析画面を開く')
+    if spot is None:
+        return False
+
+    print(f'===== turbo-analyze: {base} → 触れる分析画面（{time.time() - t0:.1f} 秒）=====')
+    word = {'sum': '合計', 'avg': '平均'}[plan['agg']]
+    notes = ['最初に見せる形（画面の中で選び直せる）: ' + ' ／ '.join(filter(None, [
+        f'見る数 {plan["value"]}の{word}' if plan['value'] else '見る数 件数', f'日付 {plan["date"]}' if plan['date'] else '日付なし',
+        f'棒 {plan["bar"]}' if plan['bar'] else '', f'表 {plan["y"]}×{plan["x"]}' if plan['y'] else ''])),
+        '画面から直せる列: ' + ('・'.join(c['h'] for c in roles if c['role'] == 'num' and not c['formula']) or 'なし')]
+    return close_report(args, xl, wb, shape, names, folder, spot, notes, '画面で直した数は')

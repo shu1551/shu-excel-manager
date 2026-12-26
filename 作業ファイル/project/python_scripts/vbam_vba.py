@@ -1381,6 +1381,8 @@ _CAPABILITIES = {
         ("turbo-estimate", "UserForm もブックも変えずに、VBA ターボへの変換で通らない行・理由・直し方と全体の見立てを 1 枚で返す"),
         ("turbo-from-table", "表から、検索・追加・修正ができる HTML フォーム（VBA ターボ）を作る（--embed・--folder・--theme・--png）"),
         ("turbo-analyze", "表から、触れる分析画面（グラフを押すと明細が絞られ、直した数がシートに入る）を作る（--value・--date・--by・--button・--png）"),
+        ("turbo-calendar", "予定の表から、つかんで動かせるカレンダー（動かすとシートの日付が変わる）を作る（--title・--start・--end・--who・--kind・--button・--png）"),
+        ("turbo-shift", "シフト表を画面で組む（手で組む・自動で組む・足りない日が赤くなる）。今ある表を使うか --people で新しく作る（--kinds・--need・--max・--off・--button・--png）"),
         ("turbo-build", "設計図 JSON からモダン HTML フォーム（Flex/Grid・CSS変数・UXフィードバック内蔵）を直接生成する"),
         ("turbo-palette", "複数テーマを一括撮影して比較シートPNGと全テーマWCAG監査表を生成する"),
         ("turbo-shot", "本物の WebView2 窓を描画・PrintWindow 撮影し、はみ出し・DPI 整合を実測検査する"),
