@@ -151,6 +151,7 @@ from vbam_htmlform import (cmd_html_form_module, cmd_html_form_from_table,  # no
                            cmd_html_form_from_userform, cmd_html_form_shot, cmd_html_form_test, cmd_html_form_check)
 from vbam_turbo import (cmd_turbo_module, cmd_turbo_from_userform,  # noqa: F401  (2026-12-20 VBA ターボ WebView2 専用)
                         cmd_turbo_build, cmd_turbo_from_table, cmd_turbo_palette, cmd_turbo_shot, cmd_turbo_test, cmd_turbo_check, cmd_turbo_estimate)
+from vbam_analysis import cmd_turbo_analyze  # noqa: F401  (2026-12-26 触れる分析画面)
 from vbam_devtools import *  # noqa: F401,F403  (2026-09-16 職場向け VBA ツール作りの手)
 from vbam_lineage import *  # noqa: F401,F403  (2026-09-17 系譜と閉じたブック: versions・history・list-file・grep-files・export-file)
 from vbam_audit import *  # noqa: F401,F403  (2026-09-17 数式・データ総合診断エンジン)
@@ -1152,6 +1153,15 @@ def build_parser():
     p.add_argument("--folder", default=None, help="画面に見せる専用のフォルダ（ブックの隣の名前か C:\\ からの場所）。画面からファイルを読める・大きい画面も開ける")
     p.add_argument("--png", action="store_true", help="作った直後に実窓を撮影してはみ出しを検査する")
     p.add_argument("--test", dest="test_flag", action="store_true", help="作った直後に本物の WebView2 窓で開け閉めを試す")
+    p = sub.add_parser("turbo-analyze", help="表から、触れる分析画面（グラフと明細が連動し、直した数がシートに入る）を作る")
+    p.add_argument("posargs", nargs="*", help="[テーブル名|範囲|シート!範囲]（省略は選んでいるセルの表）")
+    p.add_argument("--name", default=None, help="出力名（既定はテーブル名かシート名）")
+    p.add_argument("--date", default=None, help="時系列に使う日付の見出し（既定は自動）")
+    p.add_argument("--value", default=None, help="見る数の見出し（既定は自動。金額・数量など）")
+    p.add_argument("--by", default=None, help="分け方の見出しをカンマ区切りで 3 つまで（棒,縦,横。既定は自動）")
+    p.add_argument("--button", action="store_true", help="表の右上に、画面を開くボタンを置く")
+    p.add_argument("--overwrite", action="store_true", help="前に作った画面を作り直す（控えを取る）")
+    p.add_argument("--png", action="store_true", help="作った直後に実窓を撮影する")
     p = sub.add_parser("turbo-build", help="設計図 JSON からモダン HTML フォーム（Flex/Grid・CSS変数・UXフィードバック内蔵）を直接生成する")
     p.add_argument("posargs", nargs="*", help="<設計図.json>（--sample 時は出力先.json）")
     p.add_argument("--sample", action="store_true", help="設計図 JSON のサンプルを書き出す")
@@ -2971,6 +2981,7 @@ def _raw_command_table():
         "turbo-estimate":    cmd_turbo_estimate,
         "turbo-build":       cmd_turbo_build,
         "turbo-from-table":  cmd_turbo_from_table,
+        "turbo-analyze":     cmd_turbo_analyze,
         "turbo-palette":     cmd_turbo_palette,
         "turbo-shot":        cmd_turbo_shot,
         "turbo-test":        cmd_turbo_test,

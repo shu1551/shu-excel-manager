@@ -1,0 +1,151 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>分析画面</title>
+<!-- 秀エクセルマネージャー turbo-analyze が置いた画面。表の中身は開くたびに Excel から読む -->
+<link rel="stylesheet" href="tabulator_simple.min.css">
+<style>
+:root{--ink:#191919;--sub:#5c6670;--line:#dde2e7;--acc:#257de0;}
+*{box-sizing:border-box;margin:0;padding:0;}
+body,button,input,select{font-family:'BIZ UDPGothic','Meiryo UI',sans-serif;}
+body{background:#f2f4f6;color:var(--ink);overflow:hidden;}
+#app{position:fixed;inset:32px 0 0 0;padding:12px;display:grid;gap:10px;grid-template-columns:minmax(0,1fr) var(--rw,570px);grid-template-rows:64px minmax(0,42fr) minmax(0,58fr);}
+#app.nodate{grid-template-rows:64px minmax(0,1fr);} #app.nodate #time{display:none;}
+#app.nodim{grid-template-rows:64px minmax(0,1fr);} #app.nodim #two{display:none;}
+#top{grid-column:1/3;display:flex;align-items:center;gap:26px;min-width:0;}
+.k span,.k label{display:block;font-size:12px;color:var(--sub);margin-bottom:5px;} .k b{font-size:24px;font-weight:700;white-space:nowrap;}
+select{border:1px solid #b6bfc8;border-radius:6px;background:#fff;color:var(--ink);font-size:13px;height:26px;padding:0 4px;max-width:150px;cursor:pointer;}
+#chips{flex:1;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;align-content:center;max-height:64px;overflow:hidden;}
+.chip,.btn{height:32px;border-radius:16px;border:1px solid var(--acc);background:#fff;color:#1a5fb0;font-size:13px;font-weight:700;padding:0 12px;cursor:pointer;white-space:nowrap;max-width:240px;overflow:hidden;text-overflow:ellipsis;}
+.btn{border-color:#b6bfc8;color:var(--ink);border-radius:8px;flex:none;} .chip:hover,.btn:hover:enabled{background:#e8f1fc;} button:disabled{opacity:.4;cursor:default;}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:1px;}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;min-height:0;min-width:0;}
+.card h2{font-size:14px;font-weight:700;display:flex;align-items:center;gap:8px;white-space:nowrap;min-height:26px;} .card h2 small{font-size:12px;font-weight:400;color:var(--sub);overflow:hidden;text-overflow:ellipsis;}
+.ch{flex:1;min-height:0;}
+#two{display:grid;grid-template-columns:1fr 1fr;gap:10px;min-height:0;} #two.one{grid-template-columns:1fr;} #two.one #cross{display:none;}
+#right{grid-column:2;grid-row:2/-1;} #q{height:34px;border:1px solid #b6bfc8;border-radius:8px;padding:0 10px;font-size:14px;margin:8px 0;width:100%;}
+#tbl{flex:1;min-height:0;font-size:13px;border:none;} .tabulator .tabulator-header .tabulator-col{background:#fff;} .tabulator-row .tabulator-cell{padding:6px 6px;}
+.tabulator-cell.go{cursor:pointer;} .tabulator-cell.edit{color:#1a5fb0;text-decoration:underline dotted;text-underline-offset:4px;cursor:text;}
+.tabulator-cell input{width:100%;height:100%;border:2px solid var(--acc);padding:0 4px;font-size:13px;text-align:right;}
+.tabulator .tabulator-col-sorter{display:none!important;} .tabulator .tabulator-col[aria-sort=ascending] .tabulator-col-sorter,.tabulator .tabulator-col[aria-sort=descending] .tabulator-col-sorter{display:flex!important;} .tabulator .tabulator-col .tabulator-col-title{padding-right:0!important;}
+.tabulator-row.hit{background:#dcebfc!important;}
+#foot{display:flex;gap:8px;align-items:center;margin-top:6px;} #msg{flex:1;font-size:12px;line-height:1.4;height:34px;color:var(--sub);overflow:hidden;} #msg.bad{color:#b3261e;font-weight:700;}
+</style></head><body>
+<div id="app">
+ <div id="top"><div class="k"><label for="mSel">見る数</label><select id="mSel" style="max-width:190px"></select></div><div class="k"><span id="k1n"></span><b id="k1"></b></div><div class="k"><span>件数</span><b id="k2"></b></div><div class="k" id="k3w"><span>1件あたり</span><b id="k3"></b></div><div id="chips"></div><button class="btn" id="clear">絞り込みを外す</button></div>
+ <div class="card" id="time"><h2><span id="tName"></span><select id="tSel" aria-label="日付の列"></select><small id="span"></small></h2><div class="ch" id="c1"></div></div>
+ <div id="two"><div class="card"><h2><select id="bSel" aria-label="棒の分け方"></select><small id="bNote"></small></h2><div class="ch" id="c2"></div></div>
+  <div class="card" id="cross"><h2><select id="ySel" aria-label="縦の分け方"></select>×<select id="xSel" aria-label="横の分け方"></select><small id="xNote"></small></h2><div class="ch" id="c3"></div></div></div>
+ <div class="card" id="right"><h2>明細<small id="eNote"></small></h2><input id="q" placeholder="明細を探す" aria-label="明細を探す"><div id="tbl"></div>
+  <div id="foot"><div id="msg" role="status"></div><button class="btn" id="again" title="シートを直したあとに、画面へ取り込みます">読み直す</button><button class="btn" id="undo" disabled>元に戻す</button></div></div>
+</div>
+<script src="echarts.min.js"></script><script src="tabulator.min.js"></script>
+<script>
+const RAW=/*DATA*/{"cols":[],"rows":[]}/*END*/, CFG=/*CONFIG*/{}/*CEND*/;
+const $=id=>document.getElementById(id), DAY=864e5, isN=v=>typeof v==='number'&&isFinite(v);
+// ---- 列の役割（道具が作ったときの見立て。後から足した列は型で決める）
+const C=RAW.cols.map((c,i)=>({...c,i,role:(CFG.roles||{})[c.h]||(c.t=='d'?'date':c.t=='n'?'num':'auto')}));
+const D=RAW.rows.map(r=>({id:r[0],row:r[1],v:r[2],t:{}}));
+const txt=v=>v===null||v===''?'（空白）':String(v);
+for(const c of C)if(c.role=='auto'){const s=new Set(D.map(d=>txt(d.v[c.i])));c.role=s.size>1&&s.size<=60&&s.size<=D.length*.6?'dim':'text';}
+for(const c of C)if(c.role=='date')for(const d of D){const t=Date.parse(String(d.v[c.i]||'').slice(0,10)+'T00:00:00Z');d.t[c.i]=isNaN(t)?null:t;}
+const by=n=>C.find(c=>c.h===n), dates=C.filter(c=>c.role=='date'&&D.some(d=>d.t[c.i]!==null)), dims=C.filter(c=>c.role=='dim'), nums=C.filter(c=>c.role=='num');
+const MS=[]; for(const c of nums){if(!c.p)MS.push({c,a:'sum',n:c.h+'の合計'});MS.push({c,a:'avg',n:c.h+'の平均'});} MS.push({c:null,a:'cnt',n:'件数'});
+const pick=(L,n)=>L.find(c=>c.h===n);
+let M=MS.find(m=>m.c&&m.c.h===CFG.value&&m.a===(CFG.agg||'sum'))||MS[0];
+let T=pick(dates,CFG.date)||dates[0]||null, B=pick(dims,CFG.bar)||dims[0]||null;
+let Y=pick(dims,CFG.y)||dims.find(c=>c!==B)||null, X=pick(dims,CFG.x)||dims.find(c=>c!==B&&c!==Y)||(Y&&B!==Y?B:null); if(!X||X===Y)Y=X=null;
+// ---- 数の見せ方
+const loc=(n,f)=>n.toLocaleString('ja-JP',{maximumFractionDigits:f});
+const full=(n,p)=>!isN(n)?'—':p?loc(n*100,1)+'%':loc(n,Math.abs(n)>=1000&&!Number.isInteger(n)?0:2);
+const cut=n=>{const a=Math.abs(n);return a>=1e8?loc(n/1e8,1)+'億':a>=1e5?loc(n/1e4,0)+'万':a>=1e4?loc(n/1e4,1)+'万':loc(n,a>=100?0:a>=10?1:2);};
+const short=n=>M.c&&M.c.p?full(n,true):cut(n), show=n=>full(n,M.c&&M.c.p), cell=(v,c)=>v===null?'':c.t=='d'?String(v).replace(/-/g,'/'):c.t=='n'&&isN(v)?(c.role=='num'?full(v,c.p):String(v)):String(v);
+const add=(m,k,d)=>{const v=M.c?d.v[M.c.i]:1;if(!isN(v))return;const e=m.get(k)||[0,0];e[0]+=v;e[1]++;m.set(k,e);}, val=e=>!e?null:M.a=='avg'?e[0]/e[1]:e[0];
+const group=(L,f)=>{const m=new Map();for(const d of L)add(m,f(d),d);for(const [k,e] of m)m.set(k,val(e));return m;};
+// ---- 日付のくくり（長さに合わせて 日・週・月・年）
+let G='day', buckets=[], bi=new Map();
+const start=t=>{const d=new Date(t);return G=='day'?t:G=='week'?t-((d.getUTCDay()+6)%7)*DAY:G=='month'?Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1):Date.UTC(d.getUTCFullYear(),0,1);};
+const next=t=>{const d=new Date(t);return G=='day'?t+DAY:G=='week'?t+7*DAY:G=='month'?Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1):Date.UTC(d.getUTCFullYear()+1,0,1);};
+let oneYear=true; const md=t=>{const d=new Date(t),y=d.getUTCFullYear();return (oneYear?'':y+'/')+(d.getUTCMonth()+1)+'/'+d.getUTCDate();};
+const bl=t=>{const d=new Date(t);return G=='year'?d.getUTCFullYear()+'年':G=='month'?(oneYear?'':d.getUTCFullYear()+'/')+(d.getUTCMonth()+1)+(oneYear?'月':''):md(t);};
+function timeline(){ buckets=[];bi=new Map();if(!T)return; let a=Infinity,b=-Infinity;for(const d of D){const t=d.t[T.i];if(t!==null){if(t<a)a=t;if(t>b)b=t;}}
+ const n=(b-a)/DAY; G=n<=62?'day':n<=400?'week':n<=366*15?'month':'year'; oneYear=new Date(a).getUTCFullYear()==new Date(b).getUTCFullYear();
+ for(let t=start(a);t<=b&&buckets.length<2000;t=next(t)){bi.set(t,buckets.length);buckets.push(t);} for(const d of D){const t=d.t[T.i];d.b=t===null?-1:bi.get(start(t))??-1;} F.a=0;F.b=buckets.length-1; }
+const F={a:0,b:0,sel:new Map(),q:''}, whole=()=>!T||(F.a==0&&F.b==buckets.length-1);
+const pass=(d,skip)=>{ if(!skip.includes('t')&&!whole()&&(d.b<F.a||d.b>F.b))return false; for(const [i,v] of F.sel)if(!skip.includes(i)&&txt(d.v[i])!==v)return false; return !F.q||d.f.includes(F.q); };
+const find=d=>{d.f=C.map(c=>cell(d.v[c.i],c)).join('\t').toLowerCase();}; D.forEach(find);
+// ---- グラフ
+const ACC='#257de0', OFF='#c9d0d7', INK='#191919', SUB='#5c6670', FONT="'BIZ UDPGothic','Meiryo UI',sans-serif", esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const c1=echarts.init($('c1')), c2=echarts.init($('c2')), c3=echarts.init($('c3')), TOP=14, NX=8, NY=10;
+const tip={backgroundColor:'#fff',borderColor:'#c9d0d7',textStyle:{color:INK,fontFamily:FONT,fontSize:13},confine:true}, base={textStyle:{fontFamily:FONT},animationDurationUpdate:450};
+let bars=[], xs=[], ys=[];
+const keys=c=>{const m=new Map();for(const d of D){const k=txt(d.v[c.i]);m.set(k,(m.get(k)||0)+(M.c&&M.a=='sum'&&isN(d.v[M.c.i])?d.v[M.c.i]:M.c&&M.a=='sum'?0:1));}return [...m].sort((a,b)=>b[1]-a[1]).map(e=>e[0]);};
+function build1(){ if(!T)return; $('tName').textContent={day:'日',week:'週',month:'月',year:'年'}[G]+'ごと'; const word={day:'',week:' からの週',month:'',year:''}[G];
+ c1.setOption({...base,grid:{left:58,right:14,top:14,bottom:62},tooltip:{...tip,trigger:'axis',formatter:p=>bl(buckets[p[0].dataIndex])+word+'<br><b>'+show(p[0].value)+'</b>'},
+ xAxis:{type:'category',data:buckets.map(bl),axisLabel:{color:SUB,fontSize:12},axisTick:{show:false},axisLine:{onZero:true,lineStyle:{color:'#b6bfc8'}}},yAxis:{type:'value',splitNumber:3,axisLabel:{color:SUB,fontSize:12,formatter:v=>v?short(v):'0'},splitLine:{lineStyle:{color:'#e9edf0'}}},
+ dataZoom:[{type:'slider',height:24,bottom:8,showDataShadow:false,brushSelect:false,borderColor:'#d3d9df',fillerColor:'rgba(37,125,224,.14)',handleSize:'120%',handleStyle:{color:'#fff',borderColor:ACC},moveHandleSize:0,showDetail:false,startValue:0,endValue:buckets.length-1},{type:'inside'}],
+ series:[{type:'bar',barMaxWidth:24,itemStyle:{color:ACC,borderRadius:[4,4,0,0]},data:[]}]},true); }
+function build2(){ if(!B)return; bars=keys(B).slice(0,500); const w=Math.min(150,Math.max(48,...bars.slice(0,60).map(s=>tw(s)+6)));
+ c2.setOption({...base,grid:{left:w+10,right:64,top:6,bottom:6},tooltip:{...tip,trigger:'item',formatter:p=>esc(p.name)+'<br><b>'+(p.data.none?'—':show(p.value))+'</b>'},xAxis:{type:'value',show:false},
+ yAxis:{type:'category',inverse:true,max:Math.min(TOP,bars.length)-1,data:bars,axisLine:{show:false},axisTick:{show:false},axisLabel:{color:INK,fontSize:12,width:w,overflow:'truncate',interval:0},triggerEvent:true,animationDuration:300,animationDurationUpdate:450},
+ series:[{type:'bar',realtimeSort:true,barMaxWidth:16,cursor:'pointer',label:{show:true,position:'right',color:INK,fontSize:12,formatter:p=>p.data.none?'':short(p.value)},data:[]}]},true); $('bNote').textContent=bars.length>TOP?'上位'+TOP+'（全'+bars.length+'）・押すと絞り込み':'棒を押すと絞り込み'; }
+function build3(){ if(!X)return; const kx=keys(X),ky=keys(Y); xs=kx.slice(0,NX);ys=ky.slice(0,NY); const w=Math.min(110,Math.max(32,...ys.map(s=>tw(s)+6)));
+ c3.setOption({...base,grid:{left:w+10,right:8,top:28,bottom:6},tooltip:{...tip,formatter:p=>p.componentType=='series'?esc(ys[p.value[1]])+' × '+esc(xs[p.value[0]])+'<br><b>'+(p.data.none?'—':show(p.value[2]))+'</b>':''},
+ xAxis:{type:'category',position:'top',data:xs,axisLine:{show:false},axisTick:{show:false},axisLabel:{color:INK,fontSize:12,interval:0,width:Math.max(36,($('c3').clientWidth-w-18)/xs.length-6),overflow:'truncate'},triggerEvent:true},yAxis:{type:'category',inverse:true,data:ys,axisLine:{show:false},axisTick:{show:false},axisLabel:{color:INK,fontSize:12,width:w,overflow:'truncate',interval:0},triggerEvent:true},
+ visualMap:{show:false,min:0,max:1,dimension:2,inRange:{color:['#eef5fd','#1a5fb0']}},series:[{type:'heatmap',cursor:'pointer',itemStyle:{borderColor:'#fff',borderWidth:2,borderRadius:4},emphasis:{itemStyle:{borderColor:INK,borderWidth:2}},data:[]}]},true); $('xNote').textContent=kx.length>NX||ky.length>NY?'上位だけ':'押すと絞り込み'; }
+function charts(){
+ if(T){const m=group(D.filter(d=>d.b>=0&&pass(d,['t'])),d=>d.b);c1.setOption({series:[{data:buckets.map((_,i)=>m.get(i)??0)}]});}
+ if(B){const m=group(D.filter(d=>pass(d,[B.i])),d=>txt(d.v[B.i])),s=F.sel.get(B.i);c2.setOption({series:[{data:bars.map(k=>({value:m.get(k)??0,none:!m.has(k),itemStyle:{color:s===undefined||s===k?ACC:OFF,borderRadius:[0,4,4,0]}}))}]});}
+ if(X){const m=group(D.filter(d=>pass(d,[X.i,Y.i])),d=>txt(d.v[Y.i])+'\t'+txt(d.v[X.i])),sx=F.sel.get(X.i),sy=F.sel.get(Y.i),data=[];let hi=-Infinity,lo=Infinity;
+  for(const y of ys)for(const x of xs){const v=m.get(y+'\t'+x);if(v!==undefined){if(v>hi)hi=v;if(v<lo)lo=v;}} if(hi<lo)hi=1,lo=0; if(M.a!='avg'&&lo>0)lo=0; if(hi==lo)lo=hi-1;
+  ys.forEach((y,j)=>xs.forEach((x,i)=>{const v=m.get(y+'\t'+x),k=(sx===undefined||sx===x)&&(sy===undefined||sy===y),none=v===undefined;data.push({value:[i,j,none?lo:v],none,itemStyle:!k?{color:'#e6eaee'}:none?{color:'#f6f7f9'}:{},label:{show:true,fontSize:12,color:!k||none?SUB:(v-lo)/(hi-lo)>.55?'#fff':INK,formatter:none?'—':short(v)}});}));
+  c3.setOption({visualMap:{min:lo,max:hi},series:[{data}]});} }
+// ---- 明細
+const cv=document.createElement('canvas').getContext('2d'); function tw(s){cv.font='13px '+FONT;return Math.ceil(cv.measureText(s).width);}
+const ask=(ev,x)=>window.__turboSend(ev,x), edits=nums.filter(c=>!c.f);
+function parse(s,c){ s=String(s).normalize('NFKC').replace(/[,\s¥\\円]/g,'').replace(/[−ー―]/g,'-'); let pc=!!c.p; if(s.endsWith('%')){pc=true;s=s.slice(0,-1);} if(!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(s))return null; const n=Number(s);return pc?Number((n/100).toPrecision(15)):n; }
+const editor=c=>(cl,rendered,ok,cancel)=>{const i=document.createElement('input'),was=cl.getValue();i.value=isN(was)?(c.p?Number((was*100).toPrecision(12))+'%':String(was)):'';let done=false;const go=()=>{if(done)return;done=true;const n=parse(i.value,c);if(i.value.trim()===(isN(was)?(c.p?Number((was*100).toPrecision(12))+'%':String(was)):'')||n===was)return cancel();if(n===null){say('数を入れてください。',true);return cancel();}ok(n);};
+ i.onblur=go;i.onkeydown=e=>{if(e.key=='Enter'&&!e.isComposing)go();};rendered(()=>{i.focus();i.select();});return i;};
+let need=0; const sample=D.filter((_,i)=>i%Math.ceil(D.length/400)==0);
+for(const c of C){let w=tw(c.h)+16;for(const d of sample)w=Math.max(w,tw(cell(d.v[c.i],c))+15);c.w=Math.min(230,Math.max(40,w+(c.role=='num'?6:2)));need+=c.w;}
+const RW=Math.max(420,Math.min(innerWidth*.5,need+62)); $('app').style.setProperty('--rw',RW+'px');
+const flex=need+62<=RW+1?C.filter(c=>c.role!='num').sort((a,b)=>b.w-a.w)[0]:null;
+const table=new Tabulator('#tbl',{data:[],index:'id',layout:'fitColumns',height:'100%',placeholder:'当てはまる明細がありません',rowFormatter:r=>r.getElement().classList.toggle('hit',r.getData().id===last),columnDefaults:{resizable:true,headerSortTristate:true},
+ columns:C.map((c,k)=>({title:esc(c.h),field:'c'+c.i,...(c===flex?{minWidth:c.w}:{width:c.w}),frozen:k==0&&!flex,hozAlign:c.t=='n'?'right':'left',headerHozAlign:c.t=='n'?'right':'left',sorter:(a,b)=>isN(a)&&isN(b)?a-b:a===null?-1:b===null?1:String(a).localeCompare(String(b),'ja',{numeric:true}),
+  cssClass:[k==0&&'go',edits.includes(c)&&'edit'].filter(Boolean).join(' ')||undefined,formatter:x=>esc(cell(x.getValue(),c)),tooltip:(e,x)=>x.getElement().scrollWidth>x.getElement().clientWidth?esc(cell(x.getValue(),c)):'',...(edits.includes(c)?{editor:editor(c)}:k==0?{cellClick:(e,x)=>ask('見る',{__id:x.getData().id})}:{})}))});
+let ready=false, editing=null, last=null, stack=[], wait=null; table.on('tableBuilt',()=>{ready=true;draw();});
+table.on('cellEditing',c=>{editing=c;}); table.on('cellEditCancelled',()=>{editing=null;});
+const byId=new Map(D.map(d=>[d.id,d]));
+table.on('cellEdited',x=>{editing=null;save(x.getData().id,Number(x.getField().slice(1)),x.getValue(),x.getOldValue(),true);});
+function save(id,i,v,old,keep){wait={id,i,old,v,keep};ask('直す',{__id:id,__col:i+1,__old:old===null?'':String(old),__val:v===null?'':String(v)});}
+// Excel からの返事: 変わったセル [行, 列, 値] の並び
+window.taken=(L,end)=>{for(const [id,i,v] of L){const d=byId.get(id);if(!d)continue;d.v[i]=v;if(C[i].role=='date'){const t=Date.parse(String(v||'').slice(0,10)+'T00:00:00Z');d.t[i]=isNaN(t)?null:t;}find(d);taken.n++;}
+ if(!end)return; const n=taken.n,w=wait;taken.n=0;wait=null;
+ if(w){last=w.id;if(w.keep)stack.push([w.id,w.i,w.old]);const c=C[w.i],o=n-1;say(txt(byId.get(w.id).v[0])+' の'+c.h+'を '+(cell(w.old,c)||'空白')+' → '+(cell(w.v,c)||'空白')+' にしました。'+(o>0?'式で決まる '+o+' か所も変わりました。':''));}
+ else say(n?'シートの直しを '+n+' か所取り込みました。':'シートと同じでした。'); if(n&&!w)rebuild(); draw();}; taken.n=0;
+window.failed=t=>{const w=wait;wait=null;say(t,true);if(w)draw();};
+$('undo').onclick=()=>{const s=stack.pop();if(s)save(s[0],s[1],s[2],byId.get(s[0]).v[s[1]],false);}; $('again').onclick=()=>ask('読み直す',{});
+function say(t,bad){$('msg').textContent=t;$('msg').title=t;$('msg').classList.toggle('bad',!!bad);}
+// ---- 全体
+function draw(){ charts(); const r=D.filter(d=>pass(d,[])), g=group(r,()=>1).get(1);
+ $('k1n').textContent=M.n;$('k1').textContent=M.c?show(g??(M.a=='sum'?0:null)):loc(r.length,0);$('k2').textContent=loc(r.length,0)+'件';$('k3w').hidden=M.a!='sum';if(M.a=='sum'){const n=r.filter(d=>isN(d.v[M.c.i])).length;$('k3').textContent=n?full(g/n<100?g/n:Math.round(g/n)):'—';}
+ if(T)$('span').textContent=whole()?'下のつまみで期間を絞れます':md(buckets[F.a])+' 〜 '+md(next(buckets[F.b])-DAY); $('undo').disabled=!stack.length;
+ const L=[]; if(!whole())L.push([$('span').textContent,()=>zoom(0,buckets.length-1)]); for(const [i,v] of F.sel)L.push([v,()=>{F.sel.delete(i);draw();},C[i].h]);
+ $('chips').replaceChildren(...L.map(([t,f,h])=>{const b=document.createElement('button');b.className='chip';b.textContent=t+'　×';b.title=(h?h+': ':'')+t;b.onclick=f;return b;})); $('clear').disabled=!L.length&&!F.q;
+ if(ready){const e=document.querySelector('#tbl .tabulator-tableholder'),y=e?e.scrollTop:0,x=e?e.scrollLeft:0;table.replaceData(r.map(d=>{const o={id:d.id};d.v.forEach((v,i)=>{o['c'+i]=v;});return o;})).then(()=>{if(e){e.scrollTop=y;e.scrollLeft=x;}});}}
+const zoom=(a,b)=>c1.dispatchAction({type:'dataZoom',startValue:a,endValue:b});
+let tm=0; c1.on('datazoom',()=>{const z=c1.getOption().dataZoom[0];F.a=z.startValue;F.b=z.endValue;cancelAnimationFrame(tm);tm=requestAnimationFrame(draw);});
+const flip=(c,v)=>{F.sel.get(c.i)===v?F.sel.delete(c.i):F.sel.set(c.i,v);};
+c2.on('click',p=>{flip(B,p.componentType=='yAxis'?p.value:p.name);draw();});
+c3.on('click',p=>{if(p.componentType=='xAxis')flip(X,p.value);else if(p.componentType=='yAxis')flip(Y,p.value);else{const y=ys[p.value[1]],x=xs[p.value[0]];if(F.sel.get(Y.i)===y&&F.sel.get(X.i)===x){F.sel.delete(Y.i);F.sel.delete(X.i);}else{F.sel.set(Y.i,y);F.sel.set(X.i,x);}}draw();});
+$('q').oninput=()=>{F.q=$('q').value.trim().toLowerCase();draw();}; $('clear').onclick=()=>{F.sel.clear();F.q='';$('q').value='';if(T)zoom(0,buckets.length-1);draw();};
+const opts=(s,L,name,now)=>{s.replaceChildren(...L.map((c,i)=>new Option(name(c),i)));s.value=String(L.indexOf(now));s.hidden=L.length<2;};
+opts($('mSel'),MS,m=>m.n,M);opts($('tSel'),dates,c=>c.h,T);opts($('bSel'),dims,c=>c.h,B);opts($('xSel'),dims,c=>c.h,X);opts($('ySel'),dims,c=>c.h,Y);$('bSel').hidden=false;
+$('mSel').onchange=e=>{M=MS[e.target.value];rebuild();draw();}; $('tSel').onchange=e=>{T=dates[e.target.value];timeline();build1();draw();}; $('bSel').onchange=e=>{B=dims[e.target.value];build2();draw();};
+$('xSel').onchange=e=>{const c=dims[e.target.value];if(c===Y)Y=X;X=c;swap();}; $('ySel').onchange=e=>{const c=dims[e.target.value];if(c===X)X=Y;Y=c;swap();};
+function swap(){$('xSel').value=String(dims.indexOf(X));$('ySel').value=String(dims.indexOf(Y));build3();draw();}
+function rebuild(){build2();build3();}
+$('app').classList.toggle('nodate',!T);$('app').classList.toggle('nodim',!B);$('two').classList.toggle('one',!X);$('eNote').textContent=edits.length?'青い数字は直せて、シートにも入ります':'左端を押すと、シートのその行へ飛びます';
+window.addEventListener('keydown',e=>{if(e.key!='Escape')return;if(editing){e.preventDefault();e.stopImmediatePropagation();const c=editing;editing=null;c.cancelEdit();}else if(document.activeElement==$('q')&&$('q').value){e.preventDefault();e.stopImmediatePropagation();$('q').value='';$('q').oninput();}},true);
+timeline();
+const fit=()=>{c1.resize();c2.resize();c3.resize();}; new ResizeObserver(fit).observe($('app')); fit(); build1();rebuild();charts();
+</script>
+<!--動き-->
+</body></html>

@@ -40,6 +40,7 @@ close-form [題名] [--list] / vbe-reset [--check] / unstick [--fix] / close-vbe
 form-to-vba <フォーム> [--all] [--add モジュール] [--verify]   # UserForm を作成マクロに変換
 html-form-from-table <表> [--png] [--test] / html-form-module [HTML] / html-form-shot <HTML> [名前=値] / html-form-test <マクロ> [名前=値] [--cancel]   # HTML の入力フォーム（Edge の小さな窓）
 turbo-estimate <フォーム>（変換の見積もり・何も書かない） / turbo-from-userform <フォーム> [--embed] [--theme 名] / turbo-check <フォーム> / turbo-shot / turbo-test / turbo-palette / turbo-module / turbo-build   # UserForm を HTML の窓へ置き換える（VBA ターボ・WebView2・64bit。詳しくは excel-userform-builder の E.）
+turbo-analyze [テーブル名|シート!範囲] [--value 列] [--date 列] [--by 棒,縦,横] [--button] [--png]   # 表から、触れる分析画面（グラフを押すと明細が絞られ、直した数がシートに入る）を作る
 stats [--days 7] [--top 20] [--slow 8] / status         # 呼び出し台帳の集計・いま走っているコマンドと進み具合（COM 不要）
 stats --slow [--days 14]                                  # 遅い手を名指し（合計秒順・1.3倍悪化や目安超えに⚠・COM 不要・2026-10-29）
 <長い手> --bg                                          # MCP の vba() で行末に付けると待たずに job id（checkup・export-all・gate・rehearse・snapshot・docs）。段は status、結果は agent_status("job…")（2026-09-17）

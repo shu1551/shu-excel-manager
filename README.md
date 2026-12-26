@@ -49,6 +49,7 @@ https://github.com/shu1551/shu-vba-manager
 | `…/vbam_prefire.py` `vbam_agent.py` `vbam_objects.py` ほか | 頼みの文から棚のマクロを選んで先に撃つ部分・依頼文を渡して最後まで回す命令（agent）・グラフやピボットを読む目 |
 | `…/form_builder.py` ほか `form_*.py` | UserForm を宣言で組む・検査する |
 | `…/vbam_turbo.py` `vbam_turbo_wv2.py` | UserForm を HTML の窓（WebView2）に置き換える（VBA ターボ） |
+| `…/vbam_analysis.py` `turbo_parts/` | 表から、グラフと明細が連動する分析画面を作る。画面と、グラフ・表の部品（Apache ECharts・Tabulator） |
 | `…/test_*.py` | 機械の試験（Excel も AI も使わないものが大半。`py -m pytest -q`） |
 | `作業ファイル/project/macros/*.bas` | 棚の書き出し 3 本（棚の全部が入った `表の整理`・共通の下請けの `表の整理_下請け`・言い方の台帳と正規表現の代わりを持つ `棚の辞書`）。**秀マネージャーに入っているものと同じなので、ふだんは取り込む必要はありません。** アドインを使わずに、ほかのブックへ棚だけ入れたいときに使います（3 本そろえて取り込む）。文字コードは Shift-JIS（CP932） |
 | `作業ファイル/project/fixtures/` | **お題の作り手**。正解つきの表を種の番号から作るスクリプト（`make_pairs.py` のある仕事ごとのフォルダが 100）と、依頼文・言い換え。もとは鍛える回路（10 月 8 日に外した）のための物で、今は棚のマクロを直したときの試しの表を作るのに使えます。作った表（xlsx）は入れていないので、各フォルダで `py make_pairs.py` を実行すると作れます。`fixtures/マクロの鍛え方.md` は当時の手順の記録です。<br>`fixtures/はじめての表/make_sample.py` は、下の「最初の 1 回」で使う汚れた試しの表を作ります。<br>`fixtures/shelf_exam/` の `.tsv` は**棚の問題集**（頼みの文と、当たるべき棚）。棚の頭の語（依頼の語・依頼の組）を直したら `shelf --check` で、横取りや取りこぼしが出ていないかを確かめます。<br>`fixtures/ribbon_catalog.tsv` は Excel のリボンの全コマンドを 棚にする／もう棚にある／棚にしない に分けた目録です |
@@ -85,6 +86,19 @@ https://github.com/shu1551/shu-vba-manager
   `フォーム名をターボで開く` で開きます。元の UserForm は残ります。同じブックの中で `フォーム名.Show` などと呼んでいる所は、新しい窓を開く形に書き換えます（書き換えないなら `--keep-callers`）
 - 要る物は 64 ビット版の Excel と WebView2 ランタイム（Windows 11 には入っています）
 - テーマ・常駐・試し撃ちの命令は、手順書 `.claude/skills/excel-userform-builder/SKILL.md` の E. にあります
+
+### 表から、触れる分析画面を作る
+
+表を 1 つ渡すと、グラフと明細が並んだ画面をブックに付けます。グラフの棒やマスを押すと明細がその分だけに絞られ、ほかのグラフも一緒に変わります。
+明細の青い数字を直すと、Excel のシートにもその場で入ります。
+
+- AI に頼むなら、ブックを保存して、「この表で分析画面を作って」と言います
+- コマンドなら、表の中のセルを選んで `py vba_manager.py turbo-analyze --button`。日付・分ける列・数の列は道具が見分け、`表の名前を分析画面で開く` というマクロと、開くボタンが出来ます
+- 見る列を決めたいときは `--value 金額 --date 日付 --by 商品,担当,分類`。画面の中でも選び直せます
+- 画面と部品は、ブックの隣の「分析画面」フォルダに置きます。作った後は、AI もネットも Python も要りません。**ブックを移すときは、このフォルダも一緒に移してください**
+- ブックは `.xlsm` で保存します。日付も、くり返し出てくる分類も無い表では作れません（訳を出して断ります）。OneDrive の上で開いているブックには、まだ作れません
+- 要る物は VBA ターボと同じです（64 ビット版の Excel と WebView2 ランタイム）
+
 ## 動く条件
 
 - Windows 版の Excel（デスクトップ版）
@@ -275,5 +289,7 @@ Antigravity（`%USERPROFILE%\.gemini\antigravity-ide\mcp_config.json`）:
 ファイル名（`vba_manager.py`）や道具の名前（`vba("…")`）には、前身の名前が残っています。中身を先に出すことを優先しました。
 
 ## ライセンス
+
+分析画面で使っている Apache ECharts（Apache License 2.0）と Tabulator（MIT License）の文は、`作業ファイル/project/python_scripts/turbo_parts/LICENSES.txt` にあります。この道具そのものは次のとおりです。
 
 MIT License

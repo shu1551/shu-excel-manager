@@ -183,6 +183,7 @@ py vba_manager.py turbo-check <フォーム名>                            # 変
 py vba_manager.py turbo-palette <フォーム名>                          # 配色を並べた 1 枚の比較
 py vba_manager.py turbo-module                                        # TurboWV2 だけを入れる・新しくする
 py vba_manager.py turbo-from-table 受注!A3 --embed                    # 表から、検索・追加・修正ができる HTML フォームを作る（引数なしなら選んでいるセルの表）
+py vba_manager.py turbo-analyze 売上表 --button                      # 表から、触れる分析画面（グラフと明細が連動・直した数がシートに入る）を作る
 py vba_manager.py turbo-build --sample 設計図.json                    # UserForm なしで作るときの設計図の見本 → turbo-build 設計図.json
 ```
 
@@ -213,6 +214,7 @@ py vba_manager.py turbo-build --sample 設計図.json                    # UserF
   絞っても `ListIndex` などの番号は元のまま。フォームが自分の検索欄で絞っている一覧には付けない。
 - UserForm から変換したモジュールは手で直さず、直すのは道具（`vbam_turbo*.py`）の側。元のフォームを直して `--overwrite` で作り直せる。
 - **表の入力・検索・修正のフォームを頼まれたら `turbo-from-table`**。表題・合計の行・式の列・表示形式・入力規則を見て欄を決める（返事に並ぶ）。
+- **「表を分析したい」「グラフで見たい・触って絞りたい」「触れる分析画面」を頼まれたら `turbo-analyze [テーブル名|シート!範囲]`**（1 手で終わる。HTML や VBA を書かない）。日付・分け方・数の列は道具が見分け、選んだ形が返事に出る。違っていたら `--value 列`・`--date 列`・`--by 棒,縦,横` を付けて `--overwrite` で撃ち直す（画面の中でも選び直せる）。部品（ECharts・Tabulator）と画面はブックの隣の「分析画面」フォルダに置くので、作った後はネットも AI も要らない。ブックを移すときはフォルダも一緒に。`--button` で表の右上に開くボタン、`--png` で写真。グラフにする軸（日付かくり返す分類）が無い表は断る。
   - 左の一覧で選べばその行の修正、選んでいなければ追加。「保存」は変えた欄だけを書き、式の入ったセルには書かない。追加は合計の行の上に入る。
   - 開いている間に行が入れ替わった・見出しが変わったときは、書かずに知らせる。列を足した・消したら、同じ命令で作り直す（書き足した処理は残る）。
   - [必須] は、今の表で空きが無い列に付く。行を消す手は付けていない。
