@@ -150,6 +150,11 @@ Private 前の値 As Variant          ' 画面に渡した値（1 行目は見�
 
 Public Sub @OPEN@()
     Dim 置き場 As String, 名 As Variant, 訳 As String
+    If InStr(ThisWorkbook.Path, "://") > 0 Then
+        MsgBox "OneDrive などネット上の場所にあるブックからは開けません。" & vbCrLf & _
+            "ブックと「@FOLDER@」フォルダを、パソコンの中の同じ場所に置いてください。", vbExclamation
+        Exit Sub
+    End If
     置き場 = @WHERE@
     For Each 名 In Array(@HTML@, "echarts.min.js", "tabulator.min.js", "tabulator_simple.min.css")
         If Not ファイルがある(置き場 & "\" & 名) Then

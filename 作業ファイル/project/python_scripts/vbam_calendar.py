@@ -168,6 +168,11 @@ Private 前の行 As Variant          ' 画面に出している 1 行ずつの�
 
 Public Sub @OPEN@()
     Dim 置き場 As String, 名 As Variant, 訳 As String, 紙 As String
+    If InStr(ThisWorkbook.Path, "://") > 0 Then
+        MsgBox "OneDrive などネット上の場所にあるブックからは開けません。" & vbCrLf & _
+            "ブックと「@FOLDER@」フォルダを、パソコンの中の同じ場所に置いてください。", vbExclamation
+        Exit Sub
+    End If
     置き場 = @WHERE@
     For Each 名 In Array(@HTML@, "fullcalendar.min.js")
         If Not CreateObject("Scripting.FileSystemObject").FileExists(置き場 & "\" & 名) Then

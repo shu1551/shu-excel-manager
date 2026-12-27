@@ -201,6 +201,11 @@ Private 明けの字 As String
 
 Public Sub @OPEN@()
     Dim 置き場 As String, 名 As Variant, 紙 As String, 束 As String, 訳 As String
+    If InStr(ThisWorkbook.Path, "://") > 0 Then
+        MsgBox "OneDrive などネット上の場所にあるブックからは開けません。" & vbCrLf & _
+            "ブックと「@FOLDER@」フォルダを、パソコンの中の同じ場所に置いてください。", vbExclamation
+        Exit Sub
+    End If
     置き場 = @WHERE@
     For Each 名 In Array(@HTML@, "shift_model.js", "shift_worker.js", "highs.js", "highs.wasm")
         If Not CreateObject("Scripting.FileSystemObject").FileExists(置き場 & "\" & 名) Then
