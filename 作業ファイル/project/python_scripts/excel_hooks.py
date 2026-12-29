@@ -16,6 +16,9 @@
 その場で走らせ、手で読んだら、中で使う関数と試験の番地を添える（after・中身は py_hand・2026-12-25）。
 手直しを止めていた前の仕掛け（guard）は、撃ち直しの分だけ手が増えたので替えた。道具を直す人だけが足す。
 
+マクロの直しを PowerShell・Bash から 1 本ずつ撃つのを止める（block・2026-12-29）: py excel_hooks.py --install block
+直しは excel-manager の vba_fix 1 回へ回す。MCP を使う人だけが足す（CLI だけで使う人は足さない）。
+
 登録: py excel_hooks.py --install（~/.claude/settings.json に足す・何度撃っても 1 つだけ）
 手で読んだ・直したときの後半も: py excel_hooks.py --install hand
 外す: py excel_hooks.py --uninstall
@@ -34,6 +37,11 @@ LEFT_STATE = HERE / "_last_excel_left.json"      # 頼みの始まりにもう�
 HIDDEN, FRAME = "見えないまま", "窓だけ"
 SHEET_SECTION = "## 手の型（要点）"
 MACRO_SECTION = "## マクロの手の型（要点）"
+BLOCK_MATCHER = "Bash|PowerShell"
+MACRO_CLI = re.compile(r"""vba_manager(?:\.py)?["']?\s+(?:replace-procedure|patch-procedure|code-replace)\b(?![^\n;|&]*\s(?:-h|--help)\b)""")
+MACRO_DENY = ('マクロの直しは PowerShell・Bash から 1 本ずつ撃たない。excel-manager の '
+              'vba_fix(edits=[{"proc","old","new"}, ...]) に全部並べて 1 回で直す（読むのは vba_inspect 1 回）。'
+              'vba_fix が一覧に無い会話（道具の更新前から開いている）は excel-manager の vba("patch-procedure …") で直す。')
 KEYWORDS = ["シート", "表", "セル", "ブック", "マクロ", "開いているファイル"]
 # マクロの話の語。これがあって表を直す語が無ければ、表の手順は流さない
 MACRO_WORDS = ["マクロ", "VBA", "vba", "プロシージャ", "モジュール", "棚", "register-addin", "patch", "コンパイル",
@@ -118,7 +126,13 @@ class _Hand:
         return getattr(vbam_pytools.Hand, name)
 
 
-def install(path=None, remove=False, hand=False):
+def block_reason(data):
+    """シェルからマクロを 1 本ずつ直す命令なら、断る訳を返す（違えば ""・純 Python）。"""
+    cmd = str((data.get("tool_input") or {}).get("command") or "")
+    return MACRO_DENY if MACRO_CLI.search(cmd) else ""
+
+
+def install(path=None, remove=False, hand=False, block=False):
     real = path is None
     path = Path(path) if path else Path.home() / ".claude" / "settings.json"
     data, old = {}, None
@@ -144,14 +158,20 @@ def install(path=None, remove=False, hand=False):
             hooks.pop(event, None)
     def ours(g):
         return any(MARK in str(h.get("command", "")) for h in g.get("hooks", []))
+    def blocker(g):
+        return ours(g) and any(str(h.get("command", "")).endswith(" block") for h in g.get("hooks", []))
+    block = block or any(blocker(g) for g in hooks.get("PreToolUse", []))
     # 前に足してあれば（手直しを止めていた前の版も）、--install だけでも残す
-    hand = hand or any(ours(g) for ev in ("PreToolUse", "PostToolUse") for g in hooks.get(ev, []))
+    hand = hand or any(ours(g) and not blocker(g) for ev in ("PreToolUse", "PostToolUse") for g in hooks.get(ev, []))
     for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
         lst = [g for g in hooks.get(event, []) if not ours(g)]
         if hand and not remove and event != "PreToolUse":
             import py_hand
             lst.append({"matcher": py_hand.MATCHER, "hooks": [{"type": "command", "command": base + " after", "timeout": 90}]})
+        if block and not remove and event == "PreToolUse":
+            lst.append({"matcher": BLOCK_MATCHER, "hooks": [{"type": "command", "command": base + " block", "timeout": 10}]})
         if lst:
+
             hooks[event] = lst
         else:
             hooks.pop(event, None)
@@ -271,9 +291,69 @@ def left_reason(data, path=LEFT_STATE, wait=3.0):
             "使う人が開いた物なら閉じずに、そのことを 1 行添えて終える。")
 
 
+# 言い方 → 先に撃つ命令。撃つ物が 1 つに決まり、失敗しても戻せる頼みだけを 1 行ずつ足す
+FIRE_TABLE = [
+    (r"反映(して|しろ)|もう(一度|一回|1回|1度)テスト", ("turbo-apply", "--if-turbo")),
+    (r"^(じゃあ)?画面(の写真)?を?見せて(ください|くれ)?$", ("turbo-apply", "--if-turbo", "--shot-only")),
+    (r"^(じゃあ)?(この)?表を整えて(ください|くれ)?$", ("seiri",)),
+    (r"^(じゃあ)?(この|今の)?シートは(何|なに)(ですか)?$", ("sheet-info",)),
+]
+
+def fire_args(prompt):
+    """頼みを送った瞬間に道具が先に撃つ命令（無ければ []）（純 Python）。
+
+    2026-12-29 シュウさん「お前がそれを最初に押すような形を作れ」: AI が考え始める前に走らせる。
+    言い方は FIRE_TABLE の表だけ（推測しない）。短い頼みだけ・止める言い方や問いかけでは撃たない。"""
+    import re
+    p = re.sub(r"[\s。、！!？?]+$", "", str(prompt or "").strip())
+    if len(p) > 60 or re.search(r"するな|しない|やめ|なぜ|なんで|どう", p):
+        return []
+    for pattern, args in FIRE_TABLE:
+        if re.search(pattern, p):
+            return list(args)
+    return []
+
+
+def fire(prompt):
+    """fire_args の命令を撃って、結果を差し込む文にする（無ければ ""）。
+
+    フックの持ち時間（10 秒）を超えそうなら、道具は止めずに走らせたまま結果の置き場を知らせる。"""
+    args = fire_args(prompt)
+    if not args:
+        return ""
+    import os
+    import subprocess
+    import tempfile
+    import time
+    t = time.time()
+    fd, path = tempfile.mkstemp(prefix="saki_", suffix=".txt")
+    with os.fdopen(fd, "wb") as f:
+        p = subprocess.Popen([sys.executable, "-X", "utf8", os.path.join(os.path.dirname(os.path.abspath(__file__)), "vba_manager.py"), *args],
+                             stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    try:
+        p.wait(timeout=7)
+        with open(path, encoding="utf-8", errors="replace") as f:
+            out = f.read().strip()[:6000]
+        os.remove(path)
+    except subprocess.TimeoutExpired:
+        out = f"まだ走っています。結果は {path} に出ます"
+    return (f"[先に撃ちました] 頼みを受けた直後に {' '.join(args)} を撃ちました（{time.time() - t:.1f} 秒）。"
+            f"道具を撃ち直さず、この結果ですぐ答える:\n{out}")
+
 def main(argv):
     if argv[:1] in (["--install"], ["--uninstall"]):
-        print(install(remove=argv[0] == "--uninstall", hand="hand" in argv[1:] or "guard" in argv[1:]))
+        print(install(remove=argv[0] == "--uninstall", hand="hand" in argv[1:] or "guard" in argv[1:],
+                      block="block" in argv[1:]))
+        return 0
+    if argv[:1] == ["block"]:                    # シェルを撃つ前に通る（マクロの 1 本ずつの直しだけ断る）
+        try:
+            why = block_reason(json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace") or "{}"))
+        except Exception:
+            why = ""
+        if why:
+            sys.stdout.buffer.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                                       "permissionDecisionReason": why}}, ensure_ascii=False).encode("utf-8"))
+            sys.stdout.flush()
         return 0
     if argv[:1] == ["guard"]:                    # 手直しを止めていた前の版の登録が残っていても、何もしない
         return 0
@@ -335,8 +415,14 @@ def main(argv):
     except Exception:
         return 0
     try:
+        shot = fire(prompt)                      # 考える前に道具が撃つ（2026-12-29）
+    except Exception:
+        shot = ""
+    if shot:
+        text = shot                              # 撃ったときは結果だけ渡す（読む物を増やさない）
+    try:
         # 頼みの文に出た道具の関数の定義・当たる試験の 1 本を先に差し込む（読む往復を消す・2026-12-10）
-        pre = vbam_pytools.prefetch(prompt, talk=str(data.get("transcript_path") or "")) if vbam_pytools else ""
+        pre = vbam_pytools.prefetch(prompt, talk=str(data.get("transcript_path") or "")) if vbam_pytools and not shot else ""
         if len(text) + len(pre) > 9800:          # フックが渡せるのは 1 万字まで（超えると丸ごと別のファイルに回される）
             pre = pre[:9800 - len(text)].rpartition("\n")[0]
     except Exception:

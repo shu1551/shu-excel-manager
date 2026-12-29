@@ -4899,6 +4899,11 @@ def cmd_form_read(args):
         return False
 
     if out == "NOFORM":
+        from vbam_turbo import _list_turbo_windows
+        turbo = [t for _, t, _ in _list_turbo_windows()]
+        if turbo and not form_name:
+            print(f"エラー: 表示中の UserForm はありません。ターボの窓なら開いています（{', '.join(turbo)}）＝turbo-look で見られます")
+            return False
         if not form_name:
             print("エラー: 表示中のフォームはありません（先にフォームを表示してください）")
             return False

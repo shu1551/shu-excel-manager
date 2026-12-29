@@ -34,6 +34,24 @@ def test_install_is_idempotent_and_keeps_others(tmp_path):
     assert json.loads(p.read_text(encoding="utf-8"))["hooks"]["UserPromptSubmit"] == [other]
 
 
+def test_macro_cli_edits_are_blocked_only_when_asked(tmp_path):
+    p = tmp_path / "settings.json"
+    p.write_text("{}", encoding="utf-8")
+    hooks = lambda: json.loads(p.read_text(encoding="utf-8"))["hooks"]
+    eh.install(p)
+    assert "PreToolUse" not in hooks()
+    eh.install(p, block=True)
+    eh.install(p)
+    h = hooks()
+    assert len(h["PreToolUse"]) == 1 and h["PreToolUse"][0]["hooks"][0]["command"].endswith(" block") and "PostToolUse" not in h
+    ask = lambda c: eh.block_reason({"tool_input": {"command": c}})
+    assert "vba_fix" in ask("py vba_manager.py patch-procedure M S --old a --new b -y")
+    assert "vba_fix" in ask('py "C:/x/vba_manager.py" replace-procedure -y')
+    assert ask("py vba_manager.py get S") == "" and ask("py vba_manager.py replace-procedure --help") == ""
+    eh.install(p, remove=True)
+    assert "PreToolUse" not in hooks()
+
+
 def test_install_skips_broken_json(tmp_path):
     p = tmp_path / "settings.json"
     p.write_text("{broken", encoding="utf-8")

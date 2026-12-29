@@ -150,10 +150,13 @@ from vbam_formtest import cmd_form_test  # noqa: F401,F403
 from vbam_htmlform import (cmd_html_form_module, cmd_html_form_from_table,  # noqa: F401  (2026-12-18 HTML のフォーム)
                            cmd_html_form_from_userform, cmd_html_form_shot, cmd_html_form_test, cmd_html_form_check)
 from vbam_turbo import (cmd_turbo_module, cmd_turbo_from_userform,  # noqa: F401  (2026-12-20 VBA ターボ WebView2 専用)
-                        cmd_turbo_build, cmd_turbo_from_table, cmd_turbo_palette, cmd_turbo_shot, cmd_turbo_test, cmd_turbo_check, cmd_turbo_estimate)
+                        cmd_turbo_build, cmd_turbo_from_table, cmd_turbo_palette, cmd_turbo_shot, cmd_turbo_look, cmd_turbo_test, cmd_turbo_check, cmd_turbo_estimate)
 from vbam_analysis import cmd_turbo_analyze  # noqa: F401  (2026-12-26 触れる分析画面)
 from vbam_calendar import cmd_turbo_calendar  # noqa: F401  (2026-12-27 つかんで動かせるカレンダー)
+from vbam_map import cmd_turbo_map  # noqa: F401  (2026-12-28 秋田県の色ぬり地図)
 from vbam_shift import cmd_turbo_shift  # noqa: F401  (2026-12-27 画面で組むシフト表)
+from vbam_turbo_book import cmd_turbo_book, cmd_turbo_merge  # noqa: F401  (2026-12-29 ブック 1 冊のフォームをまとめて替える・部品を 1 本に)
+from vbam_turbo_apply import cmd_turbo_apply  # noqa: F401  (2026-12-29 直した部品を開いているブックへ 1 手で・全部の画面を写真に)
 from vbam_devtools import *  # noqa: F401,F403  (2026-09-16 職場向け VBA ツール作りの手)
 from vbam_lineage import *  # noqa: F401,F403  (2026-09-17 系譜と閉じたブック: versions・history・list-file・grep-files・export-file)
 from vbam_audit import *  # noqa: F401,F403  (2026-09-17 数式・データ総合診断エンジン)
@@ -1125,6 +1128,11 @@ def build_parser():
     # VBA ターボ・エンジン（2026-12-20）: WebView2 専用・一から設計（クリップボード・一時ファイル・待ち表示ゼロ）
     p = sub.add_parser("turbo-module", help="VBA ターボ基盤（TurboWV2）をブックに入れる・更新する（64bit Excel 専用）")
     p.add_argument("posargs", nargs="*")
+    p = sub.add_parser("turbo-apply", help="直した TurboWV2 を開いているブックへ 1 手で入れる（控え→部品→全体コンパイル→保存→全部の画面を 1 枚の写真に）。窓は出さない")
+    p.add_argument("posargs", nargs="*", help="[ブック名]（省略時はアクティブ）")
+    p.add_argument("--shot-only", action="store_true", help="何も書かず、画面の写真だけ撮る")
+    p.add_argument("--if-turbo", action="store_true", help="TurboWV2 を持つブックだけ（無ければ何もしない・入れない）")
+    p.add_argument("--no-save", action="store_true", help="保存しない")
     p = sub.add_parser("turbo-from-userform", help="UserForm を VBA ターボ（WebView2 専用・開いたまま統一イベント）へ変換する")
     p.add_argument("posargs", nargs="*", help="<フォーム名>")
     p.add_argument("--name", default=None, help="出力名（既定はフォーム名）")
@@ -1142,6 +1150,21 @@ def build_parser():
     p.add_argument("--png", action="store_true", help="変換直後に実窓を描画して写真を撮り、はみ出しを検査する")
     p.add_argument("--test", dest="test_flag", action="store_true", help="変換直後に本物の WebView2 窓で実機テストする")
     p.add_argument("--keep-callers", dest="keep_callers", action="store_true", help="フォームを呼んでいる側（フォーム名.Show など）は書き換えない")
+    p = sub.add_parser("turbo-merge", help="変換済みのブックの標準モジュールを、写しの上で減らす（窓の TB_… を TB_フォーム 1 本に・元の UserForm を外す・--join で人のマクロも）")
+    p.add_argument("posargs", nargs="*", help="[変換済みのブック]（省略は今のブック。保存してある中身を写す）")
+    p.add_argument("--out", dest="out_opt", default=None, help="写しの名前（既定は 元の名前_まとめ）")
+    p.add_argument("--join", default=None, help="人のマクロのモジュールもまとめる: まとめ先=元のモジュール,元のモジュール（何組もあれば ; で区切る）")
+    p.add_argument("--overwrite", action="store_true", help="前に作った写しを作り直す")
+    p.add_argument("--no-png", dest="no_png", action="store_true", help="写真を撮らない")
+    p = sub.add_parser("turbo-book", help="ブック 1 冊の UserForm を、写しの上でまとめて VBA ターボへ変換する（元のブックと使っている Excel には触らない・全部の窓の写真つき）")
+    p.add_argument("--keep-modules", dest="keep_modules", action="store_true", help="窓のモジュールを 1 本にまとめず、元の UserForm も残す")
+    p.add_argument("posargs", nargs="*", help="[元のブック]（省略は今のブック。保存してある中身を写す）")
+    p.add_argument("--out", dest="out_opt", default=None, help="写しの名前（既定は 元の名前_ターボ）")
+    p.add_argument("--theme", default=None, help="見た目のテーマ（standard/compact/calm/dark/modern/blue/wine/green/purple/brown/cream/orange/gray）")
+    p.add_argument("--align", action="store_true", help="同一行・同列の1〜3ptガタつきとボタンサイズ差を自動整列する")
+    p.add_argument("--font-up", dest="font_up", type=float, default=0, help="字を N ポイント大きく見せる")
+    p.add_argument("--overwrite", action="store_true", help="前に作った写しを作り直す")
+    p.add_argument("--no-png", dest="no_png", action="store_true", help="写真を撮らない")
     p = sub.add_parser("turbo-estimate", help="UserForm もブックも変えずに、変換で通らない行・理由・直し方を 1 枚で返す（変換の見積もり）")
     p.add_argument("posargs", nargs="*", help="<フォーム名>")
     p.add_argument("--resident", action="store_true", help="常駐（モードレス）で開く形で見積もる")
@@ -1174,6 +1197,12 @@ def build_parser():
     p.add_argument("--kind", default=None, help="色分けに使う見出し（既定は自動。使わないなら「なし」）")
     p.add_argument("--button", action="store_true", help="表の右上に、カレンダーを開くボタンを置く")
     p.add_argument("--overwrite", action="store_true", help="前に作ったカレンダーを作り直す（控えを取る）")
+    p.add_argument("--png", action="store_true", help="作った直後に実窓を撮影する")
+    p = sub.add_parser("turbo-map", help="秋田県の市町村の表から、色ぬり地図を作る")
+    p.add_argument("posargs", nargs="*", help="[テーブル名|範囲|シート!範囲]（省略は選んでいるセルの表）")
+    p.add_argument("--name", default=None, help="出力名（既定はテーブル名かシート名）")
+    p.add_argument("--button", action="store_true", help="表の右上に、地図を開くボタンを置く")
+    p.add_argument("--overwrite", action="store_true", help="前に作った地図を作り直す（控えを取る）")
     p.add_argument("--png", action="store_true", help="作った直後に実窓を撮影する")
     p = sub.add_parser("turbo-shift", help="シフト表を画面で組む（自動で組むボタンつき）。今ある表を使うか、--people で新しく作る")
     p.add_argument("posargs", nargs="*", help="[シート名|シート!範囲]（省略は今のシート。日付が横・名前が縦の表）")
@@ -1212,6 +1241,10 @@ def build_parser():
     p.add_argument("--align", action="store_true", help="1〜3ptガタつきを自動整列する")
     p.add_argument("--pad", type=int, default=0, help="フォーム外周に呼吸の余白(px)を追加する")
     p.add_argument("--font-up", dest="font_up", type=float, default=0, help="字を N ポイント大きく見せる（部品の大きさは変えない・切れる物だけ入る所まで）")
+    p = sub.add_parser("turbo-look", help="いま開いているターボの窓を、開いたまま文字で読む（読むだけ。--png で写真も）")
+    p.add_argument("--png", action="store_true", help="写真も撮る（色・配置・字切れなど、見た目を確かめるとき）")
+    p.add_argument("--full", action="store_true", help="長い文も切らずに全部返す")
+    p.add_argument("--out", dest="out_opt", default=None, help="写真の保存先（付けると写真も撮る。省略時 _last_turbo_look.png。2 枚目からは _2 が付く）")
     p = sub.add_parser("turbo-shot", help="本物の WebView2 窓を描画・撮影し、はみ出し・DPI 整合を実測検査する")
     p.add_argument("posargs", nargs="*", help="<フォーム名またはマクロ名>")
     p.add_argument("--out", dest="out_opt", default=None, help="画像の保存先（省略時 _last_turbo.png）")
@@ -2423,6 +2456,8 @@ def py_fix_core(edits="", test="", undo=False, root=None, reload_fn=None, run_te
         info.update(ok=False, why="crash")
         res = py_fails.crash_text(e, _os.path.dirname(_os.path.abspath(__file__))) + (
             "\n直しは書いてあります（試験の結果は出ていません。戻すなら py_fix(undo=True)）。" if info.get("wrote") else "\n1 文字も書いていません。")
+    if info.get("ok") and not undo and "vbam_turbo" in str(edits) and "turbo-apply " not in str(res):   # 台本を手で書かせない（2026-12-29）
+        res += '\n[開いているブックへ] 台本を書かない: py_fix(run="vba_manager.py turbo-apply ブック名") の 1 手（控え→部品→全体コンパイル→保存→全部の画面を 1 枚の写真に・数秒）。'
     if len(info) > 1:
         try:
             import vbam_pytools as _vpt
@@ -3003,15 +3038,20 @@ def _raw_command_table():
         "html-form-check":   cmd_html_form_check,
         "html-form-test":    cmd_html_form_test,
         "turbo-module":      cmd_turbo_module,
+        "turbo-apply":       cmd_turbo_apply,
         "turbo-from-userform": cmd_turbo_from_userform,
         "turbo-estimate":    cmd_turbo_estimate,
+        "turbo-book":        cmd_turbo_book,
+        "turbo-merge":       cmd_turbo_merge,
         "turbo-build":       cmd_turbo_build,
         "turbo-from-table":  cmd_turbo_from_table,
         "turbo-analyze":     cmd_turbo_analyze,
         "turbo-calendar":    cmd_turbo_calendar,
+        "turbo-map":         cmd_turbo_map,
         "turbo-shift":       cmd_turbo_shift,
         "turbo-palette":     cmd_turbo_palette,
         "turbo-shot":        cmd_turbo_shot,
+        "turbo-look":        cmd_turbo_look,
         "turbo-test":        cmd_turbo_test,
         "turbo-check":       cmd_turbo_check,
         "create-sample-table": cmd_create_sample_table,

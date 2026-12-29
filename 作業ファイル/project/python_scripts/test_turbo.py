@@ -532,8 +532,11 @@ def _wcag_ratio(hex_fg, hex_bg):
 def test_runtime_v2_improvements_caption_ime_owner_visible_resident_and_no_dir():
     """TurboWV2 2026-12-23a: Dir$撤廃・作成オーナー・__caption/__ime・vbCrLf・常駐即処理・基準高・DWM全色/枠色/角丸・ライブテーマ切替・リサイズ枠"""
     src = wv2.turbo_runtime_source()
-    assert wv2.TURBO_RUNTIME_VERSION == '2026-12-26a'
-    assert wv2.turbo_runtime_version(src) == '2026-12-26a'
+    assert wv2.TURBO_RUNTIME_VERSION == '2026-12-29d'
+    assert wv2.turbo_runtime_version(src) == '2026-12-29d'
+    # 日本語入力は、字を受けている窓（WebView2 の側）へ頼む。自分の窓の外にフォーカスがあるときは触らない
+    assert '受け = GetFocus()' in src and 'IsChild(窓, 受け) = 0 Then Exit Sub' in src
+    assert 'ImmGetDefaultIMEWnd(受け)' in src and 'ImmGetDefaultIMEWnd(窓)' not in src
     assert 'DwmSetWindowAttribute' in src
     assert 'Private Sub タイトルバー色を合わせる(' in src
     assert 'Private Function HEXを色番に(' in src
@@ -671,16 +674,11 @@ def test_themes_wcag_contrast_whiteout_prevention_and_audit_coverage():
     icon_ctls = [
         {'name': 'btnOk', 'type': 'CommandButton', 'caption': '確定', 'left': 10, 'top': 10, 'width': 68, 'height': 24, 'default': True},
         {'name': 'btnDel', 'type': 'CommandButton', 'caption': '削除', 'left': 90, 'top': 10, 'width': 68, 'height': 24},
-        {'name': 'btnNarrow', 'type': 'CommandButton', 'caption': '削除', 'left': 170, 'top': 10, 'width': 24, 'height': 24},
     ]
-    std_ic_html, _, _ = tb.build_turbo_html('アイコン', info, icon_ctls, {}, theme='standard')
-    assert '<svg class="tb-ico"' not in std_ic_html
-    blue_ic_html, _, _ = tb.build_turbo_html('アイコン', info, icon_ctls, {}, theme='blue')
-    assert blue_ic_html.count('<svg class="tb-ico"') == 2
-    assert 'stroke="currentColor"' in blue_ic_html
-    assert 'data-ctl="btnNarrow"' in blue_ic_html
-    narrow_seg = blue_ic_html.split('data-ctl="btnNarrow"')[1].split('</button>')[0]
-    assert '<svg class="tb-ico"' not in narrow_seg
+    for t in ('standard', 'blue'):                       # ボタンに絵は足さない
+        ic_html, _, _ = tb.build_turbo_html('アイコン', info, icon_ctls, {}, theme=t)
+        assert '<svg class="tb-ico"' not in ic_html
+    assert 'spreadCap(el)' in sample_html                 # 2〜4 字のボタンは均等割り
     # ボタンの役割別色分け（default-btn 塗りつぶしや赤色等）が無いこと
     assert 'background: #dc2626' not in tb._TURBO_TINT_CSS
     assert '.tb-btn.default-btn { border: 1.5px solid @ACC@; }' in tb._TURBO_TINT_CSS
@@ -846,7 +844,7 @@ def test_design_polish_7_tools_contrast_scrollbar_cleantext_align_resize_palette
     assert 'ds.titleBg' in dk_html and 'ds.resizable' in dk_html
     assert 'function autoFgContrast(' in dk_html
     assert 'color:#0066cc' not in dk_html  # 暗背景用に自動補正済み
-    assert '<svg class="tb-ico"' in dk_html and 'タブ色' in dk_html
+    assert '<svg class="tb-ico"' not in dk_html and 'タブ色' in dk_html
 
     # 5) turbo-build のリサイズ可能フラグと細身スクロールバー
     mod_html, _, _ = tb.build_turbo_modern_html(tb.sample_turbo_modern_spec(), theme='blue')
@@ -1026,6 +1024,46 @@ End Sub
     assert calls == [f"'dummy.xlsm'!{wv2.TURBO_RUNTIME_NAME}.完全に片付ける"]
 
 
+def test_screen_pages_reads_embedded_screens():
+    """turbo-apply の写真: モジュールに持たせた画面を、窓と同じ形に組み立て直す"""
+    import vbam_turbo_apply as ta
+    code = '\r\n'.join([
+        'Private Function TB_画面_見本() As String',
+        '    Dim 文 As String',
+        '    文 = 文 & "<!DOCTYPE html>" & vbLf & "<head>" & vbLf & "<title>見本</title>" & vbLf',
+        '    文 = 文 & TurboWV2.画面の様式("#d3e2f3", 200, 90)',
+        '    文 = 文 & TurboWV2.画面の色("#d3e2f3", "#4f6d8f", "#8aa6c4", "#b0c8e4", "#1d5fb4", "#0f3b7a", "#dbeafe")',
+        '    文 = 文 & TB_画面の文E1_見本()',
+        '    文 = 文 & TurboWV2.画面の動き()',
+        '    TB_画面_見本 = 文',
+        'End Function',
+        '',
+        'Private Function TB_画面の文E1_見本() As String',
+        '    Dim 文 As String',
+        '    文 = 文 & "</style></head><body data-width=""200"" data-height=""90"" data-clean-text=""1"">" & _',
+        '        vbLf',
+        '    TB_画面の文E1_見本 = 文',
+        'End Function',
+    ])
+    (name, w, h, html), = ta.screen_pages(code)
+    assert (name, w, h) == ('見本', 200, 90)
+    assert 'data-width="200"' in html and 'spreadCap(el)' in html
+    assert '@BG@' not in html and '@W@' not in html and '@F@' not in html
+    assert html.count('window.__turboTitle0="\\u898b\\u672c"') == 1
+
+
+def test_hook_fires_turbo_apply_only_for_plain_requests():
+    """頼みを送った瞬間に撃つのは、表に書いた短い言い方だけ"""
+    import excel_hooks as eh
+    assert eh.fire_args('じゃあもう一度テストしてみてください。何秒かかるか。') == ['turbo-apply', '--if-turbo']
+    assert eh.fire_args('反映して') == ['turbo-apply', '--if-turbo']
+    assert eh.fire_args('画面を見せてください。') == ['turbo-apply', '--if-turbo', '--shot-only']
+    assert eh.fire_args('表を整えて') == ['seiri']
+    assert eh.fire_args('このシートは何？') == ['sheet-info']
+    for p in ('反映しないで', 'なんで反映してるの', '表を整えてと言ったら走る形にして', '反映して' + 'あ' * 80, ''):
+        assert eh.fire_args(p) == []
+
+
 def test_warm_window_keeps_no_callback_into_vba():
     """隠して温めておく窓に VBA への呼び戻し口を残さない（残すと、ブックを閉じた後に Excel ごと落ちる・2026-12-23）"""
     src = wv2.turbo_runtime_source().replace('\r\n', '\n')
@@ -1079,6 +1117,191 @@ def test_ensure_close_hook_adds_once_and_keeps_existing_code():
     wb, cm = _book_with_code("' TurboWV2.完全に片付ける は使わない")
     assert tb.ensure_close_hook(wb) == 'added'
 
+
+def _build(form, ctls, code, **info):
+    return tb.build_turbo_module(f'TB_{form}', f'{form}をターボで開く', f'{form}のターボ窓口', 'x.html', form,
+                                 {'caption': form, 'inside_width': 307, 'inside_height': 94, **info}, ctls, code)
+
+
+def test_sendkeys_and_form_tag_need_no_handwork():
+    """SendKeys 頼みの日本語入力・カーソル位置、マウスを乗せると印が入る欄、フォームの Tag が、手直しなしで通る（2026-12-29）"""
+    ctls = [{'name': 'TextBox1', 'type': 'TextBox', 'left': 12, 'top': 12, 'width': 200, 'height': 24, 'tab_index': 0, 'ime_mode': 0},
+            {'name': '実行', 'type': 'CommandButton', 'caption': '実行', 'left': 12, 'top': 50, 'width': 80, 'height': 24, 'tab_index': 1}]
+    code = '''Private Sub UserForm_Activate()
+If IMEStatus = vbIMEModeOff Then SendKeys "{kanji}"
+名前.TextBox1.SetFocus
+SendKeys "{HOME}"
+End Sub
+Private Sub TextBox1_MouseMove(ByVal Button As Integer, ByVal Shift As Integer, ByVal X As Single, ByVal Y As Single)
+TextBox1.SetFocus
+If IMEStatus = vbIMEModeOff Then
+SendKeys "{kanji}"
+End If
+End Sub
+Private Sub 実行_Click()
+If IMEStatus = vbIMEModeOff Then SendKeys "{kanji}"
+If Me.Tag = "" Then Me.Tag = "run"
+SendKeys "{F2}"
+Me.Hide
+End Sub'''
+    src, meta, out, _ = _build('名前', ctls, code, tag='初め')
+    assert '{kanji}' not in src and '{HOME}' not in src and 'SendKeys "{F2}"' in src
+    assert 'TB_選ぶ範囲 TB_状, "TextBox1", "SelStart", 0' in src and 'TB_選ぶ範囲 TB_状, "TextBox1", "SelLength", 0' in src
+    assert 'TB_状.差分("__ime") = "on"' in src and 'TB_状.性質("__tag") = CStr("run")' in src
+    assert 'TB_性質読む(TB_状, "__tag") = ""' in src and '.性質("__tag") = "初め"' in src
+    screen = tb._screen_info(out)
+    assert '"ime":{"TextBox1":"on"}' in screen and '"hover":["TextBox1"]' in screen
+    assert not (meta.get('__form__', {}).get('lost') or meta.get('__form__', {}).get('left'))
+
+
+def test_filter_window_gets_the_search_shape_and_stays_on_its_sheet():
+    """打った字でシートを絞るだけの窓は、検 索・終了・一言の型になり、開いたときのシートだけを絞る"""
+    ctls = [{'name': 'TextBox1', 'type': 'TextBox', 'left': 12, 'top': 12, 'width': 276, 'height': 25, 'tab_index': 0},
+            {'name': '終了', 'type': 'CommandButton', 'caption': '終　　了', 'left': 102, 'top': 54, 'width': 102, 'height': 30, 'tab_index': 1}]
+    code = 'Private Sub TextBox1_Change()\nActiveSheet.Range("B1:F9").AutoFilter Field:=1, Criteria1:="=*" & TextBox1.Value & "*"\nEnd Sub\nPrivate Sub 終了_Click()\nUnload Me\nEnd Sub'
+    src, _, out, _ = _build('検索', ctls, code)
+    go, end = (next(c for c in out if c['name'] == n) for n in ('TB検索', '終了'))
+    assert 0 <= go['left'] and go['left'] + go['width'] < end['left'] and end['left'] + end['width'] <= 307
+    assert any(c['caption'] == '※　入力確定で検索' for c in out if c['type'] == 'Label')
+    assert 'Set TB_相手 = ActiveSheet' in src and 'TurboWV2.相手へ戻る(TB_相手)' in src and 'Sub TB検索_Click()' in src
+    # 一覧を持つ窓・ほかの仕事をするボタンのある窓には足さない
+    src2, _, out2, _ = _build('検索', ctls, code.replace('Unload Me', 'Range("A1").Clear'))
+    assert len(out2) == 2 and 'TB検索' not in src2
+
+
+def test_callers_hide_engine_modules_and_open_filter_windows_modeless():
+    """マクロの一覧を作る手続きに道具のモジュールを並べない。シートを絞る窓を開いて終わる手続きはモードレスで開く"""
+    vbc = 'ActiveWorkbook.VBProject.VBComponents'
+    code = (f'Sub 一覧()\r\n    For i = 1 To {vbc}.Count\r\n        With {vbc}(i).CodeModule\r\n            p = .ProcOfLine(1, 0)\r\n        End With\r\n    Next i\r\nEnd Sub\r\n'
+            f'Sub 書き出し()\r\n    With wb.VBProject\r\n        For Each c In .VBComponents\r\n            c.Export "x"\r\n        Next\r\n    End With\r\nEnd Sub\r\n'
+            'Sub 開く()\r\n    名前入力フォーム.Tag = "a"\r\n    名前入力フォーム.Show\r\nEnd Sub\r\n'
+            'Sub 待つ()\r\n    名前入力フォーム.Show\r\n    If 名前入力フォーム.Tag <> "run" Then Exit Sub\r\nEnd Sub\r\n')
+    new, _, left = tb.translate_outside_callers(code, _child_info(filter=True))
+    m = 'TB_名前入力フォーム.'
+    for want in (f'For i = 1 To TurboWV2.人の部品({vbc}).Count', f'With TurboWV2.人の部品({vbc})(i).CodeModule', 'For Each c In .VBComponents\r\n',
+                 f'{m}TB_部品へ書く "", "Tag", "a"\r\n    {m}TB_開く True\r\n', f'{m}TB_開く False\r\n    If {m}TB_部品から読む("", "Tag") <> "run" Then'):
+        assert want in new, want
+    assert not left and tb.translate_outside_callers(new, _child_info(filter=True))[0] == new
+
+
+def test_watch_reservation_has_a_deadline_so_a_closed_book_stays_closed():
+    """見張りの予約に期限が付き、閉じる途中は期限が切れるまで待つ（取り消しが効かず、Excel がブックを開き直していた）"""
+    src = wv2.turbo_runtime_source()
+    assert '常駐を見張る", m常駐時刻 + TimeSerial(0, 0, 2)' in src
+    wipe = src.split('Public Sub 完全に片付ける()')[1].split('End Sub')[0]
+    assert '予約を取り消す CDbl(m常駐時刻)' in wipe
+    assert '閉じた常駐を下ろす' in src.split('Private Function 空いた槽(')[1].split('End Function')[0]
+
+
+def test_no_top_level_name_is_defined_twice():
+    """後から足した同じ名前の表が、前の表を黙って上書きしない（_NAV_KEYS で起きた・2026-12-29）"""
+    import ast
+    for f in ('vbam_turbo.py', 'vbam_turbo_wv2.py', 'vbam_turbo_book.py', 'vbam_turbo_merge.py'):
+        names = []
+        for n in ast.parse((Path(tb.__file__).parent / f).read_text(encoding='utf-8')).body:
+            names += [n.name] if hasattr(n, 'name') else [t.id for t in getattr(n, 'targets', []) if isinstance(t, ast.Name)]
+        assert sorted({x for x in names if names.count(x) > 1}) == [], f
+
+def test_turbo_book_reports_only_what_needs_a_hand():
+    from vbam_turbo_book import leftovers
+    text = ('全体コンパイル: PASS\n手で直す所 (2 件): 親: 子.Show（UserForm の中の呼び出し）／M.a: 子.Foo = 1\n'
+            '動かないイベント (1 本・画面につなぐ先が無い): x_Scroll\nHTML の窓に当たる物が無く、動かない行 (1 本):\n  - a: b\nマクロ: x')
+    assert leftovers(text) == ['手で直す所: M.a: 子.Foo = 1', '動かないイベント (1 本・画面につなぐ先が無い): x_Scroll', 'HTML の窓に当たる物が無く、動かない行 (1 本):', '  - a: b']
+    assert leftovers('手で直す所 (1 件): 親: 子.Show（UserForm の中の呼び出し）') == []
+
+
+def _merge_two(a, b, new='TB_フォーム', names=('TB_検索フォーム', 'TB_パス'), tags=None, outside=()):
+    from vbam_turbo_merge import merge_sources
+    return merge_sources([(names[0], a.split('\n')), (names[1], b.split('\n'))], new, tags, outside)
+
+
+def test_merge_splits_same_names_and_keeps_strings_and_members():
+    """窓のモジュールを 1 本に: 同じ名前は後ろにフォーム名・文字とコメントと .メンバー と 名前:= は変えない・API の宣言は 1 つだけ残る名に"""
+    a = ('Private TB_状 As TB_状型\nPrivate Type 点\n    TB_状 As Long\n    先 As 点二\nEnd Type\nPrivate Type 点二\n    x As Long\nEnd Type\n\n'
+         'Public Sub 検索をターボで開く()\n    TB_開く True\nEnd Sub\n\nPublic Sub TB_開く(ByVal 常駐 As Boolean)\n    Dim p As 点\n    p.TB_状 = 1: 頼む TB_状:=1    \' TB_状 のこと\n    If "TB_状" = "" Then 終了_Click\nEnd Sub\n\n'
+         "' 閉じる\nPrivate Sub 終了_Click()\n    x.Run \"'本'!TB_検索フォーム.検索のターボ窓口\"\nEnd Sub")
+    b = 'Private TB_状 As TB_状型\n\nPublic Sub TB_開く(ByVal 常駐 As Boolean)\n    TB_検索フォーム.TB_開く 常駐\nEnd Sub\n\nPrivate Sub 終了_Click()\nEnd Sub'
+    lines, ren, info, _ = _merge_two(a, b, tags={'TB_検索フォーム': '検索', 'TB_パス': 'パス'})
+    text = '\n'.join(lines)
+    assert 'Private TB_状_検索 As TB_状型' in text and 'Private TB_状_パス As TB_状型' in text
+    assert '    TB_状 As Long' in text                                   # 型の中の名前はそのまま
+    assert "    p.TB_状 = 1: 頼む TB_状:=1    ' TB_状 のこと" in text
+    assert 'If "TB_状" = "" Then 終了_Click_検索' in text
+    assert 'Public Sub 検索をターボで開く()' in text                    # 1 つしか無い外向きの名前は変えない
+    assert text.index("' 閉じる") > text.index('TB_開く_検索(')          # 手続きの上のコメントは付いて行く
+    from vbam_turbo_merge import follow
+    moves = {m.lower(): ('TB_フォーム', ren[m], info[m]['names']) for m in ren}
+    assert follow('    TB_検索フォーム.TB_開く 常駐', moves) == '    TB_フォーム.TB_開く_検索 常駐'
+    assert follow('Run "TB_検索フォーム.検索をターボで開く", "TB_検索フォーム.xlsx"', moves) == 'Run "TB_フォーム.検索をターボで開く", "TB_検索フォーム.xlsx"'
+    assert follow("\"'本'!TB_パス.終了_Click\"", moves) == "\"'本'!TB_フォーム.終了_Click_パス\""
+
+
+def test_merge_of_human_modules_keeps_macro_names_and_undeclared_variables():
+    """人のマクロをまとめる: マクロの名前と並びは変えず、宣言していない変数が隣の Private につながらない。ショートカットの行も残る"""
+    import pytest
+    a = 'Option Base 1\nDim cnt As Long, D1() As Variant\n\nSub 甲()\n    cnt = 1\nEnd Sub'
+    b = ('Public 押した As Boolean\n\nSub 乙()\nAttribute 乙.VB_ProcData.VB_Invoke_Func = "M\\n14"\n    ReDim D1(0 To 3)\n    cnt = 0\nEnd Sub\n\n'
+         'Sub 丙(ByVal cnt As Long)\n    Dim D1 As Long\n    D1 = cnt\nEnd Sub')
+    names = ('主', '副')
+    lines, ren, _, notes = _merge_two(a, b, '主', names)
+    text = '\n'.join(lines)
+    assert ren == {'主': {}, '副': {}} and notes == [] and text.startswith('Option Base 1\nDim cnt')
+    assert 'Attribute 乙.VB_ProcData.VB_Invoke_Func = "M\\n14"\n    Dim cnt\n    Dim D1()\n    ReDim D1(0 To 3)' in text
+    assert text.count('Dim cnt') == 2 and [ln.split('(')[0] for ln in lines if ln.startswith('Sub ')] == ['Sub 甲', 'Sub 乙', 'Sub 丙']
+    with pytest.raises(ValueError, match='Option Base'):
+        _merge_two(a, b.replace('0 To 3', '3'), '主', names)
+    # 同じ語が、ほかのモジュールの Public にもあるなら、Private の方の名前を変える
+    assert _merge_two(a, b, '主', names, outside={'cnt'})[1]['主'] == {'cnt': 'cnt_主'}
+
+
+def test_parse_join():
+    import pytest
+    from vbam_turbo_book import parse_join
+    assert parse_join('主=副,主, 三 ; 四=五') == [('主', ['副', '三']), ('四', ['五'])] and parse_join(None) == []
+    with pytest.raises(ValueError):
+        parse_join('主')
+
+
+def test_turbo_items_text_groups_rows_and_marks_state():
+    def it(kind, name, y, value='', on=None, off=False, enabled=True):
+        return {'type': kind, 'name': name, 'value': value, 'rect': (0, y, 50, 20), 'off': off, 'on': on, 'enabled': enabled}
+    text = tb._turbo_items_text([
+        it(26, 'まとまり', 0), it(4, '名前で絞る', 0, 'ターボ'), it(3, '並べ順', 2, '新しい順'), it(20, '', 0),
+        it(0, '開く', 40), it(20, '開く', 40), it(0, '消す', 41, enabled=False),
+        it(2, '残す', 80, on=True), it(13, '別', 120, on=False), it(4, '', 160),
+        it(20, '下の行', 900, off=True), it(20, 'あ' * 30, 200)], max_len=14)
+    assert text.split('\n') == [
+        '名前で絞る＝ターボ　並べ順＝新しい順', '[開く]　[消す]（使えない）', '☑残す', '☐別',
+        '（名前の無い欄）＝（空）', '下の行　（画面の外）', 'あ' * 14 + '…（ほか 16 字。--full で全部）']
+
+
+def test_turbo_items_text_keeps_footer_off_a_long_text():
+    def it(name, y, h):
+        return {'type': 20, 'name': name, 'value': '', 'rect': (0, y, 50, h), 'off': False, 'on': None, 'enabled': True}
+    assert tb._turbo_items_text([it('一行目\n二行目', 0, 900), it('Esc', 500, 20), it('閉じる', 500, 20)]) == '一行目\n二行目\nEsc　閉じる'
+
+
+def test_turbo_look_reads_text_and_shoots_only_when_asked(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+    shots = []
+    monkeypatch.setattr(tb, 'get_workbook', lambda *a, **k: (_ for _ in ()).throw(AssertionError('Excel に聞いた')))
+    monkeypatch.setattr(tb, '_capture_hwnd_png', lambda h, p: (shots.append((h, p)) or True, (800, 600)))
+    monkeypatch.setattr(tb, '_read_turbo_items', lambda h: [
+        {'type': 20, 'name': f'中身{h}', 'value': '', 'rect': (0, 0, 9, 9), 'off': False, 'on': None, 'enabled': True}])
+    monkeypatch.setattr(tb, '_list_turbo_windows', lambda: [(11, '前の窓', False), (12, '後ろの窓', False)])
+    assert tb.cmd_turbo_look(SimpleNamespace(out_opt=None, png=False, full=False)) is True
+    said = capsys.readouterr().out
+    assert '前の窓' in said and '中身11' in said and '中身12' in said and not shots
+    out = str(tmp_path / 'a.png')
+    assert tb.cmd_turbo_look(SimpleNamespace(out_opt=out, png=True, full=False)) is True
+    assert shots == [(11, out), (12, str(tmp_path / 'a_2.png'))]
+    capsys.readouterr()
+    monkeypatch.setattr(tb, '_list_turbo_windows', lambda: [(13, '小さい窓', True)])
+    assert tb.cmd_turbo_look(SimpleNamespace(out_opt=None, png=True, full=False)) is False
+    assert len(shots) == 2 and '最小化' in capsys.readouterr().out
+    monkeypatch.setattr(tb, '_list_turbo_windows', lambda: [])
+    assert tb.cmd_turbo_look(SimpleNamespace(out_opt=None)) is False
+    assert 'ありません' in capsys.readouterr().out
 
 def test_combobox_popup_font_size_and_empty_row_guard():
     """ComboBoxドロップダウンの文字サイズ継承・最小15px確保・空文字行潰れ防止・幅確保を検証"""
@@ -1592,7 +1815,8 @@ def test_esc_in_the_window_never_breaks_the_macro():
     sweep = body('覚えを消す受け手')
     assert 'AddressOf' not in sweep and '"GetAsyncKeyState"' in sweep and '物 = 所 + TB_VK_ESCAPE' in sweep
     assert 'TB_VT_WV2_ADD_MSG, m消し手' in body('受け口をつなぐ')
-    assert "if (e.key === 'Escape') { esc = performance.now(); wipe(); }" in tb._TURBO_BAND
+    # 日本語の変換中の Esc（key が 'Process'）でも片付ける
+    assert "if (e.key === 'Escape' || e.code === 'Escape') { esc = performance.now(); wipe(); }" in tb._TURBO_BAND
     assert 'await quiet(); await H.tbxl.OnTime(' in tb._TURBO_BAND
     assert '表(1) = GetProcAddress(GetModuleHandleW(StrPtr("user32.dll")), "GetAsyncKeyState")' in body('取っ手作成')
     # Excel から VBA に入る口は、どれも最初に中断を止める
@@ -1603,6 +1827,28 @@ def test_esc_in_the_window_never_breaks_the_macro():
     need = body('見張りが要るか')
     assert 'If m試し中 Or m枠(槽).閉じた Then Exit Function' in need and '見せた' not in need
     assert 'If Not 見張りが要るか() Then Exit Sub' in body('常駐の見張りを掛ける')
+
+
+def test_window_that_asked_survives_losing_vba_variables():
+    """コードを書き換えて VBA の変数がまとめて消えても、引き継ぎを頼んだ窓は閉じずに続く（2026-12-29c）"""
+    src = wv2.turbo_runtime_source().replace('\r', '')
+    def body(name):
+        i = re.search(r'(?m)^(?:Public|Private) (?:Sub|Function) ' + name + r'\(', src).start()
+        return src[i:re.compile(r'(?m)^End (?:Sub|Function)').search(src, i).end()]
+    wake = body('常駐を即さばく')
+    assert wake.index('窓を引き継ぐ') < wake.index('迷子の窓を閉じる') and wake.index('常駐の中身をさばく') < wake.index('引き継ぎを控える')
+    assert '引き継ぎを控える' in body('常駐を見張る')
+    # 頼んだ窓だけ。開くたびに外れる
+    assert 'If m枠(槽).引き継ぐ And' in body('引き継ぎを控える') and '.引き継ぐ = False' in body('フォームを回す')
+    # 窓を壊す・温めておくどの道でも、先に控えを外す（番地だけが窓に残らない）
+    for name, after in (('枠を片付ける', 'DestroyWindow'), ('迷子の窓を閉じる', 'DestroyWindow'), ('受け口を外す', '便りの口を外す 槽')):
+        assert body(name).index('控えを外す') < body(name).index(after)
+    # 枠の値は、入れ物（皿・書き）と、開く間・さばく間だけ使う物のほかは全部写す
+    fields = set(re.findall(r'(?m)^    (\S+) As ', src[src.index('Private Type TB_窓枠'):src.index('End Type', src.index('Private Type TB_窓枠'))]))
+    copied = set(re.findall(r', \.(\w+)(?:\.\w+)?, 戻す', body('枠を写す')))
+    assert fields - copied == {'皿', '書き', '操作の戻り', '操作の誤り', '閉じた', '初期JSON', '追送', '今の操作', '止め主'}
+    ptrs = set(re.findall(r'(?m)^    (\S+) As LongPtr', src[src.index('Private Type TB_窓枠'):src.index('End Type', src.index('Private Type TB_窓枠'))]))
+    assert ptrs <= set(re.findall(r'番地を写す 控え, "\w+", \.(\w+), 戻す', body('枠を写す')))    # 番地をそのまま辞書に入れると実行時エラー 458
 
 
 def test_window_and_screen_never_call_into_vba():
@@ -1695,6 +1941,8 @@ End Sub
     assert '"__keyctl") = "lst"' not in vba
     assert 'txtDate_Exit 止め\r\n            If 止め Then TB_状.差分("__stay") = "txtDate"\r\n' in vba
     assert 'If 止め Then TB_状.差分("__stay") = "txtDate": TB_状.差分("__redo") = "1"' in vba
+    # 既定のボタンが無い窓で、一覧の Enter を画面が止めると KeyPress が起きない（マクロフォームの Enter が効かなかった）
+    assert "return on.dataset.kind !== 'CommandButton' && (isType(on) || !on.dataset.keypress);" in html
     assert 'function putKey(' in html and 'function stayAt(' in html and "addEventListener('blur', () => sendEvent(" not in html
     # 同じ操作から出た後の出来事（ボタンの Click など）は VBA が捨てる
     src = wv2.turbo_runtime_source()
@@ -2205,13 +2453,17 @@ def test_tone_table_and_picker_are_in_the_runtime():
 
 
 def test_no_busy_ring_while_opening():
-    """開く間だけ矢印にし、窓が出たら（出せなかったときも）元の形へ戻す"""
+    """開いてから閉じるまで矢印のままにし、閉じたら（出せなかったときも）元の形へ戻す"""
     src = wv2.turbo_runtime_source()
     run = src[src.index('Public Function フォームを実行('):]; run = run[:run.index('End Function')]
     assert run.index('くるくるを止める') < run.index('フォームを回す(') < run.index('くるくるを戻す')
     show = src[src.index('Private Sub 窓を見せる('):]
-    assert 'くるくるを戻す' in show[:show.index('End Sub')]
-    assert src.count('Application.Cursor = 1 ') == 1 and src.count('Application.Cursor = m前の矢印') == 1
+    assert 'くるくるを戻す' not in show[:show.index('End Sub')]
+    down = src[src.index('Private Sub 常駐を下ろす('):]
+    assert 'くるくるを戻す' in down[:down.index('End Sub')]
+    back = src[src.index('Public Function くるくるを戻す('):]; back = back[:back.index('End Function')]
+    assert back.index('And Not m枠(槽).閉じた Then Exit Function') < back.index('Application.Cursor = m前の矢印') < back.rindex('SetCursor')
+    assert src.count('Application.Cursor = 1 ') == 2 and src.count('Application.Cursor = m前の矢印') == 1
 
 
 def test_font_up_only_changes_how_it_looks():
@@ -2287,6 +2539,12 @@ def test_screen_info_keeps_tab_order_and_js_skips_unfocusable():
     assert info['tab'] == ['txt', 'lst', 'mp', 'b1', 'b2']
     assert 'if (focusCtl(el, !first)) return true;' in tb._TURBO_JS
     assert "!(e.ctrlKey && e.target?.tagName === 'INPUT'" in tb._TURBO_JS
+
+
+def test_arrow_keys_move_between_buttons():
+    """ボタンの上の矢印キーは、その向きのボタンへ印を移す（無ければ順番の前後へ）"""
+    assert 'arrowBtn(on, e.keyCode)' in tb._TURBO_JS
+    assert 'if (best) focusCtl(best, true); else step(d, on);' in tb._TURBO_JS
 
 
 def test_window_place_is_remembered_per_form():

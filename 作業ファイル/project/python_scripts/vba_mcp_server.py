@@ -17,6 +17,7 @@ get_workbook 側の生存確認＋自動再接続に任せる。
 import atexit
 import gc
 import io
+import re
 import os
 import queue
 import sys
@@ -892,9 +893,9 @@ def vba(command: str) -> str:
       "format-range B2:N2 --merge --bold --bg #1F4E79 --color #FFFFFF" / "fill D6:D17" /
       cond-format A6:D17 --formula "=$B6<$C6" --bg #FFC7CE（式の中の " は "" と重ねる）
     10 手を超える組み立ては一手ずつ撃たず VBA 1 本に: "add-module Module1 -y" → set_procedure_code(全文)
-      → "add-procedure Module1 -y" → "compile" → "run-macro 名前"。直すのは replace_procedure / patch_procedure。
-    マクロの直し: 長いプロシージャは丸ごと取らず get_procedure(around="語")（--lines 40-80 も）→ patch_procedure →
-      "compile" と "run-macro 名前" を同じ返事に。名前の定義・使う所・呼び元は "grep 名前 --where" 1 回。
+      → "add-procedure Module1 -y" → "compile" → "run-macro 名前"。
+    マクロの直し: vba_inspect(全部) 1 回 → vba_fix(edits 全部) 1 回（コンパイル込み・外れたら戻る）で終える。
+      前後に get・compile・写しの試験を足さない。名前の定義・使う所・呼び元は "grep 名前 --where" 1 回。
       閉じたブックや書き出した .bas の中は台本を書かず "grep-files 語 パス"・"get-file パス 名前"（list-file も）。
       当たったブックは返事の頭の「対象:」（list-open は要らない）。確かめは "gate --changed"、register-addin は最後に 1 回。
     表示中のフォームは人に頼まず "close-form" で閉じてから直す。確認を出すコマンドは -y を付ける。長い手（checkup・gate・rehearse 等）は行末 "--bg" で job id
@@ -923,7 +924,6 @@ def vba_help(command: str = "") -> str:
     return _submit(f"{command} --help" if command else "--help")
 
 
-@tool()
 def get_procedure(name: str = "", module: str = "", procedure: str = "", proc: str = "",
                   around: str = "", lines: str = "") -> str:
     """プロシージャのコードを取得して返す（_last_proc.vba には全文が保存される）。
@@ -975,7 +975,16 @@ def set_procedure_code(code: str) -> str:
     return f"_last_proc.vba に {n} 行を書き込みました。replace_procedure で適用できます。"
 
 
-@tool()
+def _quote(s):
+    """コマンドの 1 語として渡す（空白や日本語の道でも切れない）。"""
+    return '"' + str(s).replace('"', '') + '"'
+
+
+def _HERE_TMP():
+    import tempfile
+    return tempfile.gettempdir()
+
+
 def replace_procedure(module: str = "", code: str = "") -> str:
     """プロシージャを置換する（自動バックアップ・差分表示つき）。
 
@@ -989,7 +998,6 @@ def replace_procedure(module: str = "", code: str = "") -> str:
     return _submit(cmd)
 
 
-@tool()
 def patch_procedure(name: str = "", target: str = "", replacement: str = "", module: str = "", procedure: str = "", proc: str = "", old: str = "", new: str = "") -> str:
     """プロシージャ内の指定コードをピンポイントで置換する（差分置換・自動バックアップ・Attribute保持）。
     name: プロシージャ名（例: "印刷実行"）
@@ -1017,6 +1025,77 @@ def patch_procedure(name: str = "", target: str = "", replacement: str = "", mod
     if module:
         cmd += f' --module "{module}"'
     return _submit(cmd)
+
+
+@tool()
+def vba_inspect(targets: list | str) -> str:
+    """読むマクロを全部並べて 1 回で取る（直すのは vba_fix 1 回。get_procedure を 1 本ずつ撃たない）。
+
+    targets=["マクロ名", "モジュール.マクロ名", "マクロ名@語"]。@語 は語のある前後だけ。
+    """
+    if isinstance(targets, str):
+        targets = [targets]
+    out = []
+    for t in targets:
+        name, _, word = str(t).partition("@")
+        line = f"get {_quote(name.strip())}" + (f" --around {_quote(word.strip())}" if word.strip() else "")
+        out.append(f"■ {t}\n" + _submit(line))
+    return "\n\n".join(out)
+
+
+@tool()
+def vba_fix(edits: list, run: str = "") -> str:
+    """マクロの直しを全部並べて 1 回で当てる（コンパイルまで。前後に get・compile・写しの試験を足さない）。
+
+    edits=[{"proc": "マクロ名", "module": "省略可", "old": "今の行", "new": "直した行"},
+           {"proc": "マクロ名", "code": "Sub … End Sub の全文"}]
+    直すのは変える行だけ（old/new）。code は過半を書き直すときだけ。
+    1 本でも当たらない・コンパイルが通らないときは、触ったモジュールを直す前に戻して何も残さない。
+    run="マクロ名" は使う人に動かして確かめてと頼まれたときだけ。
+    """
+    if not edits:
+        return "エラー: edits が空です。例: vba_fix(edits=[{'proc':'名前','old':'前','new':'後'}])"
+    saved = []                                   # (モジュール, 直す前の全文)
+    tmp = os.path.join(_HERE_TMP(), f"_vba_fix_before_{os.getpid()}.vba")
+
+    def undo():
+        # プロシージャ単位で戻す（モジュールを入れ直すと並びが変わる）
+        for mod, before in reversed(saved):
+            _write_last_proc(before)
+            _run(f"replace-procedure --module {_quote(mod)} -y")
+        return f"\n直す前に戻しました（{len(saved)} 本）。" if saved else ""
+
+    done = []
+    for i, e in enumerate(edits, 1):
+        name, code, old = e.get("proc", ""), e.get("code", ""), e.get("old", "")
+        if not name or not (code or old):
+            return f"エラー: {i} 本目に proc と old/new（か code）がありません。何も残していません。" + undo()
+        module = e.get("module", "")
+        ok, _out, err = _run(f"get {_quote(module) + ' ' if module else ''}{_quote(name)} --out {_quote(tmp)}")
+        if not ok:
+            return f"{i} 本目（{name}）が読めません。\n{err or _out}" + undo()
+        with open(tmp, encoding="utf-8") as f:
+            before = f.read()
+        if code:
+            _write_last_proc(code)
+            line = "replace-procedure" + (f" --module {_quote(module)}" if module else "") + " -y"
+            res = _submit(line)
+        else:
+            res = patch_procedure(name=name, old=old, new=e.get("new", ""), module=module)
+        if "コマンドは失敗しました" in res or "置換完了" not in res:
+            return f"{i} 本目（{name}）が当たりません。\n{res}" + undo()
+        m = re.search(r"置換完了: \[([^\]]+)\]", res)
+        saved.append((m.group(1) if m else module, before))
+        done.append(f"{m.group(1) if m else module}.{name}")
+
+    ok, out, err = _run("compile")
+    comp = _format_result("compile", ok, out, err)
+    if not ok:
+        return "コンパイルが通りません。\n" + comp + undo()
+    text = f"直しました（{len(done)} 本・コンパイル済み）: " + "、".join(done)
+    if run:
+        text += "\n" + _submit(f"run-macro {_quote(run)} --auto-dialog")
+    return text
 
 
 @tool()

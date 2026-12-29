@@ -1,4 +1,5 @@
-分析画面・カレンダー・シフト表で使っている部品（どれも手を加えていません）
+分析画面・カレンダー・シフト表・地図で使っている部品（どれも手を加えていません）
+地図の市町村の形（akita_map.js）は、国土数値情報（行政区域データ・令和7年）（国土交通省）を加工して作成（CC BY 4.0）。
 
 1. Apache ECharts 6.1.0（echarts.min.js） Apache License 2.0
    https://echarts.apache.org/

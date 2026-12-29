@@ -17,6 +17,7 @@ WebView2（TurboWV2 ランタイム: postMessage + ExecuteScript メモリ直結
   turbo-from-userform <フォーム名>      UserForm を VBA ターボ（HTML + TB_<名前> モジュール）へ変換する
   turbo-estimate <フォーム名>           何も書かずに、変換で通らない行・理由・直し方を 1 枚で返す（変換と同じ道を通る）
   turbo-shot <フォーム名|マクロ名>      本物の WebView2 ネイティブ窓を描画・撮影し、はみ出し・DPI整合を実測検査する
+  turbo-look [--png] [--full]           いま開いているターボの窓を、開いたまま文字で読む（読むだけ・何枚でも。--png で写真も）
   turbo-test <マクロ名>                 本物の WebView2 窓で実機テスト（CDP 操作・2回目再利用速度・クリップボード保護検証）
   turbo-check <フォーム名>              変換 → 全体コンパイル → 実窓撮影・はみ出し検査 → 実機動作・再利用速度検証を一括実行
 """
@@ -49,6 +50,7 @@ from vbam_turbo_wv2 import TURBO_RUNTIME_NAME, TURBO_RUNTIME_VERSION, turbo_runt
 
 PT_TO_PX = 4.0 / 3.0
 TURBO_SHOT_FILE = os.path.join(SCRIPT_DIR, '_last_turbo.png')
+TURBO_LOOK_FILE = os.path.join(SCRIPT_DIR, '_last_turbo_look.png')
 
 _SYS_COLORS = {
     0x00: '#c8c8c8', 0x01: '#000000', 0x02: '#99b4d1', 0x03: '#bfcddb',
@@ -1341,7 +1343,7 @@ _TURBO_TINT_CSS = '''
   .tb-btn:active:not(:disabled) { background: @TAB@; box-shadow: inset 0 1px 2px rgba(15,23,42,0.14); }
   .tb-btn.default-btn { border: 1.5px solid @ACC@; }
   .tb-btn.tb-tgl[aria-pressed="true"]:not([data-dyn-bg="1"]) { background: @ACC@; border-color: @DARK@; color: #fff; box-shadow: inset 0 1px 2px rgba(0,0,0,0.22); }
-  .tb-ico { width: 12px; height: 12px; flex: 0 0 auto; display: inline-block; vertical-align: middle; opacity: 0.82; }
+  .tb-ico { display: none; }
   .tb-btn-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tb-lb {
     border: 1px solid @LINE@; border-radius: 6px; background: #fff; color: #0f172a;
@@ -1416,7 +1418,7 @@ _TURBO_THEMES = {
   .tb-btn:active:not(:disabled) { background: #dbeafe; }
   .tb-btn.default-btn { border: 1.5px solid #1d4ed8; background: #f8fafc; color: #0f172a; font-weight: 700; }
   .tb-btn.tb-tgl[aria-pressed="true"]:not([data-dyn-bg="1"]) { background: #1d4ed8; border-color: #1e3a8a; color: #fff; }
-  .tb-ico { width: 11px; height: 11px; flex: 0 0 auto; display: inline-block; vertical-align: middle; opacity: 0.82; }
+  .tb-ico { display: none; }
   .tb-btn-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tb-cmb-pop { border-color: #9ca3af; border-radius: 4px; background: #fff; color: #0f172a; padding: 3px; max-height: 260px; }
   .tb-cmb-opt { border-radius: 3px; padding: 4px 8px; line-height: 1.4; min-height: 1.85em; display: flex; align-items: center; }
@@ -1478,7 +1480,7 @@ _TURBO_THEMES = {
   .tb-btn:active:not(:disabled) { background: #1e293b; box-shadow: inset 0 1px 2px rgba(0,0,0,0.45); }
   .tb-btn.default-btn { border: 1.5px solid #38bdf8; background: #2b3648; color: #f8fafc; font-weight: 700; }
   .tb-btn.tb-tgl[aria-pressed="true"]:not([data-dyn-bg="1"]) { background: #38bdf8; border-color: #7dd3fc; color: #06202e; }
-  .tb-ico { width: 12px; height: 12px; flex: 0 0 auto; display: inline-block; vertical-align: middle; opacity: 0.9; }
+  .tb-ico { display: none; }
   .tb-btn-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tb-lb {
     border: 1px solid #475569; border-radius: 6px; background: #0f172a; color: #f8fafc; padding: 3px;
@@ -1530,20 +1532,6 @@ _BTN_SVG_PATHS = {
     'refresh': '<path d="M12.6 8a4.6 4.6 0 1 1-1.2-3.1M12.6 2.8v2.6H10"/>',
 }
 
-_BTN_ICON_RULES = (
-    (('検索', '絞込'), 'search'),
-    (('追加', '新規'), 'add'),
-    (('削除',), 'delete'),
-    (('編集', '変更'), 'edit'),
-    (('コピー', '複製'), 'copy'),
-    (('確定', '実行', '決定', 'OK'), 'ok'),
-    (('保存', '書出'), 'save'),
-    (('終了', '閉じる', 'キャンセル'), 'close'),
-    (('次へ',), 'next'),
-    (('前へ',), 'prev'),
-    (('タブ色', '色'), 'color'),
-    (('更新', '再読込'), 'refresh'),
-)
 
 
 def _hex_to_rgb(h):
@@ -1674,25 +1662,6 @@ def _align_controls_geometry(controls, eps_pt=2.5):
                         x['width'] = max_w
     return out
 
-
-def _button_svg_icon(caption, btn_w_px, font_px=12.0):
-    """十分な幅のある定番ボタンへ単色線画 SVG アイコンを返す（字切れ防止の幅ガード付き）"""
-    raw = str(caption or '')
-    norm = re.sub(r'[\s　]+', '', raw)
-    if not norm or btn_w_px < 56:
-        return ''
-    icon_key = None
-    for words, key in _BTN_ICON_RULES:
-        if any(norm == w or (len(w) >= 2 and w in norm) for w in words):
-            icon_key = key
-            break
-    if not icon_key:
-        return ''
-    est_w = sum(font_px if ord(ch) > 127 else font_px * 0.58 for ch in raw.strip())
-    if est_w + 18 > btn_w_px - 8:
-        return ''
-    body = _BTN_SVG_PATHS[icon_key]
-    return f'<svg class="tb-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{body}</svg>'
 
 _TURBO_JS = r'''<script>
 (() => {
@@ -1854,6 +1823,25 @@ _TURBO_JS = r'''<script>
       }
     } else put(base + fontUp);
     for (const [c, v, w] of shown) { c.style.removeProperty('display'); if (v) c.style.setProperty('display', v, w); }
+  }
+  // ---- ボタンの字の均等割り: 2〜4 字の日本語は同じ幅（4 字分）に散らす（「転　　送」「全 抽 出」）。字を元のまま見せる指定の画面では何もしない ----
+  function spreadCap(el) {
+    if (document.body.dataset.cleanText !== '1' || !el.matches('.tb-btn') || el.querySelector(':scope > .tb-pic')) return;
+    const box = el.querySelector(':scope > .tb-btn-txt') || el;
+    const m = /^([\u3005\u3040-\u30ff\u3400-\u9fff]{2,4})( ?\([A-Za-z0-9]\))?$/.exec(box.textContent.trim());
+    if (!m) return;
+    const kin = document.createElement('span'), wrap = document.createElement('span');
+    kin.textContent = m[1];
+    kin.style.cssText = 'display:inline-block;white-space:nowrap;text-align-last:justify';
+    wrap.className = 'tb-btn-txt';
+    wrap.append(kin, m[2] || '');
+    el.replaceChildren(wrap);
+    for (const em of [4, 3.5, 3, 2.5]) {   // 狭いボタンは、入る幅まで詰める
+      if (em < m[1].length) break;
+      kin.style.width = em + 'em';
+      if (!el.clientWidth || !textCut(el).over) return;
+      kin.style.width = '';
+    }
   }
   function startFontUp() {
     if (!fontUp) return;
@@ -2037,7 +2025,7 @@ _TURBO_JS = r'''<script>
       const dot = k.indexOf('.');
       if (dot > 0) {
         const el = byName(k.slice(0, dot));
-        if (el) { ui.setProp(el, k.slice(dot + 1), v); if (/^(caption|width|height|font\..+)$/i.test(k.slice(dot + 1))) growFont(el); }
+        if (el) { ui.setProp(el, k.slice(dot + 1), v); if (/^(caption|width|height|font\..+)$/i.test(k.slice(dot + 1))) { growFont(el); spreadCap(el); } }
         continue;
       }
       const el = byName(k), kind = el && el.dataset.kind;
@@ -2119,6 +2107,7 @@ _TURBO_JS = r'''<script>
 
   ui.start?.();
   startFontUp();
+  for (const el of document.querySelectorAll('.tb-btn')) spreadCap(el);
   if (window.__turboTone0) setTone(window.__turboTone0);
   if (toneFrom && !document.querySelector('.tbm-app')) {
     window.__turboTone = name => {   // 開いたままの窓の色を替える。窓の外枠の色は、便りを受けた VBA が合わせる
@@ -2313,6 +2302,8 @@ _TURBO_JS = r'''<script>
       bar.className = 'tb-lb-find';
       bar.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><input type="text" tabindex="-1" placeholder="絞り込み" autocomplete="off" spellcheck="false" aria-label="一覧の絞り込み"><span></span><b title="絞り込みをやめる">×</b>';
       const inp = bar.inp = bar.querySelector('input');
+      // 日本語入力を使うフォームなら、絞り込みの欄でも同じにする
+      inp.addEventListener('focus', () => { const w = Object.values(info.ime || {}).find(v => v !== 'off'); if (w) post('TURBO:' + nonce + ':IME\t' + w); });
       bar.num = bar.querySelector('span');
       bar.x = bar.querySelector('b');
       el._find = bar;
@@ -2940,6 +2931,20 @@ _TURBO_JS = r'''<script>
       if (onTab || noFocus() || !canStop(document.activeElement.closest('[data-ctl]'))) tabs[at].focus();
       if (el.dataset.change) sendEvent(el.dataset.change);
     }
+    // 矢印キー: その向きのいちばん近いボタンへ。その向きに無ければ、順番の前後へ（UserForm と同じ）
+    const isBtn = el => el.dataset.kind === 'CommandButton' || el.dataset.kind === 'ToggleButton';
+    function arrowBtn(on, code) {
+      const flat = code === 37 || code === 39, d = code === 37 || code === 38 ? -1 : 1, a = on.getBoundingClientRect(), no = new Set(info.nostop || []);
+      let best = null, far = Infinity;
+      for (const el of info.tab.map(byName)) {
+        if (!el || el === on || !isBtn(el) || !canStop(el) || el.parentElement !== on.parentElement || (el.dataset.nostop ?? (no.has(el.dataset.ctl) ? '1' : '')) === '1') continue;
+        const b = el.getBoundingClientRect();
+        const go = d * (flat ? b.left + b.right - a.left - a.right : b.top + b.bottom - a.top - a.bottom) / 2;
+        const lap = flat ? Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) : Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        if (go > 3 && lap > 3 && go < far) { far = go; best = el; }
+      }
+      if (best) focusCtl(best, true); else step(d, on);
+    }
     if (info.tab) {
       document.addEventListener('keydown', e => {
         if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
@@ -2956,6 +2961,7 @@ _TURBO_JS = r'''<script>
         if (e.ctrlKey || e.altKey || !on) return;
         if (isTabs(on) && (e.keyCode === 37 || e.keyCode === 39)) { e.preventDefault(); turnPage(on, e.keyCode === 37 ? -1 : 1); }
         else if (on.tagName === 'INPUT' && on.dataset.kind === 'TextBox' && !e.shiftKey && (e.keyCode === 38 || e.keyCode === 40)) { e.preventDefault(); step(e.keyCode === 38 ? -1 : 1, on); }
+        else if (isBtn(on) && !e.shiftKey && e.keyCode >= 37 && e.keyCode <= 40) { e.preventDefault(); arrowBtn(on, e.keyCode); }
       });
       // 開いたとき、印がどこにも無ければ最初の部品へ（字の欄は全部を選ばず、末尾にカーソル）
       const begin = () => { if (noFocus()) step(1, null, true); };
@@ -2977,6 +2983,8 @@ _TURBO_JS = r'''<script>
       if (['CommandButton', 'ToggleButton', 'CheckBox', 'OptionButton'].includes(el.dataset.kind)) innerOf(el).click();
     });
     for (const [k, v] of Object.entries(info.tip || {})) { const el = byName(k); if (el) el.title = v; }
+    // マウスが乗ったら印の入る字の欄（元の MouseMove が SetFocus だけだった物）
+    for (const k of info.hover || []) { const el = byName(k); if (el) el.addEventListener('mouseenter', () => { if (!isOff(el) && document.hasFocus()) innerOf(el).focus(); }); }
     // 印の入らない所（地・ラベル・枠）を押しても、いまの印は動かない
     document.addEventListener('mousedown', e => {
       if (e.defaultPrevented || !e.target.closest || e.target.closest('input, textarea, select, button, [tabindex], .tb-cmb-pop, #tbband, .tbedge')) return;
@@ -3405,6 +3413,9 @@ _TURBO_JS = r'''<script>
         }
       }
     }
+    // 開いた窓が前に出るとき、WebView2 は欄の字を全部選ぶ。コードで決めたカーソルの位置（SelStart）があれば、そこへ戻す
+    let caretAt = null;
+    window.addEventListener('focus', () => setTimeout(() => { if (caretAt && document.activeElement === caretAt.f) caretAt.f.setSelectionRange(caretAt.a, caretAt.b); caretAt = null; }, 0), { once: true });
     return {
       setTabs: renderTabs, setProp, setValue, audit, recolor: applyProp,
       setList(el, v) {
@@ -3423,7 +3434,7 @@ _TURBO_JS = r'''<script>
         const on = f?.closest?.('[data-ctl]');
         if (!on || !info.tab) return false;
         if ((on.tagName === 'INPUT' && on.dataset.kind === 'TextBox') || cmbInput(on)) step(1, on);
-        return on.dataset.kind !== 'CommandButton';
+        return on.dataset.kind !== 'CommandButton' && (isType(on) || !on.dataset.keypress);      // KeyPress の受け手がある一覧などは、Enter も VBA へ渡す
       },
       beforeFocus(patch) {
         if (patch.__keyctl) putKey(byName(String(patch.__keyctl)), parseInt(patch.__keyascii ?? '0', 10) || 0);
@@ -3433,7 +3444,9 @@ _TURBO_JS = r'''<script>
         const el = patch.__sel && byName(String(patch.__sel)), f = el && (cmbInput(el) || el);
         if (f && typeof f.setSelectionRange === 'function') {
           const st = parseInt(patch.__selstart ?? '0', 10) || 0;
-          f.setSelectionRange(st, st + (parseInt(patch.__sellength ?? '0', 10) || 0));
+          const en = st + (parseInt(patch.__sellength ?? '0', 10) || 0);
+          f.setSelectionRange(st, en);
+          caretAt = { f, a: st, b: en };
         }
         const dc = patch.__drop && byName(String(patch.__drop));
         if (dc) { focusCtl(dc, true); if (dc.tagName === 'SELECT') { try { dc.showPicker(); } catch (_) { /* 押した直後でなければ、開けない */ } } else if (activeCmb !== dc) openCmbPop(dc); }
@@ -4299,14 +4312,7 @@ def _mark_own_search(procs, controls, ctx):
         nm = str(src.get('name') or '')
         if src.get('type') not in ('TextBox', 'ComboBox') or (src['type'] == 'ComboBox' and not _FIND_NAME.search(nm)):
             continue
-        todo, done = [f'{nm}_{ev}'.lower() for ev in ('Change', 'KeyUp')], set()
-        while todo:
-            p = todo.pop()
-            if p in done or p not in bodies:
-                continue
-            done.add(p)
-            todo += [w for w in set(re.findall(r'\w+', bodies[p].lower())) if w in bodies and w not in done]
-        text = '\n'.join(bodies[p] for p in done)
+        text = _reached(bodies, [f'{nm}_{ev}'.lower() for ev in ('Change', 'KeyUp')])
         for c in controls:
             if c.get('type') == 'ListBox' and re.search(r'(?i)(?<!\w)' + re.escape(str(c['name'])) + r'(?!\w)' + _LIST_ONLY_READ, text):
                 c['own_search'] = True
@@ -4315,10 +4321,8 @@ def _mark_own_search(procs, controls, ctx):
 _IME_WORDS = {1: 'on', 2: 'off', 3: 'off', 4: 'hiragana', 5: 'katakana', 6: 'katakanahalf', 7: 'alphafull', 8: 'off'}
 
 
-def _screen_info(controls):
-    """Tab の順（TabIndex。入れ物の中身は入れ物のすぐ後）・止まらない部品・説明の字・候補の行数・日本語入力を、画面に持たせる表 1 つ"""
-    if not any(c.get('tab_index') is not None for c in controls):
-        return ''
+def _tab_walk(controls):
+    """Tab で移る順の部品の名前（TabIndex。入れ物の中身は入れ物のすぐ後）"""
     boxes = {c['name'] for c in controls if c.get('type') == 'Frame'} | {pg['name'] for c in controls if c.get('type') == 'MultiPage' for pg in (c.get('pages') or [])}
     kids = {}
     for c in controls:
@@ -4332,12 +4336,183 @@ def _screen_info(controls):
                 walk(inner)
 
     walk(None)
+    return order
+
+
+def _code_and_note(ln):
+    """1 行を（コード, 注記）に分ける（文字列は元のまま）"""
+    masked, strs = _mask_strings(ln)
+    code, note = _split_code_comment(masked)
+    return _unmask_strings(code, strs), _unmask_strings(note, strs) if note else ''
+
+
+_SEND_RX = r'(?:(?:Application|VBA(?:\.Interaction)?)\.)?SendKeys\s*\(?\s*"([^"]*)"\s*(?:,\s*\w+\s*)?\)?'
+_IME_ASK = r'If\s+(?:VBA\.)?IMEStatus\s*(=|<>)\s*(?:\w+\.)*(\w+)\s+Then'
+_IME_LINE = re.compile(r'(?i)(^\s*|:\s*)' + _IME_ASK + r'\s+' + _SEND_RX + r'\s*$')
+_IME_IF = re.compile(r'(?i)^\s*' + _IME_ASK + r'\s*$')
+_SEND_ONLY = re.compile(r'(?i)^\s*' + _SEND_RX + r'\s*$')
+_NAV_LINE = re.compile(r'(?i)(^\s*|:\s*|\bThen\s+|\bElse\s+)' + _SEND_RX + r'(?=\s*(?::|$|\bElse\b))')
+_IME_IS_OFF = {'vbimemodeoff', 'vbimeoff', 'vbimemodedisable', 'vbimedisable', 'vbimemodenocontrol', 'vbimenoop', '0', '2', '3'}
+_NAV_ALL = ('0', 'Len(@.Text)')
+_SEND_TO = {'{home}': ('0', '0'), '{end}': ('Len(@.Text)', '0'), '^a': _NAV_ALL, '{home}+{end}': _NAV_ALL, '^{home}+^{end}': _NAV_ALL}
+
+
+def _ease_keys(procs, controls):
+    """UserForm が SendKeys で頼んでいた手を、画面の側の手に替える（字の行き先が HTML の窓になるので、SendKeys では間に合わないか届かない）。
+    ・IMEStatus を見て "{kanji}" → その欄の日本語入力（IMEMode）か、その場の切り替え
+    ・"{HOME}"・"{END}"・"^a" → 印の来る欄の SelStart・SelLength
+    ・字の欄にマウスが乗ったら SetFocus するだけの MouseMove → 画面の側で受ける（hover）
+    行き先の欄が決められない SendKeys は触らない"""
+    typing = ('TextBox', 'ComboBox')
+    by = {str(c['name']).lower(): c for c in controls if c.get('name')}
+    stops = [c for c in (by[n.lower()] for n in _tab_walk([c for c in controls if c.get('name')]))
+             if c.get('type') not in ('Label', 'Image', 'Frame') and not any(c.get(k) is False for k in ('visible', 'enabled', 'tab_stop'))]
+    first = stops[0] if stops and stops[0].get('type') in typing else None
+    typed = next((c for c in stops if c.get('type') in typing), None)
+    for pname, p in list(procs.items()):
+        low = pname.lower()
+        opening = low in ('userform_initialize', 'userform_activate')
+        own = by.get(low.rsplit('_', 1)[0])
+        own = own if own and own.get('type') in typing else None
+        rows = [_code_and_note(ln) for ln in p['body']]
+        spots = [by[w.lower()] for c, _ in rows for w in re.findall(r'(?i)(\w+)\.SetFocus\b', c) if w.lower() in by]
+        aim = spots[-1] if spots else own or (first if opening else None)      # SendKeys の字が届くのは手続きが終わった後＝最後に印の来た所
+        aim = aim if aim and aim.get('type') in typing else None
+
+        def nav(m, aim=aim):
+            to = _SEND_TO.get(m.group(2).lower().replace(' ', ''))
+            if not to or aim is None or aim.get('multiline'):
+                return m.group(0)
+            return m.group(1) + f'@.SelStart = {to[0]}: @.SelLength = {to[1]}'.replace('@', aim['name'])
+
+        body, i = [], 0
+        while i < len(rows):
+            code, note = rows[i]
+            pad = code[:len(code) - len(code.lstrip())]
+            ask, keep, step = None, '', 1
+            m = _IME_LINE.search(code)
+            if m and m.group(4).lower() == '{kanji}' and not re.match(r'(?i)^\s*If\b.*\bThen\b', code[:m.start()]):
+                ask, keep = (m.group(2), m.group(3)), code[:m.start()].rstrip()
+            elif i + 2 < len(rows) and _IME_IF.match(code) and re.match(r'(?i)^\s*End\s+If\s*$', rows[i + 2][0]):
+                key = _SEND_ONLY.match(rows[i + 1][0])
+                if key and key.group(1).lower() == '{kanji}':
+                    ask, step = _IME_IF.match(code).groups(), 3
+            if ask is None:
+                new = _NAV_LINE.sub(nav, code)
+                body.append(p['body'][i] if new == code else new + note)
+                i += 1
+                continue
+            on = (ask[0] == '=') == (ask[1].lower() in _IME_IS_OFF)
+            who = (aim or typed) if opening else own if aim is own else None
+            if keep.strip():
+                body.append(keep)
+            if who is not None:
+                if who.get('ime_mode') not in _IME_WORDS:
+                    who['ime_mode'] = 1 if on else 2
+                body.append(f"{pad}' [Turbo] 日本語入力の切り替えは {who['name']} の欄が持つ")
+            else:
+                body.append(f'{pad}TB_状.差分("__ime") = "{"on" if on else "off"}"{note}')
+            i += step
+        p['body'] = body
+        if own is not None and low.endswith('_mousemove'):
+            work = [c.strip() for c, _ in map(_code_and_note, body) if c.strip() and not re.match(r'(?i)^\s*On\s+Error\b', c)]
+            if work and all(re.fullmatch(rf'(?i)(?:\w+\.)?{re.escape(own["name"])}\.SetFocus', x) for x in work):
+                own['hover'] = True
+                del procs[pname]
+
+
+_VBC_RX = re.compile(r'(?i)(?<![\w.)])((?:\w+(?:\([^()]*\))?)?(?:\.\w+(?:\([^()]*\))?)*?\.VBComponents)(?!\w)')
+
+
+def _human_modules(body):
+    """マクロの一覧を作る手続き（モジュールを並べて ProcOfLine などで名前を拾う物）に、道具が入れたモジュールを並べさせない。
+    部品を消す・書き出す・書き替える手続きは全部を相手にする物なので触らない → (新しい行, [(前, 後)])"""
+    codes = []
+    for ln in body:
+        masked, strs = _mask_strings(ln)
+        codes.append((*_split_code_comment(masked), strs))
+    text = '\n'.join(c for c, _n, _s in codes)
+    if (not re.search(r'(?i)\.Proc(?:OfLine|StartLine|BodyLine|CountLines)\b', text) or '人の部品(' in text
+            or re.search(r'(?i)\.(?:Remove|Export|Import|InsertLines|DeleteLines|ReplaceLine|AddFromString|AddFromFile)\b', text)
+            or re.search(r'(?im)\bSet\s+\w+\s*=[^\n:]*VBComponents\s*$', text)):
+        return body, []
+    out, swaps = [], []
+    for ln, (code, note, strs) in zip(body, codes):
+        new = code if re.search(r'(?i)\bAs\s+(?:\w+\.)*VBComponents\b', code) else _VBC_RX.sub(r'TurboWV2.人の部品(\1)', code)
+        if new == code:
+            out.append(ln)
+            continue
+        out.append(_unmask_strings(new + (note or ''), strs))
+        swaps.append((ln.strip(), out[-1].strip()))
+    return out, swaps
+
+
+def _filter_box(procs):
+    """打った字でシートを絞る（AutoFilter）だけの窓なら、その字の欄の名前（小文字）。違えば空"""
+    bodies = {n.lower(): '\n'.join(_code_and_note(ln)[0] for ln in p['body']) for n, p in procs.items()}
+    if any(re.search(r'(?i)\.(?:AddItem|List|RowSource)\b', t) for t in bodies.values()):
+        return ''
+    hits = [n[:-7] for n in bodies if n.endswith('_change') and re.search(r'(?i)\.AutoFilter\b', _reached(bodies, [n]))]
+    return hits[0] if len(hits) == 1 else ''
+
+
+def _reached(bodies, starts):
+    """starts の手続きと、そこから呼ばれる手続きのコード（名前は小文字）"""
+    todo, done = list(starts), set()
+    while todo:
+        p = todo.pop()
+        if p in done or p not in bodies:
+            continue
+        done.add(p)
+        todo += [w for w in set(re.findall(r'\w+', bodies[p].lower())) if w in bodies and w not in done]
+    return '\n'.join(bodies[p] for p in done)
+
+
+def _add_search_button(procs, controls, box, iw):
+    """シートを絞る窓を、検索の窓の型（検 索＝絞って閉じる・終了・入力確定で絞られるという一言）にそろえる。
+    足すのは、ボタンが「閉じるだけ」の 1 つで、その段がほかの部品で埋まっていない窓だけ"""
+    btns = [c for c in controls if c.get('type') == 'CommandButton']
+    txt = next((c for c in controls if str(c.get('name')).lower() == box and c.get('type') == 'TextBox'), None)
+    if txt is None or len(btns) != 1:
+        return controls
+    b, gap = btns[0], 6.0
+    click = next((p for n, p in procs.items() if n.lower() == f"{b['name']}_click".lower()), None)
+    work = [c.strip() for c, _ in map(_code_and_note, click['body']) if c.strip()] if click else []
+    if not work or not all(re.fullmatch(r'(?i)Unload\s+\w+|(?:\w+\.)?Hide', x) for x in work):
+        return controls
+
+    def filled(top, bottom):
+        return any(c is not b and c is not txt and float(c.get('top') or 0) < bottom and float(c.get('top') or 0) + float(c.get('height') or 0) > top for c in controls)
+
+    top, low = float(b['top']), float(b['top']) + float(b['height'])
+    under = float(txt['top']) + float(txt['height'])
+    w = min(float(b['width']), (iw - 12 - gap) / 2)
+    if w < 48 or under > top or filled(top, low) or any(c.get('type') in ('Frame', 'MultiPage') for c in controls):
+        return controls
+    x0 = (iw - w * 2 - gap) / 2
+    go = {k: v for k, v in b.items() if k not in ('picture', 'tip', 'tag', 'default', 'cancel')}
+    go.update(name='TB検索', caption='検 索 (K)', accel='K', left=x0, width=w)
+    b.update(left=x0 + w + gap, width=w)
+    at = next(i for i, c in enumerate(controls) if c is b)
+    out = controls[:at] + [go] + controls[at:]
+    if top - under >= 13 and not filled(under, top):
+        out.append({'name': 'TB検索の説明', 'type': 'Label', 'caption': '※　入力確定で検索', 'left': txt['left'], 'top': under + (top - under - 12) / 2,
+                    'width': txt['width'], 'height': 12.0, 'font_size': 9.0, 'font_name': b.get('font_name') or ''})
+    procs['TB検索_Click'] = {'vis': 'Private', 'kind': 'Sub', 'params': '', 'ret': '', 'body': [f"    {txt['name']}_Change", '    Unload Me']}
+    return out
+
+def _screen_info(controls):
+    """Tab の順（TabIndex。入れ物の中身は入れ物のすぐ後）・止まらない部品・説明の字・候補の行数・日本語入力を、画面に持たせる表 1 つ"""
+    if not any(c.get('tab_index') is not None for c in controls):
+        return ''
+    order = _tab_walk(controls)
     out = {'tab': order}
     no = [c['name'] for c in controls if c.get('tab_stop') is False]
     tip = {c['name']: str(c['tip']) for c in controls if c.get('tip')}
     rows = {c['name']: int(c['list_rows']) for c in controls if c.get('type') == 'ComboBox' and int(c.get('list_rows') or 8) != 8}
     ime = {c['name']: _IME_WORDS[c['ime_mode']] for c in controls if c.get('type') in ('TextBox', 'ComboBox') and c.get('ime_mode') in _IME_WORDS}
-    for key, val in (('nostop', no), ('tip', tip), ('rows', rows), ('ime', ime)):
+    hover = [c['name'] for c in controls if c.get('hover')]
+    for key, val in (('nostop', no), ('tip', tip), ('rows', rows), ('ime', ime), ('hover', hover)):
         if val:
             out[key] = val
     return '<script type="application/json" id="tbinfo">' + json.dumps(out, ensure_ascii=False, separators=(',', ':')).replace('</', '<\\/') + '</script>\n'
@@ -4454,12 +4629,7 @@ def build_turbo_html(title, info, controls, event_meta, theme=None, clean_text=N
             cls = 'tb-ctl tb-btn default-btn' if df else 'tb-ctl tb-btn'
             cap_raw = _fmt_cap(c.get('caption') or '')
             cap = _esc(cap_raw, quote=False)
-            ico = ''
-            if t_key != 'standard' and clean_text is not False:     # 文字を元のまま（--clean-text off）なら絵も足さない
-                btn_w = max(6, _px(c.get('width')))
-                fs_pt = float(c.get('font_size') or (8.25 if t_key == 'compact' else 9.0))
-                ico = _button_svg_icon(cap_raw, btn_w, max(9.0, fs_pt * PT_TO_PX))
-            inner_html = f'{ico}<span class="tb-btn-txt">{cap}</span>' if ico else cap
+            inner_html = cap
             if c.get('picture'):
                 inner_html = _with_picture(c, cap)
             return f'<button type="button" class="{cls}" data-ctl="{_esc(name)}" data-kind="CommandButton"{ev}{cn}{df}{ak}{dis} style="{style}">{inner_html}</button>'
@@ -4673,7 +4843,7 @@ def _translate_other_form_stmt(s, lead, cinfo, ctx):
         return lead + f'{mod}.TB_部品へ書く {name_lit}, "{prop}", {val}{extra}'
 
     # フォーム自身の性質
-    m_f = re.match(r'(?i)^(StartUpPosition|Left|Top|Caption|Width|Height|InsideWidth|InsideHeight)\s*=\s*(.+)$', rest)
+    m_f = re.match(r'(?i)^(StartUpPosition|Left|Top|Caption|Tag|Width|Height|InsideWidth|InsideHeight)\s*=\s*(.+)$', rest)
     if m_f:
         if m_f.group(1).lower() == 'startupposition':
             return lead + f"' [Turbo] {cinfo['name']} の位置 ({m_f.group(1)}) は自動配置"
@@ -4774,7 +4944,7 @@ def _translate_other_form_reads(expr, cinfo, ctx):
         return m.group(0) if n is None else used(f'{mod}.TB_部品から読む({n}, "{_norm_prop(m.group(2))}")')
     expr = re.sub(rf'(?i)(?<![\w.]){nm}\s*\.\s*({_FORM_WORD})\s*\.\s*{_OTHER_READ_RX}\b', _rep_prop, expr)
     expr = re.sub(rf'(?i)(?<![\w.]){nm}\s*\.\s*(?:Left|Top)\b', '0', expr)
-    expr = re.sub(rf'(?i)(?<![\w.]){nm}\s*\.\s*(Caption|InsideWidth|InsideHeight|Width|Height)\b',
+    expr = re.sub(rf'(?i)(?<![\w.]){nm}\s*\.\s*(Caption|Tag|InsideWidth|InsideHeight|Width|Height)\b',
                   lambda m: used(f'{mod}.TB_部品から読む("", "{m.group(1)}")'), expr)
     expr = re.sub(rf'(?i)(?<![\w.]){nm}\s*\.\s*Visible\b', lambda m: used(f'TurboWV2.開いているか({mod}.TB_窓口名())'), expr)
     if known:
@@ -4949,6 +5119,8 @@ def _translate_one(stmt, ctx):
                 ctx['used_children'].add(cinfo['name'])
                 if ctx.get('outside'):
                     return lead + f'{cinfo["module"]}.TB_開く {_show_is_modeless(m_cs.group(1))}'
+                if cinfo.get('filter'):      # 絞り込みの窓の入口はモードレス。フォームから呼ぶときは、元の Show の形に従う
+                    return lead + f'{cinfo["module"]}.TB_開く {_show_is_modeless(m_cs.group(1))}'
                 return lead + f'{cinfo["module"]}.{cinfo["macro"]}'
             m_ul = re.fullmatch(rf'(?i)(Unload|Load)\s+{re.escape(cinfo["name"])}', s)
             if m_ul:
@@ -4959,12 +5131,14 @@ def _translate_one(stmt, ctx):
                 return res_c
 
     # 2. Me.Caption / Me.Width / Me.Height / Me.InsideWidth / Me.InsideHeight / Me.Left / Me.Top 代入
-    m_fprop = re.match(rf'(?i)^{form_pre}\s*\.\s*(Caption|Width|Height|InsideWidth|InsideHeight|Left|Top|StartUpPosition)\s*=\s*(.+)$', s)
+    m_fprop = re.match(rf'(?i)^{form_pre}\s*\.\s*(Caption|Tag|Width|Height|InsideWidth|InsideHeight|Left|Top|StartUpPosition)\s*=\s*(.+)$', s)
     if m_fprop:
         fp = m_fprop.group(1).lower()
         rhs = _translate_expr(m_fprop.group(2), ctx)
         if fp == 'caption':
             return lead + f'TB_性質書く TB_状, "__caption", CStr({rhs})'
+        if fp == 'tag':
+            return lead + f'TB_状.性質("__tag") = CStr({rhs})'
         if fp in ('width', 'insidewidth'):
             dw = round(float(ctx['width']) - float(ctx['inside_width']), 2)
             if fp == 'width':
@@ -5522,6 +5696,7 @@ def _translate_expr(expr, ctx):
 
     # 3. Me.Caption / Me.Width / Me.Height / Me.InsideWidth / Me.InsideHeight / Me.Left / Me.Top
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Caption\b', 'TB_性質読む(TB_状, "__caption")', expr)
+    expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Tag\b', 'TB_性質読む(TB_状, "__tag")', expr)
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Left\b', 'TB_位置読む(TB_状, TB_窓口名(), "Left")', expr)
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*Top\b', 'TB_位置読む(TB_状, TB_窓口名(), "Top")', expr)
     expr = re.sub(rf'(?i)(?<![\w.]){form_pre}\s*\.\s*InsideWidth\b', 'CDbl(Val(TB_性質読む(TB_状, "_form.InsideWidth")))', expr)
@@ -6035,6 +6210,12 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     decls, procs, has_oe = parse_form_code(code)
     opt_compare = _extract_option_compare(code)
     procs, controls = _absorb_dynamic_controls(procs, controls)
+    _ease_keys(procs, controls)
+    finder = _filter_box(procs)
+    if finder:
+        controls = _add_search_button(procs, controls, finder, float(info.get('inside_width') or info.get('width') or 300.0))
+    for p in procs.values():
+        p['body'] = _human_modules(p['body'])[0]
 
     canon = {c['name'].lower(): c['name'] for c in controls if c.get('name')}
     procs = _specialize_control_param_procs(procs, canon)
@@ -6264,6 +6445,8 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         ret_clean = re.sub(r'(?i)\bAs\s+MSForms\.\w+', 'As Variant', pinfo['ret'])
         if pname.lower() in exposed:
             new_body.insert(0, '    TB_準備')      # 外から呼ばれたら、フォームを読み込んだ形（Initialize 済み）にしてから
+        if finder and pname.lower() == f'{finder}_change':
+            new_body.insert(0, '    If Not TB_相手 Is Nothing Then If Not TurboWV2.相手へ戻る(TB_相手) Then Exit Sub')
         converted_procs[pname] = (pinfo['kind'], _sanitize_params(pinfo['params']), ret_clean, new_body)
 
     init_ime = ''
@@ -6299,6 +6482,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         'Private TB_初期化中 As Boolean',
         'Private TB_実行中 As String',
         'Private TB_選択中 As String',
+        *(["Private TB_相手 As Object      ' 絞るシート（窓を開いたときのシート）"] if finder else []),
     ]
     if app_vars:
         lines.append(f'Private TB_受け口 As {event_class}')
@@ -6324,6 +6508,7 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
         "' Show に当たる（常駐 = True なら vbModeless）。先に TB_準備・TB_部品へ書く で入れた値はそのまま出る",
         'Public Sub TB_開く(ByVal 常駐 As Boolean)',
         '    Dim 初め As Object',
+        *(['    Set TB_相手 = ActiveSheet'] if finder else []),
         '    If TurboWV2.前に出す(TB_窓口名()) Then Exit Sub',
         # 自分の出来事の中で Unload した後に開き直された（マクロ一覧から、もう一度マクロ一覧を開く）＝読み込み直す
         "    If TB_閉じる And Not TB_隠すのみ Then TB_準備済 = False    ' Unload した後は読み込み直す",
@@ -6553,6 +6738,8 @@ def build_turbo_module(module_name, open_macro, dispatch_macro, html_file, form_
     if ctx.get('use_ctl_names'):
         lines += _vb_assign_lines('.性質("__controls")', ','.join(ctx['all_ctls']), '    ')
     lines += _vb_assign_lines('.性質("__caption")', title, '    ')
+    if info.get('tag'):
+        lines += _vb_assign_lines('.性質("__tag")', info['tag'], '    ')
     lines += [
         f'    .性質("_form.Width") = "{w_pt:g}"',
         f'    .性質("_form.Height") = "{h_pt:g}"',
@@ -6839,7 +7026,8 @@ const limit = () => { const d = new Date(); return 25569 + (Math.floor(d.getTime
 let nl = 0, esc = 0, calm = 0, c = 0, q = Promise.resolve(), busy = false;
 // Esc の覚えは Excel の本線にも残り、次に始まるマクロが中断される。空の便りを送ると、受け手（VBA を通らない）が本線の上で消す
 const wipe = () => { try { raw(''); } catch (e) { } };
-window.addEventListener('keydown', e => { if (e.key === 'Escape') { esc = performance.now(); wipe(); } }, true);
+// 日本語の変換中の Esc は key が 'Process' になるので、キーの場所（code）でも見る
+window.addEventListener('keydown', e => { if (e.key === 'Escape' || e.code === 'Escape') { esc = performance.now(); wipe(); } }, true);
 const left = k => H.tbsara.Exists(k);
 async function quiet() { if (esc <= calm) return; calm = esc; wipe(); await left(''); wipe(); await zz(10); }
 let last = '', done = '';   // 足し終わった最後の便り・VBA が読み終わった最後の便り
@@ -7301,7 +7489,8 @@ def form_ref_info(f, mod_macro=None):
     except Exception:
         ctls = None
     module, macro = mod_macro or (f'TB_{ident}'[:31], f'{ident}をターボで開く')
-    return {'name': f.Name, 'module': module, 'macro': macro, 'pubs': pubs, 'pub_procs': pub_procs, 'controls': ctls}
+    return {'name': f.Name, 'module': module, 'macro': macro, 'pubs': pubs, 'pub_procs': pub_procs, 'controls': ctls,
+            'filter': bool(_filter_box(parse_form_code(_comp_code(f))[1]))}
 
 
 def _names_used_outside(owner, comp, code, module_name=''):
@@ -7395,6 +7584,8 @@ def translate_outside_callers(code, forms):
     body, proc = [], None
 
     def flush():
+        body[:], hidden = _human_modules(body)
+        changed.extend((proc, a, b) for a, b in hidden)
         moved, swaps = _translate_designer_settings(body)
         if swaps:
             body[:] = moved
@@ -7422,6 +7613,11 @@ def translate_outside_callers(code, forms):
                     left.append((proc, r.strip()))
             else:
                 new.append(ln)
+        # シートを絞る窓を開いて終わる手続きは、窓を出したままシートを触れる形（モードレス）で開く。続きのある手続きは、閉じるまで待つ
+        last = next((k for k in range(len(new) - 1, -1, -1) if _code_and_note(new[k])[0].strip()), None)
+        if last is not None and any(v.get('filter') and _code_and_note(new[last])[0].strip() == f"{v['module']}.TB_開く False" for v in info.values()):
+            new[last] = new[last].replace('.TB_開く False', '.TB_開く True', 1)
+            changed[-1] = (*changed[-1][:2], new[last].strip())
         # 触っていない行は元の改行（継続行）のまま残す
         out.extend(_restore_continuations(body, new))
 
@@ -8488,8 +8684,13 @@ def _plan_turbo_form(wb, t, args, theme, write=True):
     info = form_inspect.get_form_info(comp)
     controls = form_inspect.collect_controls(comp)
     info, controls = enrich_form_and_controls(comp, info, controls)
+    try:
+        info['tag'] = str(comp.Properties('Tag').Value or '')
+    except Exception:
+        info['tag'] = ''
     code = _comp_code(comp)
-    resident = bool(getattr(args, 'resident', False) or (info.get('show_modal') is False))
+    # シートを絞るだけの窓は、出したまま結果を見て回れるよう常駐にする
+    resident = bool(getattr(args, 'resident', False) or (info.get('show_modal') is False) or _filter_box(parse_form_code(code)[1]))
     active_set = set(getattr(args, '_active', ()) or ()) | {comp.Name}
     active_mods = dict(getattr(args, '_active_mods', None) or {})
     active_mods[comp.Name] = (t.module_name, t.open_macro)
@@ -9039,6 +9240,146 @@ def cmd_turbo_shot(args):
         return False
     print('✓ はみ出し 0 件・スクロールずれ 0px・クリップボード無汚染')
     return True
+
+
+def _list_turbo_windows():
+    """いま画面に出ているターボの窓を [(hwnd, 題, 最小化か), ...] で返す（手前の窓から）。Excel には聞かない"""
+    import win32gui
+    found = []
+
+    def each(h, _):
+        try:
+            if win32gui.GetClassName(h).startswith('TurboWV2') and win32gui.IsWindowVisible(h):
+                found.append((h, win32gui.GetWindowText(h), bool(win32gui.IsIconic(h))))
+        except Exception:
+            pass
+        return True
+
+    win32gui.EnumWindows(each, None)
+    return found
+
+
+def _read_turbo_items(hwnd, wait=3.0):
+    """ターボの窓に出ている物を、画面の読み上げ用の口（UI Automation）から文字で取る。写真も Excel も使わない。
+
+    戻り値は上から順の [{type, name, value, rect, off, on, enabled}, ...]。開いた直後は中身が後から届くので、少し待つ。
+    """
+    import comtypes
+    import comtypes.client
+    try:
+        comtypes.CoInitialize()      # 道具の常駐は別の糸で動く
+    except OSError:
+        pass
+    mod = comtypes.client.GetModule('UIAutomationCore.dll')
+    uia = comtypes.client.CreateObject(mod.CUIAutomation, interface=mod.IUIAutomation)
+    req = uia.CreateCacheRequest()
+    # 種類・名前・値・四角・画面の外・使えるか・伏せ字・押し込みの有無と状態・選ばれているか
+    for prop in (30003, 30005, 30045, 30001, 30022, 30010, 30019, 30041, 30086, 30079):
+        req.AddProperty(prop)
+    limit = time.time() + wait
+    while True:
+        found = uia.ElementFromHandle(hwnd).FindAllBuildCache(4, uia.ControlViewCondition, req)
+        items, inside = [], False
+        for i in range(found.Length):
+            get = found.GetElement(i).GetCachedPropertyValue
+            kind = int(get(30003) or 0) - 50000
+            if not inside:           # 窓の枠は飛ばし、画面の中身から
+                inside = kind == 30
+                continue
+            on = None
+            if get(30041):
+                on = get(30086) == 1
+            elif get(30079) is True:
+                on = True
+            value = get(30045)
+            items.append({'type': kind, 'name': str(get(30005) or ''),
+                          'value': '（伏せ字）' if get(30019) is True else str(value or ''),
+                          'rect': tuple(get(30001) or ()), 'off': bool(get(30022)), 'on': on,
+                          'enabled': get(30010) is not False})
+        if any(x['name'] or x['value'] for x in items) or time.time() > limit:
+            return items
+        time.sleep(.2)
+
+
+def _turbo_items_text(items, max_len=600):
+    """取った物を読みやすい行にする（純 Python）。同じ高さに並ぶ物は 1 行にまとめ、長い文は max_len 字で切る（0 で切らない）"""
+    lines, row, top, height, outside, last = [], [], None, 0, False, None
+
+    def flush():
+        if row:
+            lines.append('　'.join(row) + ('　（画面の外）' if outside else ''))
+            row.clear()
+
+    for x in items:
+        kind, name, value = x['type'], x['name'].strip(), x['value'].strip()
+        if kind in (3, 4, 16):       # 選ぶ欄・打つ欄・数の欄
+            text = f'{name or "（名前の無い欄）"}＝{value or "（空）"}'
+        elif not name:
+            continue
+        elif kind == 20 and last is not None and last['type'] in (0, 2, 5, 7, 13, 19) and last['name'].strip() == name:
+            continue                 # ボタンなどの字が、中の文字としてもう一度出る分
+        elif kind in (26, 33, 36, 23, 17, 38):    # まとまり・表の入れ物。中身は別に出る
+            continue
+        elif kind in (2, 13):
+            text = ('☑' if x['on'] else '☐') + name
+        elif kind in (0, 19, 5):
+            text = f'[{name}]' + ('（オン）' if x['on'] else '')
+        else:
+            text = name + ('（選択中）' if x['on'] else '')
+        if not x['enabled'] and kind != 20:
+            text += '（使えない）'
+        if max_len and len(text) > max_len:
+            text = f'{text[:max_len]}…（ほか {len(text) - max_len} 字。--full で全部）'
+        last = x
+        rect = x['rect'] if len(x['rect']) == 4 else (0, 0, 0, 0)
+        middle = rect[1] + rect[3] / 2
+        same = (top is not None and rect[3] > 0 and x['off'] == outside and '\n' not in text
+                and top <= middle <= top + height and rect[3] <= height * 2.5)
+        if not same:
+            flush()
+            top, height, outside = (rect[1], rect[3], x['off']) if rect[3] > 0 else (None, 0, x['off'])
+        row.append(text)
+        if '\n' in text:             # 何行もある文の後ろに、下の案内などをつなげない
+            flush()
+            top = None
+    flush()
+    return '\n'.join(lines)
+
+
+def cmd_turbo_look(args):
+    """いま開いているターボの窓を、開いたまま文字で読む（--png で写真も）。読むだけで、窓にもブックにも触らない"""
+    wins = _list_turbo_windows()
+    if not wins:
+        print('開いているターボの窓はありません（昔ながらの UserForm なら form-read、新しく開いて撮るなら turbo-shot）')
+        return False
+    out = getattr(args, 'out_opt', None)
+    photo = bool(getattr(args, 'png', False) or out)
+    stem, ext = os.path.splitext(os.path.abspath(out or TURBO_LOOK_FILE))
+    print(f'開いているターボの窓: {len(wins)} 枚（手前から）')
+    ok = True
+    for n, (hwnd, title, small) in enumerate(wins, 1):
+        print(f'===== {n}. {title or "（題なし）"} =====' + ('（最小化されています）' if small else ''))
+        try:
+            text = _turbo_items_text(_read_turbo_items(hwnd), 0 if getattr(args, 'full', False) else 600)
+        except Exception as ex:
+            text = ''
+            print(f'文字で読めませんでした: {ex}')
+        if text:
+            print(text)
+        else:
+            print('読める文字がありません' + ('' if photo else '（--png で写真に撮れます）'))
+            ok = ok and photo
+        if not photo:
+            continue
+        if small:
+            print('最小化されているので、写真は撮れません')
+            ok = False
+            continue
+        path = f'{stem}{"" if n == 1 else f"_{n}"}{ext or ".png"}'
+        done, size = _capture_hwnd_png(hwnd, path)
+        print(f'画像: {path}（{size[0]}×{size[1]}px）' if done else '写真を撮れませんでした')
+        ok = ok and done
+    return ok
 
 
 def _collect_turbo_actions(args):
@@ -9691,7 +10032,7 @@ body[data-theme="dark"] { color-scheme: dark; }
 .tbm-btn[hidden] { display: none; }
 .tbm-btn:focus-visible, .tbm-tab:focus-visible, .tbm-nav-item:focus-visible, .tbm-theme-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .tbm-btn:focus:not(:focus-visible), .tbm-tab:focus:not(:focus-visible), .tbm-nav-item:focus:not(:focus-visible), .tbm-theme-btn:focus:not(:focus-visible) { outline: none; }
-.tb-ico { width: 13px; height: 13px; flex: 0 0 auto; display: inline-block; opacity: 0.85; }
+.tb-ico { display: none; }
 /* 短いトースト通知（1.5秒でフェードアウト） */
 .tbm-toast {
   position: fixed; left: 50%; bottom: 58px; transform: translate(-50%, 8px);
@@ -10615,8 +10956,7 @@ def build_turbo_modern_html(spec, theme=None):
             attrs.append('data-cancel="1"')
         if is_val:
             attrs.append('data-validate="1"')
-        ico = _button_svg_icon(bc, 96, 12.0)
-        btn_htmls.append(f'<button type="button" class="{cls}" {" ".join(attrs)}>{ico}<span class="tb-btn-txt">{_esc(bc, False)}</span></button>')
+        btn_htmls.append(f'<button type="button" class="{cls}" {" ".join(attrs)}><span class="tb-btn-txt">{_esc(bc, False)}</span></button>')
     hint_ctl = f' data-ctl="{_esc(ftr["hint_name"])}" data-kind="Label"' if ftr.get('hint_name') else ''
     hint_html = f'<div class="tbm-hint"{hint_ctl}>{_esc(hint, False)}</div>' if hint or hint_ctl else '<div></div>'
     footer_html = f'<footer class="tbm-footer">{hint_html}<div class="tbm-actions">{"".join(btn_htmls)}</div></footer>'

@@ -1,0 +1,86 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>地図画面</title>
+<!-- 秀エクセルマネージャー turbo-map が置いた画面。表の中身は開くたびに Excel から読む -->
+<link rel="stylesheet" href="tabulator_simple.min.css">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;}
+body,button,select{font-family:'BIZ UDPGothic','Meiryo UI',sans-serif;}
+body{background:#f2f4f6;color:#191919;overflow:hidden;}
+#app{position:fixed;inset:32px 0 0 0;padding:12px;display:grid;gap:10px;grid-template-columns:minmax(0,55fr) minmax(0,45fr);grid-template-rows:56px minmax(0,1fr) minmax(0,1fr) 20px;}
+#top{grid-column:1/3;display:flex;align-items:center;gap:18px;}
+#top b{font-size:26px;white-space:nowrap;} #top span{font-size:13px;color:#5c6670;}
+select,button{border:1px solid #b6bfc8;border-radius:8px;background:#fff;height:34px;padding:0 10px;font-size:14px;cursor:pointer;} button:hover{background:#e8f1fc;}
+#year{width:200px;accent-color:#257de0;} #yl{font-size:20px;font-weight:700;min-width:100px;}
+.card{background:#fff;border:1px solid #dde2e7;border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;min-height:0;min-width:0;}
+.card h2{font-size:14px;display:flex;gap:8px;align-items:center;min-height:30px;white-space:nowrap;} .card h2 small{font-weight:400;color:#5c6670;font-size:12px;}
+#mapcard{grid-row:2/4;} .ch{flex:1;min-height:0;} #tbl{flex:1;min-height:0;font-size:13px;border:none;}
+.tabulator-cell.edit{color:#1a5fb0;text-decoration:underline dotted;text-underline-offset:4px;cursor:text;}
+#foot{grid-column:1/3;display:flex;justify-content:space-between;font-size:11px;color:#5c6670;} #msg.bad{color:#b3261e;font-weight:700;}
+</style></head><body>
+<div id="app">
+ <div id="top"><div><span>色にする列</span><br><select id="m"></select></div><div id="yw"><input type="range" id="year" aria-label="年"> </div><div id="yl"></div><button id="play">▶ 年を進める</button><button id="all">全県に戻す</button>
+  <div style="margin-left:auto;text-align:right"><span id="tn"></span><br><b id="tv"></b></div></div>
+ <div class="card" id="mapcard"><h2>秋田県<small>市町村を押すと、右がその分だけになります</small></h2><div class="ch" id="map"></div></div>
+ <div class="card"><h2>多い順<small id="rn"></small></h2><div class="ch" id="rank"></div></div>
+ <div class="card"><h2>明細<small>青い数字は直せて、シートにも入ります</small><button id="again" style="margin-left:auto;height:26px;font-size:12px">読み直す</button></h2><div id="tbl"></div></div>
+ <div id="foot"><div id="msg" role="status"></div><div>市町村の形: 国土数値情報（行政区域データ）（国土交通省）を加工して作成</div></div>
+</div>
+<script src="echarts.min.js"></script><script src="tabulator.min.js"></script><script src="akita_map.js"></script>
+<script>
+const RAW=/*DATA*/{"cols":[],"rows":[]}/*END*/, CFG=/*CONFIG*/{}/*CEND*/;
+const $=id=>document.getElementById(id), ix=h=>RAW.cols.findIndex(c=>c.h===h), isN=v=>typeof v==='number'&&isFinite(v);
+const N=ix(CFG.name), Yi=CFG.year?ix(CFG.year):-1, NUMS=CFG.nums.filter(h=>ix(h)>=0);
+const D=RAW.rows.map(r=>({id:r[0],v:r[2]}));
+const years=Yi<0?[]:[...new Set(D.map(d=>d.v[Yi]).filter(v=>v!==null))].sort((a,b)=>a-b);
+let M=ix(NUMS[0]), year=years.length?years[years.length-1]:null, sel=null, timer=0;
+const fmt=v=>isN(v)?v.toLocaleString('ja-JP',{maximumFractionDigits:2}):v===null?'':String(v);
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const inYear=d=>year===null||d.v[Yi]===year;
+function sums(){const m=new Map();for(const d of D){if(!inYear(d)||!isN(d.v[M]))continue;m.set(d.v[N],(m.get(d.v[N])||0)+d.v[M]);}return m;}
+echarts.registerMap('akita',AKITA);
+const names=AKITA.features.map(f=>f.properties.name);
+const map=echarts.init($('map')), rank=echarts.init($('rank'));
+const FONT="'BIZ UDPGothic','Meiryo UI',sans-serif";
+function draw(){
+ const m=sums(), vals=[...m].filter(([k])=>names.includes(k)), max=Math.max(1,...D.length?years.length?years.flatMap(y=>{const s=new Map();for(const d of D)if(d.v[Yi]===y&&isN(d.v[M]))s.set(d.v[N],(s.get(d.v[N])||0)+d.v[M]);return [...s.values()];}):[...m.values()]:[1]);
+ map.setOption({textStyle:{fontFamily:FONT},tooltip:{formatter:p=>esc(p.name)+'<br><b>'+(isN(p.value)?fmt(p.value):'—')+'</b>'},
+  visualMap:{min:0,max,left:6,bottom:6,calculable:true,inRange:{color:['#eef5fd','#9cc4f2','#3f8ae0','#123f7a']},textStyle:{fontSize:12},formatter:v=>fmt(Math.round(v))},
+  series:[{type:'map',map:'akita',roam:true,selectedMode:false,aspectScale:0.78,layoutCenter:['50%','50%'],layoutSize:'96%',animationDurationUpdate:600,
+   label:{show:true,fontSize:11,color:'#191919',textBorderColor:'#fff',textBorderWidth:2},emphasis:{label:{fontSize:13},itemStyle:{areaColor:'#ffd640'}},
+   itemStyle:{borderColor:'#7b8894',borderWidth:0.8,areaColor:'#f6f7f9'},
+   data:names.map(n=>({name:n,value:m.has(n)?m.get(n):NaN,itemStyle:n===sel?{borderColor:'#e8590c',borderWidth:3}:{}}))}]});
+ const top=vals.sort((a,b)=>b[1]-a[1]).slice(0,10);
+ rank.setOption({textStyle:{fontFamily:FONT},grid:{left:90,right:70,top:4,bottom:4},xAxis:{type:'value',show:false},animationDurationUpdate:600,
+  yAxis:{type:'category',inverse:true,data:top.map(t=>t[0]),axisLine:{show:false},axisTick:{show:false},axisLabel:{fontSize:12,color:'#191919'}},
+  series:[{type:'bar',barMaxWidth:16,label:{show:true,position:'right',formatter:p=>fmt(p.value)},data:top.map(t=>({value:t[1],itemStyle:{color:t[0]===sel?'#e8590c':'#257de0',borderRadius:[0,4,4,0]}}))}]},true);
+ $('rn').textContent='上位 '+top.length;
+ $('tn').textContent=(sel||'全県')+' の '+RAW.cols[M].h+(year===null?'':'（'+year+'）');
+ $('tv').textContent=fmt(sel?(m.get(sel)||0):[...m.values()].reduce((a,b)=>a+b,0));
+ $('yl').textContent=year===null?'':year+(RAW.cols[Yi].h==='年度'?'年度':'年');
+ if(ready)table.replaceData(D.filter(d=>inYear(d)&&(!sel||d.v[N]===sel)).map(d=>{const o={id:d.id};d.v.forEach((v,i)=>{o['c'+i]=v;});return o;}));
+}
+let ready=false, wait=null;
+const ask=(e,x)=>window.__turboSend(e,x);
+const editor=(cell,rendered,ok,cancel)=>{const i=document.createElement('input');i.style.cssText='width:100%;text-align:right';i.value=fmt(cell.getValue()).replace(/,/g,'');let done=false;
+ const go=()=>{if(done)return;done=true;const s=i.value.normalize('NFKC').replace(/[,\s]/g,'');/^-?\d+(\.\d+)?$/.test(s)&&Number(s)!==cell.getValue()?ok(Number(s)):cancel();};
+ i.onblur=go;i.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)go();};rendered(()=>{i.focus();i.select();});return i;};
+const table=new Tabulator('#tbl',{data:[],index:'id',layout:'fitColumns',height:'100%',placeholder:'当てはまる明細がありません',
+ columns:RAW.cols.map((c,i)=>{const edit=NUMS.includes(c.h)&&!c.f;return {title:esc(c.h),field:'c'+i,hozAlign:c.t==='n'?'right':'left',headerHozAlign:c.t==='n'?'right':'left',
+  formatter:x=>esc(i===Yi?String(x.getValue()):fmt(x.getValue())),...(edit?{editor,cssClass:'edit'}:{})};})});
+table.on('tableBuilt',()=>{ready=true;draw();});
+table.on('cellEdited',x=>{const id=x.getData().id,i=Number(x.getField().slice(1)),v=x.getValue(),old=x.getOldValue();wait={id,i,old,v};ask('直す',{__id:id,__col:i+1,__old:old===null?'':String(old),__val:String(v)});});
+let got=0;
+window.taken=(L,end)=>{for(const [id,i,v] of L){const d=D.find(x=>x.id===id);if(d){d.v[i]=v;got++;}}if(!end)return;const w=wait,n=got;wait=null;got=0;
+ say(w?RAW.cols[w.i].h+'を '+fmt(w.old)+' → '+fmt(w.v)+' にして、シートに入れました。':n?'シートの直しを '+n+' か所取り込みました。':'シートと同じでした。');draw();};
+window.failed=t=>{wait=null;say(t,true);draw();};
+function say(t,bad){$('msg').textContent=t;$('msg').classList.toggle('bad',!!bad);}
+$('m').replaceChildren(...NUMS.map(h=>new Option(h,ix(h))));$('m').onchange=e=>{M=Number(e.target.value);draw();};
+if(years.length<2){$('yw').hidden=true;$('play').hidden=true;}else{const r=$('year');r.min=0;r.max=years.length-1;r.value=years.length-1;r.oninput=()=>{year=years[r.value];draw();};}
+$('play').onclick=()=>{clearInterval(timer);let k=0;const r=$('year'),step=()=>{r.value=k;year=years[k];draw();if(++k>=years.length)clearInterval(timer);};step();timer=setInterval(step,1100);};
+const pick=n=>{sel=sel===n?null:n;draw();};
+map.on('click',p=>{if(p.name)pick(p.name);});rank.on('click',p=>pick(p.name));
+$('all').onclick=()=>{sel=null;map.dispatchAction({type:'restore'});map.setOption({series:[{zoom:1,center:null}]});draw();};$('again').onclick=()=>ask('読み直す',{});
+new ResizeObserver(()=>{map.resize();rank.resize();}).observe($('app'));
+draw();
+</script>
+<!--動き-->
+</body></html>

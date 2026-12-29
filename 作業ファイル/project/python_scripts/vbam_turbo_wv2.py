@@ -18,13 +18,13 @@
 import re
 
 TURBO_RUNTIME_NAME = 'TurboWV2'
-TURBO_RUNTIME_VERSION = '2026-12-26a'
+TURBO_RUNTIME_VERSION = '2026-12-29d'
 
 _TURBO_RUNTIME_VBA = r'''Attribute VB_Name = "TurboWV2"
 Option Explicit
 
 ' ============================================================
-'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-26a
+'  VBA ターボ・エンジン（TurboWV2 ランタイム）  版: 2026-12-29d
 '  64bit 純 VBA / UserForm なし / 外部 DLL なし / 複数階層モーダル対応
 '  画面の便りは受け皿（Scripting.Dictionary）にたまり、VBA が取りに行く。窓や画面から VBA を直に呼ばせない
 '  （呼ばせると、VBA が止まった・消えた瞬間に Excel ごと落ちる）。クリップボード・一時ファイル不使用
@@ -134,6 +134,7 @@ Private Type TB_窓枠
     今の操作 As String   ' いまさばいている出来事の、操作の番号
     見せ先 As String     ' 仮の https で見せるフォルダ（空なら画面を文字で渡す）
     仮の画面 As String   ' 見せ先に書いた画面のファイル。閉じるときに消す
+    引き継ぐ As Boolean  ' VBA の変数がまとめて消えても、閉じずに続ける窓（引き継ぎを頼む）
 End Type
 
 Private Declare PtrSafe Function LoadLibraryW Lib "kernel32" (ByVal lpLibFileName As LongPtr) As LongPtr
@@ -187,9 +188,12 @@ Private Declare PtrSafe Function GetForegroundWindow Lib "user32" () As LongPtr
 Private Declare PtrSafe Function SetForegroundWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
 Private Declare PtrSafe Function LoadCursorW Lib "user32" (ByVal hInstance As LongPtr, ByVal lpCursorName As LongPtr) As LongPtr
 Private Declare PtrSafe Function SetCursor Lib "user32" (ByVal hCursor As LongPtr) As LongPtr
+Private Declare PtrSafe Function CopyIcon Lib "user32" (ByVal hIcon As LongPtr) As LongPtr
 Private Declare PtrSafe Function SendMessageTimeoutW Lib "user32" (ByVal hWnd As LongPtr, ByVal wMsg As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr, ByVal fuFlags As Long, ByVal uTimeout As Long, ByRef lpdwResult As LongPtr) As LongPtr
 
 Private Declare PtrSafe Function ImmGetDefaultIMEWnd Lib "imm32" (ByVal hWnd As LongPtr) As LongPtr
+Private Declare PtrSafe Function GetFocus Lib "user32" () As LongPtr
+Private Declare PtrSafe Function IsChild Lib "user32" (ByVal hWndParent As LongPtr, ByVal hWnd As LongPtr) As Long
 Private Declare PtrSafe Function DwmSetWindowAttribute Lib "dwmapi" (ByVal hWnd As LongPtr, ByVal dwAttribute As Long, ByRef pvAttribute As Long, ByVal cbAttribute As Long) As Long
 Private Declare PtrSafe Function OleSavePictureFile Lib "oleaut32" (ByVal lpdispPicture As Object, ByVal bstrFileName As LongPtr) As Long
 Private Declare PtrSafe Function CryptBinaryToStringW Lib "crypt32" (ByRef pbBinary As Byte, ByVal cbBinary As Long, ByVal dwFlags As Long, ByVal pszString As LongPtr, ByRef pcchString As Long) As Long
@@ -223,6 +227,7 @@ Private Const TB_SWP_NOACTIVATE As Long = &H10
 Private Const TB_SWP_FRAMECHANGED As Long = &H20
 Private Const TB_VK_ESCAPE As Long = &H1B
 Private Const TB_掃く印 As String = "TurboWV2_Esc"
+Private Const TB_継ぐ印 As String = "TurboWV2_Keep"
 Private Const TB_後の片付け As Long = 1000
 Private Const TB_WM_IME_CONTROL As Long = &H283
 Private Const TB_IDC_ARROW As LongPtr = 32512
@@ -293,6 +298,7 @@ Private m消し手 As LongPtr       ' Esc の覚えを消すだけの受け手�
 Private mEsc中 As Boolean     ' Esc で押された出来事をさばいている（閉じ終わるまで、二度押しの Esc でも止めない）
 Private m試し中 As Boolean
 Private m輪を止めた As Boolean, m前の矢印 As Long
+Private m写しの矢印 As LongPtr
 Private m通算連番 As Long
 
 ' ============================================================
@@ -396,6 +402,7 @@ Private Function フォームを回す(ByVal HTMLパス As String, ByVal 題 As 
         .連番 = 自分の番
         .親窓 = オーナー
         .常駐 = False
+        .引き継ぐ = False
         .止め主 = 0
         .差番 = 0
         .今の操作 = ""
@@ -497,18 +504,33 @@ Private Function フォームを回す(ByVal HTMLパス As String, ByVal 題 As 
     If m試し中 And 槽 = 0 Then 試しに書く "Result", 最後の結末
 End Function
 
-' フォームを開く間（中身の準備から窓が出るまで）は、Excel に「マクロを実行中」の輪を出させず、矢印のままにする。
-' 途中で止まって戻しそこねても、次にフォームを開いたときに元の形へ戻る。開いた後の出来事やマクロには効かせない
+' フォームの準備から閉じるまで、Excel に「マクロを実行中」の輪を出させず、矢印のままにする。
+' 途中で元へ戻すと、窓が出た瞬間や 1 文字打つたびに輪がちらつく。閉じたとき（最後の 1 枚）に元の形へ戻る
 Public Function くるくるを止める() As Boolean
     If Not m輪を止めた Then m前の矢印 = Application.Cursor
+    If m前の矢印 = 1 Then m前の矢印 = -4143    ' 前に途中で止まって戻しそこねた分は、既定へ戻す
     m輪を止めた = True
     Application.Cursor = 1    ' xlNorthwestArrow
+    ' Windows が「起動中」の輪を足すのは、もとの矢印の間だけ。同じ形の写しに替えておけば足されない
+    If m写しの矢印 = 0 Then m写しの矢印 = CopyIcon(LoadCursorW(0, TB_IDC_ARROW))
+    If m写しの矢印 <> 0 Then SetCursor m写しの矢印
+End Function
+
+' すぐ終わるマクロの頭に 1 行置く（輪を出さない）。どこで抜けても、手が空いたときに元の形へ戻る
+Public Function 輪を出さずに動かす() As Boolean
+    くるくるを止める
+    Application.OnTime Now, "'" & ThisWorkbook.Name & "'!TurboWV2.くるくるを戻す"
 End Function
 
 Public Function くるくるを戻す() As Boolean
-    If Not m輪を止めた Then Exit Function
+    Dim 槽 As Long
+    If Not m輪を止めた Then SetCursor LoadCursorW(0, TB_IDC_ARROW): Exit Function    ' 二重に予約された分。この予約で出た輪だけ消す
+    For 槽 = 0 To TB_MAX_DEPTH
+        If m枠(槽).実行中 And Not m枠(槽).閉じた Then Exit Function    ' まだ開いている
+    Next 槽
     m輪を止めた = False
     Application.Cursor = m前の矢印
+    SetCursor LoadCursorW(0, TB_IDC_ARROW)    ' 戻した途端に Excel が出す輪を、見える前に消す
 End Function
 
 ' Esc・Ctrl+Break で VBA を止めさせない。戻り値は前の値（中断を戻す に渡す）。
@@ -588,6 +610,7 @@ End Function
 ' 空いた枠を選ぶ（同じ持ち主で温めてある窓 → まだ使っていない枠 → ほかの空き の順）
 Private Function 空いた槽(ByVal オーナー As LongPtr) As Long
     Dim 槽 As Long, 新しい As Long, ほか As Long
+    閉じた常駐を下ろす
     新しい = -1: ほか = -1
     For 槽 = 0 To TB_MAX_DEPTH
         If Not m枠(槽).実行中 Then
@@ -635,15 +658,167 @@ Public Sub 常駐を見張る(Optional ByVal 内向き As Boolean)
     If Not m常駐中 Then Exit Sub
     常駐の中身をさばく
     If m常駐中 Then 常駐の見張りを掛ける
+    引き継ぎを控える
 End Sub
 
 ' 画面が、便りを受け皿に足した後に Application.OnTime で撃つ入口。
-' VBA の変数が消えた後に撃たれたら（開いている常駐が無いのに来たら）、残った窓を閉じる
+' VBA の変数が消えた後に撃たれたら（開いている常駐が無いのに来たら）、引き継ぎを頼んだ窓は続け、ほかの残った窓は閉じる
 Public Sub 常駐を即さばく(Optional ByVal 内向き As Boolean)
     中断を止める
-    If Not m常駐中 Then 迷子の窓を閉じる: Exit Sub
+    If Not m常駐中 Then 窓を引き継ぐ
+    If Not m常駐中 Then
+        迷子の窓を閉じる
+        If Application.Cursor = 1 And Not m輪を止めた Then Application.Cursor = -4143
+        Exit Sub
+    End If
     常駐の中身をさばく
     常駐の見張りを掛ける
+    引き継ぎを控える
+End Sub
+
+' 開いたままブックのコードを書き換える窓（マクロの並べ替えなど）が、出来事の中で頼む。全体コンパイルの済んだブックでは、
+' コードを 1 本動かすだけで VBA の変数がまとめて消える。頼んだ窓は、次の便りで続きから動く。
+' 戻すのはこのモジュールの覚えだけ。フォームの側の変数は、フォームのコードが自分で戻す
+Public Sub 引き継ぎを頼む()
+    Dim 槽 As Long: 槽 = 今の槽()
+    If 槽 >= 0 Then m枠(槽).引き継ぐ = m枠(槽).常駐
+End Sub
+
+' 便りをさばき終えるたびに、続けるのに要る値を受け皿（画面も持っているので消えない）へ控え、受け皿の番地を窓に付ける
+Private Sub 引き継ぎを控える()
+    Dim 槽 As Long, 控え As Object
+    For 槽 = 0 To TB_MAX_DEPTH
+        If m枠(槽).引き継ぐ And m枠(槽).常駐 And Not m枠(槽).閉じた And m枠(槽).窓 <> 0 And Not m枠(槽).皿 Is Nothing Then
+            Set 控え = CreateObject("Scripting.Dictionary")
+            控え("槽") = 槽
+            枠を写す 槽, 控え, False
+            Set 控え("書き") = m枠(槽).書き
+            Set m枠(槽).皿(TB_継ぐ印) = 控え
+            If GetPropW(m枠(槽).窓, StrPtr(TB_継ぐ印)) = 0 Then
+                呼ぶ0 ObjPtr(m枠(槽).皿), TB_VT_ADDREF
+                SetPropW m枠(槽).窓, StrPtr(TB_継ぐ印), ObjPtr(m枠(槽).皿)
+            End If
+        End If
+    Next 槽
+End Sub
+
+Private Sub 控えを外す(ByVal 窓 As LongPtr)
+    Dim 番地 As LongPtr
+    番地 = GetPropW(窓, StrPtr(TB_継ぐ印))
+    If 番地 = 0 Then Exit Sub
+    RemovePropW 窓, StrPtr(TB_継ぐ印)
+    解放 番地
+End Sub
+
+' 変数が消えた後も開いている窓の枠を、控えから戻す。戻した数を返す
+Private Function 窓を引き継ぐ() As Long
+    Dim 窓 As LongPtr, 次 As LongPtr, 家 As Long, 番地 As LongPtr, 空 As LongPtr, 槽 As Long
+    Dim 仮 As Object, 皿 As Object, 控え As Object
+    窓 = FindWindowExW(0, 0, 0, 0)
+    Do While 窓 <> 0
+        次 = FindWindowExW(0, 窓, 0, 0)
+        番地 = 0
+        If GetPropW(窓, StrPtr("TurboWV2:" & ThisWorkbook.Name)) <> 0 Then
+            GetWindowThreadProcessId 窓, 家
+            If 家 = GetCurrentProcessId() And 窓から槽を探す(窓) < 0 Then 番地 = GetPropW(窓, StrPtr(TB_継ぐ印))
+        End If
+        If 番地 <> 0 Then
+            CopyMemory VarPtr(仮), VarPtr(番地), 8
+            Set 皿 = 仮
+            CopyMemory VarPtr(仮), VarPtr(空), 8    ' 番地を借りただけの変数なので、数を減らさずに手放す
+            Set 控え = 皿(TB_継ぐ印)
+            槽 = 控え("槽")
+            If m枠(槽).窓 = 0 And Not m枠(槽).実行中 Then
+                枠を写す 槽, 控え, True
+                Set m枠(槽).皿 = 皿
+                Set m枠(槽).書き = 控え("書き")
+                m枠(槽).差番 = m枠(槽).差番 + 1000    ' 控えた後に渡した分があっても、画面の番号を追い越す
+                EnableWindow 窓, 1                    ' 入力を止めていたモーダルは、変数と一緒に消えている
+                m常駐中 = True
+                窓を引き継ぐ = 窓を引き継ぐ + 1
+            End If
+        End If
+        窓 = 次
+    Loop
+End Function
+
+' 続けるのに要る値を控えへ写す（戻す なら、控えから枠へ）
+Private Sub 枠を写す(ByVal 槽 As Long, ByVal 控え As Object, ByVal 戻す As Boolean)
+    With m枠(槽)
+        番地を写す 控え, "窓", .窓, 戻す
+        番地を写す 控え, "親窓", .親窓, 戻す
+        番地を写す 控え, "作成オーナー", .作成オーナー, 戻す
+        番地を写す 控え, "操作", .操作, 戻す
+        番地を写す 控え, "中身", .中身, 戻す
+        一つ写す 控え, "便り印", .便り印, 戻す
+        番地を写す 控え, "操作取っ手", .操作取っ手, 戻す
+        番地を写す 控え, "操作表", .操作表, 戻す
+        一つ写す 控え, "読番", .読番, 戻す
+        一つ写す 控え, "止め番", .止め番, 戻す
+        一つ写す 控え, "読期", .読期, 戻す
+        一つ写す 控え, "予約時刻", .予約時刻, 戻す
+        一つ写す 控え, "見せた", .見せた, 戻す
+        一つ写す 控え, "再利用", .再利用, 戻す
+        一つ写す 控え, "実行中", .実行中, 戻す
+        一つ写す 控え, "常駐", .常駐, 戻す
+        一つ写す 控え, "引き継ぐ", .引き継ぐ, 戻す
+        一つ写す 控え, "目印", .目印, 戻す
+        一つ写す 控え, "窓口", .窓口, 戻す
+        一つ写す 控え, "初期IME", .初期IME, 戻す
+        一つ写す 控え, "目標幅", .目標幅, 戻す
+        一つ写す 控え, "目標高", .目標高, 戻す
+        一つ写す 控え, "リサイズ可", .リサイズ可, 戻す
+        一つ写す 控え, "最小幅", .最小幅, 戻す
+        一つ写す 控え, "最小高", .最小高, 戻す
+        一つ写す 控え, "最大", .最大, 戻す
+        一つ写す 控え, "元左", .元枠.Left, 戻す
+        一つ写す 控え, "元上", .元枠.Top, 戻す
+        一つ写す 控え, "元右", .元枠.Right, 戻す
+        一つ写す 控え, "元下", .元枠.Bottom, 戻す
+        一つ写す 控え, "窓倍率", .窓倍率, 戻す
+        一つ写す 控え, "現ズーム", .現ズーム, 戻す
+        一つ写す 控え, "開き始め", .開き始め, 戻す
+        一つ写す 控え, "IME回", .IME回, 戻す
+        一つ写す 控え, "窓時刻", .窓時刻, 戻す
+        一つ写す 控え, "連番", .連番, 戻す
+        一つ写す 控え, "置き左", .置き左, 戻す
+        一つ写す 控え, "置き上", .置き上, 戻す
+        一つ写す 控え, "出した左", .出した左, 戻す
+        一つ写す 控え, "出した上", .出した上, 戻す
+        一つ写す 控え, "縮み", .縮み, 戻す
+        一つ写す 控え, "差番", .差番, 戻す
+        一つ写す 控え, "見せ先", .見せ先, 戻す
+        一つ写す 控え, "仮の画面", .仮の画面, 戻す
+    End With
+    番地を写す 控え, "m部品", m部品, 戻す
+    番地を写す 控え, "m作る口", m作る口, 戻す
+    一つ写す 控え, "m類", m類, 戻す
+    一つ写す 控え, "m置き場", m置き場, 戻す
+    一つ写す 控え, "m前の口", m前の口, 戻す
+    番地を写す 控え, "m環境", m環境, 戻す
+    番地を写す 控え, "m環境取っ手", m環境取っ手, 戻す
+    番地を写す 控え, "m環境表", m環境表, 戻す
+    一つ写す 控え, "m常駐時刻", m常駐時刻, 戻す
+    番地を写す 控え, "m消し手", m消し手, 戻す
+    一つ写す 控え, "m試し中", m試し中, 戻す
+    一つ写す 控え, "m輪を止めた", m輪を止めた, 戻す
+    一つ写す 控え, "m前の矢印", m前の矢印, 戻す
+    番地を写す 控え, "m写しの矢印", m写しの矢印, 戻す
+    一つ写す 控え, "m通算連番", m通算連番, 戻す
+End Sub
+
+' 64 ビットの番地は、辞書を通すと VBA が受け取れない（実行時エラー 458）。文字にして控える
+Private Sub 番地を写す(ByVal 控え As Object, ByVal 鍵 As String, ByRef 値 As LongPtr, ByVal 戻す As Boolean)
+    If 戻す Then 値 = CLngPtr(CStr(控え(鍵))) Else 控え(鍵) = CStr(値)
+End Sub
+Private Sub 一つ写す(ByVal 控え As Object, ByVal 鍵 As String, ByRef 値 As Variant, ByVal 戻す As Boolean)
+    Dim 写し As Variant
+    If 戻す Then
+        値 = 控え(鍵)
+    Else
+        写し = 値
+        控え(鍵) = 写し
+    End If
 End Sub
 
 Private Sub 常駐の中身をさばく()
@@ -654,6 +829,44 @@ Private Sub 常駐の中身をさばく()
     m常駐中 = 常駐があるか()
 End Sub
 
+' 外から閉じられた常駐は見張りの予約が片付けるが、長いマクロの間に予約の期限が切れることがある。次に開くときに済ませる
+Private Sub 閉じた常駐を下ろす()
+    Dim 槽 As Long
+    For 槽 = 0 To TB_MAX_DEPTH
+        If m枠(槽).常駐 And m枠(槽).閉じた And 槽 <> m現在槽 Then 常駐を下ろす 槽
+    Next 槽
+End Sub
+
+' シートを絞る窓は、開いたときのシートに効く（窓を出したままほかのブックやシートへ移っても、そちらを絞らない）
+Public Function 相手へ戻る(ByVal 相手 As Object) As Boolean
+    On Error GoTo だめ
+    If Not ActiveSheet Is 相手 Then
+        相手.Parent.Activate
+        相手.Activate
+    End If
+    相手へ戻る = (ActiveSheet Is 相手)
+だめ:
+End Function
+
+' マクロの一覧を作る側へ渡す部品の並び。道具が入れたモジュール（TurboWV2・TB_・TBE_）は、使う人のマクロではないので除く。
+' 番号でも名前でも引ける（元の VBComponents と同じ）
+Public Function 人の部品(ByVal 並び As Object) As Collection
+    Dim 物 As Object, 出す As Collection
+    Set 出す = New Collection
+    For Each 物 In 並び
+        If Not 道具の部品か(物) Then 出す.Add 物, 物.Name
+    Next 物
+    Set 人の部品 = 出す
+End Function
+
+Private Function 道具の部品か(ByVal 物 As Object) As Boolean
+    Dim 行数 As Long
+    If StrComp(物.Name, "TurboWV2", vbTextCompare) = 0 Or Left$(物.Name, 4) = "TBE_" Then 道具の部品か = True: Exit Function
+    If Left$(物.Name, 3) <> "TB_" Then Exit Function
+    行数 = 物.CodeModule.CountOfLines
+    If 行数 > 12 Then 行数 = 12
+    If 行数 > 0 Then 道具の部品か = (InStr(物.CodeModule.Lines(1, 行数), "VBA ターボ・エンジン") > 0)
+End Function
 Private Function 常駐があるか() As Boolean
     Dim 槽 As Long
     For 槽 = 0 To TB_MAX_DEPTH
@@ -693,6 +906,7 @@ Private Sub 常駐を下ろす(ByVal 槽 As Long)
     m枠(槽).常駐 = False
     m枠(槽).実行中 = False
     窓を隠す槽 槽
+    くるくるを戻す
     m常駐中 = 常駐があるか()
     If m常駐中 Or m常駐時刻 = 0 Then Exit Sub
     On Error Resume Next
@@ -723,11 +937,14 @@ Private Function 見張りが要るか() As Boolean
 End Function
 
 Private Sub 常駐の見張りを掛ける()
-    If Not m常駐中 Or m常駐時刻 <> 0 Then Exit Sub
+    If Not m常駐中 Then Exit Sub
+    ' 期限の過ぎた予約は Excel が捨てている（長いマクロの間に過ぎた）ので、掛け直す
+    If m常駐時刻 <> 0 And CDbl(Now) < CDbl(m常駐時刻) + 3# / 86400# Then Exit Sub
     If Not 見張りが要るか() Then Exit Sub
-    ' Application.OnTime は 1 秒精度のため Now + 1秒で時刻一致と日付またぎを保証
+    ' Application.OnTime は 1 秒精度のため Now + 1秒で時刻一致と日付またぎを保証。期限（2 秒）を付けるのは、
+    ' マクロからブックを閉じる途中だと取り消しが効かず、残った予約で Excel がブックを開き直すため
     m常駐時刻 = Now + TimeSerial(0, 0, 1)
-    Application.OnTime m常駐時刻, "'" & ThisWorkbook.Name & "'!TurboWV2.常駐を見張る"
+    Application.OnTime m常駐時刻, "'" & ThisWorkbook.Name & "'!TurboWV2.常駐を見張る", m常駐時刻 + TimeSerial(0, 0, 2)
 End Sub
 
 ' JS を現在アクティブな階層の WebView2 で即実行
@@ -975,6 +1192,7 @@ End Sub
 Private Sub 受け口を外す(ByVal 槽 As Long)
     If m枠(槽).窓 = 0 Or IsWindow(m枠(槽).窓) = 0 Then Exit Sub
     Escを片付け終える m枠(槽).窓, IIf(mEsc中, TB_後の片付け, 0)
+    控えを外す m枠(槽).窓
     便りの口を外す 槽
 End Sub
 
@@ -1047,6 +1265,7 @@ Private Function 迷子の窓を閉じる() As Long
             GetWindowThreadProcessId 窓, 家
             If 家 = GetCurrentProcessId() And 窓から槽を探す(窓) < 0 Then
                 Escを片付け終える 窓
+                控えを外す 窓
                 DestroyWindow 窓
                 迷子の窓を閉じる = 迷子の窓を閉じる + 1
             End If
@@ -1071,14 +1290,12 @@ End Function
 ' 残った予約の後始末。コードでブックを閉じる途中（Workbook.Close の中）は、取り消しが「成功」と返るだけで効かず、
 ' 残ったまま閉じると Excel がブックを開き直す。2 回目の取り消しも「成功」ならその場面なので、期限が切れるまで待つ
 ' （期限切れの予約は Excel が捨てる）
-Private Sub 残る予約を消す(ByVal 槽 As Long)
-    Dim 期限 As Double, 宛先 As String, 回 As Long
-    期限 = 期限を読む(槽)
-    宛先 = "'" & ThisWorkbook.Name & "'!TurboWV2.常駐を即さばく"
+Private Sub 予約を取り消す(ByVal 時刻 As Double, ByVal 宛先 As String, ByVal 期限 As Double)
+    Dim 回 As Long
     On Error Resume Next
-    Application.OnTime m枠(槽).予約時刻, 宛先, , False
+    Application.OnTime 時刻, 宛先, , False
     Err.Clear
-    Application.OnTime m枠(槽).予約時刻, 宛先, , False
+    Application.OnTime 時刻, 宛先, , False
     If Err.Number = 0 Then
         For 回 = 1 To 80
             If CDbl(Now) > 期限 + 0.9 / 86400# Then Exit For
@@ -1086,6 +1303,10 @@ Private Sub 残る予約を消す(ByVal 槽 As Long)
         Next 回
     End If
     On Error GoTo 0
+End Sub
+
+Private Sub 残る予約を消す(ByVal 槽 As Long)
+    予約を取り消す m枠(槽).予約時刻, "'" & ThisWorkbook.Name & "'!TurboWV2.常駐を即さばく", 期限を読む(槽)
 End Sub
 
 Private Sub 便りの口を外す(ByVal 槽 As Long)
@@ -1124,7 +1345,7 @@ Public Sub 完全に片付ける()
     ' 変数が消えた後に閉じるときは、予約の時刻が分からず取り消せない。残った窓があったときだけ、期限が切れるのを待つ
     If 迷子の窓を閉じる() > 0 Then Sleep 2900
     If m常駐時刻 <> 0 Then
-        Application.OnTime m常駐時刻, "'" & ThisWorkbook.Name & "'!TurboWV2.常駐を見張る", , False
+        予約を取り消す CDbl(m常駐時刻), "'" & ThisWorkbook.Name & "'!TurboWV2.常駐を見張る", CDbl(m常駐時刻) + 2# / 86400#
     End If
     On Error GoTo 0
     m常駐時刻 = 0
@@ -1157,6 +1378,7 @@ Private Sub 枠を片付ける(ByVal 槽 As Long)
     If m枠(槽).窓 <> 0 Then
         If IsWindow(m枠(槽).窓) <> 0 Then
             Escを片付け終える m枠(槽).窓
+            控えを外す m枠(槽).窓
             位置を覚える 槽
             DestroyWindow m枠(槽).窓
         End If
@@ -1491,7 +1713,6 @@ Private Sub 窓を見せる(ByVal 槽 As Long)
     SetForegroundWindow m枠(槽).窓
     If m枠(槽).操作 <> 0 Then 呼ぶ1長 m枠(槽).操作, TB_VT_CTRL_MOVE_FOCUS, 0
     m枠(槽).見せた = True
-    くるくるを戻す
     Escを片付け始める m枠(槽).窓
     m枠(槽).窓時刻 = Timer
     m枠(槽).窓倍率 = GetDpiForWindow(m枠(槽).窓)
@@ -2374,9 +2595,13 @@ Public Function JS文字(ByVal 元 As String) As String
 End Function
 
 Private Sub IMEを合わせる(ByVal 窓 As LongPtr, ByVal 形 As String)
-    Dim 入力 As LongPtr, 戻 As LongPtr, 開く As Long, 変換 As Long
+    Dim 受け As LongPtr, 入力 As LongPtr, 戻 As LongPtr, 開く As Long, 変換 As Long
     If 窓 = 0 Or Len(形) = 0 Then Exit Sub
-    入力 = ImmGetDefaultIMEWnd(窓)
+    ' 字を受けているのは WebView2 の側の窓（別のプロセス）。自分の窓に頼むと、シートの側の日本語入力だけが変わる
+    受け = GetFocus()
+    If 受け = 0 Then Exit Sub
+    If 受け <> 窓 And IsChild(窓, 受け) = 0 Then Exit Sub
+    入力 = ImmGetDefaultIMEWnd(受け)
     If 入力 = 0 Then Exit Sub
     開く = 1
     Select Case LCase$(形)
@@ -3225,6 +3450,7 @@ Public Function TB_性質を渡す(ByRef 状 As TB_状型, ByVal 名 As String, 
             Case "height": TB_窓高設定 状, CDbl(値), 枠高
             Case "insideheight": TB_窓高設定 状, CDbl(値) + 枠高, 枠高
             Case "left", "top": TB_位置書く 状, 性質, CDbl(値)
+            Case "tag": 状.性質("__tag") = CStr(値)
         End Select
         Exit Function
     End If
@@ -3245,6 +3471,7 @@ Public Function TB_性質を答える(ByRef 状 As TB_状型, ByVal 窓口 As St
     If Len(名) = 0 Then
         Select Case LCase$(性質)
             Case "caption": 答 = TB_性質読む(状, "__caption")
+            Case "tag": 答 = TB_性質読む(状, "__tag")
             Case "left", "top": 答 = TB_位置読む(状, 窓口, 性質)
             Case Else: 答 = CDbl(Val(TB_性質読む(状, "_form." & 性質)))
         End Select
