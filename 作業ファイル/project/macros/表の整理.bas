@@ -10267,6 +10267,8 @@ SkipMyKey:
     Dim sh As Worksheet
     For Each sh In wbk.Sheets
         If sh.Name = ws.Name Then GoTo NextSheet
+        ' 道具が作る控え（レシピの __recipe_… と、このマクロの 控_突合_…）は相手にしない＝自分どうしを比べて全部「一致」になっていた（2026-12-31）
+        If Left$(sh.Name, 2) = "__" Or Left$(sh.Name, 5) = "控_突合_" Then GoTo NextSheet
         Dim shUr As Range
         On Error Resume Next: Set shUr = sh.UsedRange: On Error GoTo 0
         If shUr Is Nothing Then GoTo NextSheet

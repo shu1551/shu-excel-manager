@@ -2039,7 +2039,7 @@ _CELL_REF_RE = re.compile(r"(?<![A-Za-z_!])\$?([A-Z]{1,3})\$?(\d{1,7})(?![\d(])"
 _macro_book_cache = {}
 
 
-_SHELF_OWNERS = ('秀マネージャー.xlam', '秀コンボ.xlam')      # 棚の持ち主を探す順（2 冊に分ける前の秀コンボ.xlam も見る）
+_SHELF_OWNERS = ('excelコンボ.xlam', '秀マネージャー.xlam', '秀コンボ.xlam')      # 棚の持ち主を探す順（小文字で比べる。後ろの 2 つは前の版の名前）
 
 
 def _owner_projects(xl, projects):
@@ -2299,7 +2299,7 @@ def _seiri_fire_request(xl, wb, ws, request, before_snap):
     from vbam_vba import run_book_macro
     src, lines = _shelf_source(xl)
     if not src:
-        print("依頼の文に当たる棚: 棚（秀マネージャー）が開いていないので撃っていません")
+        print("依頼の文に当たる棚: 棚（Excelコンボ）が開いていないので撃っていません")
         return []
     # レシピの名前で頼まれたら、そのレシピを 1 回で撃つ（棚番 段 4・2026-10-15。控えは seiri の控え 1 つ＝戻すとレシピの前に戻る）
     q = str(src).replace("'", "''")
@@ -3152,7 +3152,7 @@ def cmd_seiri(args):
         else:
             print("次の手: 棚が開いているブック・アドインに無いため、自動修正は行っていません。"
                   "エラーセルだけ、上の表と式を見てその場で write-cells で直す"
-                  "（棚を使う場合は秀マネージャー.xlsm を開いて再度 seiri を撃つ）。"
+                  "（棚を使う場合はExcelコンボ.xlsm を開いて再度 seiri を撃つ）。"
                   "報告は要点だけ 3 行程度（5 行以内）（何をどこに直したかを番地で。経過・秒数・長い説明は書かない）")
     elif not errs:
         print("次の手: なし＝これで仕上がり（先撃ちは 1 回で終える）。道具をこれ以上撃たない"
@@ -3206,7 +3206,7 @@ def _shelf_source(xl):
 
     make_catalog.py（作業ファイル\\project\\fixtures\\shelf_exam）と同じ畳み方を道具側に持たせた。
     固定の shelf_catalog.tsv を鵜呑みにせず、開いているブック・アドインの中身から毎回組み立てる
-    （棚が増減しても道具の目録が古くならない）。秀マネージャー.xlam（無ければ秀コンボ.xlam）が載っていれば優先して持ち主にする（2026-10-09）。
+    （棚が増減しても道具の目録が古くならない）。Excelコンボ.xlam（無ければ前の名前の秀マネージャー.xlam・秀コンボ.xlam）が載っていれば優先して持ち主にする（2026-10-09）。
     """
     if _SHELF_SOURCE_CACHE.get('res'):
         return _SHELF_SOURCE_CACHE['res']
@@ -3396,7 +3396,7 @@ def _shelf_words(wb, path, apply, tries):
     try:
         wb.VBProject.VBComponents('コンボ道具')
     except Exception:
-        print(f"直す棚のブック（コンボ道具のある秀マネージャー.xlsm）を前に出してください（いま前: {wb.Name}）")
+        print(f"直す棚のブック（コンボ道具のある Excelコンボ.xlsm）を前に出してください（いま前: {wb.Name}）")
         return False
     try:
         edits = vp.read_words_edits(path)

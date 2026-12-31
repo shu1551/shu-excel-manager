@@ -1863,8 +1863,21 @@ def _print_macro_rows(rows, details=None):
             print(f"  {d['name']}{extra}{cmt}")
 
 
-def cmd_list(args):
-    """マクロ(プロシージャ)一覧"""
+def _project_label(p):
+    """プロジェクトの見出し（ファイル名。取れなければプロジェクト名）"""
+    try:
+        if p.Filename:
+            return os.path.basename(p.Filename)
+    except Exception:
+        pass
+    return p.Name
+
+
+def _pick_projects(args):
+    """list / list-modules / list-forms の対象プロジェクトを選ぶ（--all・--personal・--addin・無指定）。
+
+    戻り値はプロジェクトのリスト。選べなければ None（訳は出力済み）。
+    """
     load_addins = getattr(args, 'personal', False) or getattr(args, 'addin', False) or getattr(args, 'all', False)
     target_file, _ = parse_target_and_rest(args.posargs)
     # 参照するだけのコマンド。閉じたブックを自動で開く場合に Workbook_Open /
@@ -1886,64 +1899,47 @@ def cmd_list(args):
                 time.sleep(0.5)
                 continue
             print(f"エラー: VBAプロジェクトモデルへのアクセスが拒否されました: {ex}", file=sys.stderr)
-            return False
+            return None
 
-    # 対象のプロジェクトを選択
-    target_projects = []
     if getattr(args, 'all', False):
-        target_projects = all_projects
-    elif getattr(args, 'personal', False):
-        found = None
+        return all_projects
+    if getattr(args, 'personal', False):
         for p in all_projects:
             try:
-                fname = os.path.basename(p.Filename).lower()
-                if fname in ("personal.xlsb", "personal.xls"):
-                    found = p
-                    break
+                if os.path.basename(p.Filename).lower() in ("personal.xlsb", "personal.xls"):
+                    return [p]
             except Exception:
                 continue
-        if not found:
-            print("エラー: 個人用マクロブック (PERSONAL.XLSB) がロードされていません。", file=sys.stderr)
-            return False
-        target_projects.append(found)
-    elif getattr(args, 'addin', False):
+        print("エラー: 個人用マクロブック (PERSONAL.XLSB) がロードされていません。", file=sys.stderr)
+        return None
+    if getattr(args, 'addin', False):
         target_addin = _select_addin_project(all_projects, args.addin)
-        if target_addin is None:
-            return False
-        target_projects.append(target_addin)
-    else:
-        found = None
+        return None if target_addin is None else [target_addin]
+    for p in all_projects:
         try:
-            for p in all_projects:
-                try:
-                    if p.Filename.lower() == default_wb.FullName.lower():
-                        found = p
-                        break
-                except Exception:
-                    continue
+            if p.Filename.lower() == default_wb.FullName.lower():
+                return [p]
         except Exception:
-            pass
-        if not found:
-            try:
-                found = default_wb.VBProject
-            except Exception as ex:
-                print(f"エラー: VBProjectの取得に失敗しました: {ex}", file=sys.stderr)
-                return False
-        target_projects.append(found)
+            continue
+    try:
+        found = default_wb.VBProject
+    except Exception as ex:
+        print(f"エラー: VBProjectの取得に失敗しました: {ex}", file=sys.stderr)
+        return None
+    return [found]
 
-    def get_project_display_name(p):
-        try:
-            if p.Filename:
-                return os.path.basename(p.Filename)
-        except Exception:
-            pass
-        return p.Name
+
+def cmd_list(args):
+    """マクロ(プロシージャ)一覧"""
+    target_projects = _pick_projects(args)
+    if target_projects is None:
+        return False
 
     is_all = getattr(args, 'all', False)
     if is_all:
         all_results, all_rows = {}, {}
         for proj in target_projects:
-            proj_name = get_project_display_name(proj)
+            proj_name = _project_label(proj)
             try:
                 macros, _info, rows = _scan_macros(proj, standard=getattr(args, 'standard', False))
             except Exception as ex:
@@ -1963,7 +1959,7 @@ def cmd_list(args):
         return True
 
     proj = target_projects[0]
-    proj_name = get_project_display_name(proj)
+    proj_name = _project_label(proj)
     mod_filter = getattr(args, 'module_opt', None)
     detail = getattr(args, 'detail', False)
     try:
@@ -1989,87 +1985,19 @@ def cmd_list(args):
 
 def cmd_list_modules(args):
     """モジュール一覧"""
-    load_addins = getattr(args, 'personal', False) or getattr(args, 'addin', False) or getattr(args, 'all', False)
-    target_file, _ = parse_target_and_rest(args.posargs)
-    # 参照するだけのコマンド → 読み取り専用で開く（Workbook_Open を起こさない）
-    xl, default_wb = get_workbook(target_file, load_addins=load_addins, readonly=True)
-
-    # 全プロジェクトをリスト化 (ビジーエラー対策としてリトライ)
-    import time
-    all_projects = []
-    for attempt in range(5):
-        try:
-            all_projects = []
-            for p in xl.VBE.VBProjects:
-                all_projects.append(p)
-            break
-        except Exception as ex:
-            if "800ac472" in str(ex) and attempt < 4:
-                time.sleep(0.5)
-                continue
-            print(f"エラー: VBAプロジェクトモデルへのアクセスが拒否されました: {ex}", file=sys.stderr)
-            return False
-
-    # 対象のプロジェクトを選択
-    target_projects = []
-    if getattr(args, 'all', False):
-        target_projects = all_projects
-    elif getattr(args, 'personal', False):
-        found = None
-        for p in all_projects:
-            try:
-                fname = os.path.basename(p.Filename).lower()
-                if fname in ("personal.xlsb", "personal.xls"):
-                    found = p
-                    break
-            except Exception:
-                continue
-        if not found:
-            print("エラー: 個人用マクロブック (PERSONAL.XLSB) がロードされていません。", file=sys.stderr)
-            return False
-        target_projects.append(found)
-    elif getattr(args, 'addin', False):
-        target_addin = _select_addin_project(all_projects, args.addin)
-        if target_addin is None:
-            return False
-        target_projects.append(target_addin)
-    else:
-        found = None
-        try:
-            for p in all_projects:
-                try:
-                    if p.Filename.lower() == default_wb.FullName.lower():
-                        found = p
-                        break
-                except Exception:
-                    continue
-        except Exception:
-            pass
-        if not found:
-            try:
-                found = default_wb.VBProject
-            except Exception as ex:
-                print(f"エラー: VBProjectの取得に失敗しました: {ex}", file=sys.stderr)
-                return False
-        target_projects.append(found)
+    target_projects = _pick_projects(args)
+    if target_projects is None:
+        return False
 
     type_names = {1: '標準モジュール', 2: 'クラスモジュール',
                   3: 'フォーム', 100: 'シート/ThisWorkbook'}
-
-    def get_project_display_name(p):
-        try:
-            if p.Filename:
-                return os.path.basename(p.Filename)
-        except Exception:
-            pass
-        return p.Name
 
     is_all = getattr(args, 'all', False)
     if is_all:
         all_results = {}
         for proj in target_projects:
             modules = []
-            proj_name = get_project_display_name(proj)
+            proj_name = _project_label(proj)
             try:
                 for comp in proj.VBComponents:
                     tname = type_names.get(comp.Type, f'Type={comp.Type}')
@@ -2091,7 +2019,7 @@ def cmd_list_modules(args):
         return True
 
     proj = target_projects[0]
-    proj_name = get_project_display_name(proj)
+    proj_name = _project_label(proj)
     modules = []
     try:
         for comp in proj.VBComponents:
@@ -2114,77 +2042,9 @@ def cmd_list_modules(args):
 
 def cmd_list_forms(args):
     """フォーム一覧（UserForm のみ抽出。キャプション・コントロール数・コード行数付き）"""
-    load_addins = getattr(args, 'personal', False) or getattr(args, 'addin', False) or getattr(args, 'all', False)
-    target_file, _ = parse_target_and_rest(args.posargs)
-    # 参照するだけのコマンド → 読み取り専用で開く（Workbook_Open を起こさない）
-    xl, default_wb = get_workbook(target_file, load_addins=load_addins, readonly=True)
-
-    # 全プロジェクトをリスト化 (ビジーエラー対策としてリトライ)
-    import time
-    all_projects = []
-    for attempt in range(5):
-        try:
-            all_projects = []
-            for p in xl.VBE.VBProjects:
-                all_projects.append(p)
-            break
-        except Exception as ex:
-            if "800ac472" in str(ex) and attempt < 4:
-                time.sleep(0.5)
-                continue
-            print(f"エラー: VBAプロジェクトモデルへのアクセスが拒否されました: {ex}", file=sys.stderr)
-            return False
-
-    # 対象のプロジェクトを選択（list-modules と同じ流儀）
-    target_projects = []
-    if getattr(args, 'all', False):
-        target_projects = all_projects
-    elif getattr(args, 'personal', False):
-        found = None
-        for p in all_projects:
-            try:
-                fname = os.path.basename(p.Filename).lower()
-                if fname in ("personal.xlsb", "personal.xls"):
-                    found = p
-                    break
-            except Exception:
-                continue
-        if not found:
-            print("エラー: 個人用マクロブック (PERSONAL.XLSB) がロードされていません。", file=sys.stderr)
-            return False
-        target_projects.append(found)
-    elif getattr(args, 'addin', False):
-        target_addin = _select_addin_project(all_projects, args.addin)
-        if target_addin is None:
-            return False
-        target_projects.append(target_addin)
-    else:
-        found = None
-        try:
-            for p in all_projects:
-                try:
-                    if p.Filename.lower() == default_wb.FullName.lower():
-                        found = p
-                        break
-                except Exception:
-                    continue
-        except Exception:
-            pass
-        if not found:
-            try:
-                found = default_wb.VBProject
-            except Exception as ex:
-                print(f"エラー: VBProjectの取得に失敗しました: {ex}", file=sys.stderr)
-                return False
-        target_projects.append(found)
-
-    def get_project_display_name(p):
-        try:
-            if p.Filename:
-                return os.path.basename(p.Filename)
-        except Exception:
-            pass
-        return p.Name
+    target_projects = _pick_projects(args)
+    if target_projects is None:
+        return False
 
     def collect_forms(proj):
         forms = []
@@ -2224,7 +2084,7 @@ def cmd_list_forms(args):
     if getattr(args, 'all', False):
         all_results = {}
         for proj in target_projects:
-            proj_name = get_project_display_name(proj)
+            proj_name = _project_label(proj)
             try:
                 all_results[proj_name] = collect_forms(proj)
             except Exception as ex:
@@ -2261,7 +2121,7 @@ def cmd_list_forms(args):
         return True
 
     proj = target_projects[0]
-    proj_name = get_project_display_name(proj)
+    proj_name = _project_label(proj)
     try:
         forms = collect_forms(proj)
     except Exception as ex:
@@ -2339,21 +2199,9 @@ def _suggest_similar(name, candidates, label="もしかして", wb=None):
     print("  py vba_manager.py list で一覧を確認できます。")
 
 
-# 秀コンボは 2 冊: 窓の側（秀コンボ）と棚の側（秀マネージャー）。窓の側の「棚つなぎ」は棚の手続きと同じ名前の橋だけを持つ＝本物ではない
-SHELF_STEM, WINDOW_STEM, BRIDGE_MODULE = '秀マネージャー', '秀コンボ', '棚つなぎ'
-
-
-def _register_macro_book(xl, book):
-    """「アドインの更新登録」を撃つブックの名前。棚の側（秀マネージャー）はマクロを持たないので、開いている秀コンボのマクロで撃つ。
-    秀コンボが開いていなければ None。"""
-    if os.path.splitext(book)[0] != SHELF_STEM:
-        return book
-    for ext in ('.xlam', '.xlsm'):
-        try:
-            return str(xl.Workbooks(WINDOW_STEM + ext).Name)
-        except Exception:
-            continue
-    return None
+# アドインは独立した 2 冊: 棚と Excelコンボの窓（Excelコンボ・2026-12-31 に 秀マネージャー から改名）と、小道具の窓（秀コンボ）。
+# どちらも「アドインの更新登録」を自分で持つ。分ける途中の版の「棚つなぎ」は、棚の手続きと同じ名前の橋だけを持つ＝本物ではない
+SHELF_STEM, WINDOW_STEM, BRIDGE_MODULE = 'Excelコンボ', '秀コンボ', '棚つなぎ'
 
 
 def _other_books_with_proc(wb, name):
@@ -6072,6 +5920,9 @@ def cmd_call_graph(args):
     return not unresolved
 
 
+# 診断の案内文に出すコマンド（本文中・次の手）。kenshin.py は自分の名前に差し替える
+_CHECKUP_CMD = ("checkup", "py vba_manager.py checkup")
+
 def _checkup_one(xl, wb, note=None, ack_all=False, quiet=False, include_forms=True):
     """1ブックぶんの健康診断（収集・検査・履歴比較まで）。
 
@@ -6297,7 +6148,7 @@ def _checkup_one(xl, wb, note=None, ack_all=False, quiet=False, include_forms=Tr
     L.append(f"- 総合判定: **{rating}**"
              "（A=所見なし / B=所見あり / C=壊れた参照・呼び出しあり。機械的な分類です）")
     if forms_skipped:
-        L.append("- フォーム検査: 未実施（`checkup --form` で実施）")
+        L.append(f"- フォーム検査: 未実施（`{_CHECKUP_CMD[0]} --form` で実施）")
     if vba_error:
         L.append("- ⚠ **VBA は検査できませんでした**（プロジェクトのパスワード保護、"
                  "または VBOM 未信頼）。以下はシート側だけの縮退診断です")
@@ -6541,7 +6392,7 @@ def _checkup_one(xl, wb, note=None, ack_all=False, quiet=False, include_forms=Tr
     L.append("- 修正前の影響確認: `py vba_manager.py impact <マクロ名>`（呼び元・呼び先を間接まで一覧）")
     L.append("- 経過観察: `py vba_manager.py 健康診断 --history`（診断履歴の一覧表）")
     if forms_skipped:
-        L.append("- フォーム込みのフル診断: `py vba_manager.py checkup --form`")
+        L.append(f"- フォーム込みのフル診断: `{_CHECKUP_CMD[1]} --form`")
     if form_findings_active:
         L.append("- フォームの修正: `py form_tool.py`（move / align / tab-order …）")
     if unresolved:
@@ -8456,7 +8307,7 @@ def _addin_shape_gate(wb):
                         seen_pos[pos] = nm
                 except Exception:
                     continue
-        want = {WINDOW_STEM + '.xlsm': 3, SHELF_STEM + '.xlsm': 2}.get(str(wb.Name))   # 目次のボタンの数
+        want = {WINDOW_STEM + '.xlsm': 2, SHELF_STEM + '.xlsm': 3}.get(str(wb.Name))   # 目次のボタンの数
         if want:
             try:
                 mokuji = wb.Worksheets('目次')
@@ -8505,9 +8356,6 @@ def cmd_register_addin(args):
     stem, ext = os.path.splitext(book)
     if ext.lower() not in ('.xlsm', '.xlsb'):
         print(f"エラー: {book} はマクロを持てる形式ではありません（.xlsm / .xlsb を前に出してください）")
-        return False
-    if _register_macro_book(xl, book) is None:
-        print(f"エラー: {book} の更新登録は秀コンボのマクロで撃ちます。秀コンボ.xlsm（またはアドイン）を開いてから撃ってください")
         return False
     blanks = []
     for other in xl.Workbooks:
@@ -8594,7 +8442,7 @@ def cmd_register_addin(args):
     try:
         try:
             wb.Activate()
-            q = (_register_macro_book(xl, book) or book).replace("'", "''")
+            q = book.replace("'", "''")
             xl.Application.Run(f"'{q}'!{_ADDIN_REGISTER_MACRO}")    # 素の Run（ハーネスを置かない）
         except Exception as ex:
             print(f"エラー: 更新登録を撃てませんでした: {ex}")
