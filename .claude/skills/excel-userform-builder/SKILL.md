@@ -181,6 +181,7 @@ py vba_manager.py turbo-merge [変換済みのブック] --join まとめ先=元
 py vba_manager.py turbo-from-userform <フォーム名> --embed --theme blue --png
 py vba_manager.py turbo-shot <フォーム名>                             # 本物の窓を写真に・はみ出しを検査
 py vba_manager.py turbo-test <フォーム名> --set 欄=値 --click ボタン名   # 本物の窓で操作（--rclick 欄・--key 欄:キー・--child 開くボタン）
+py vba_manager.py turbo-try 台本.json   # 閉じているブックを別の Excel で開き、窓をマウス・キー・投げ込みで動かして確かめる（使う人の Excel に触らない。引数なしで台本の書き方。playwright の台本を手で書かない）
 py vba_manager.py turbo-check <フォーム名>                            # 変換 → コンパイル → 写真 → 実機の動きを一度に
 py vba_manager.py turbo-palette <フォーム名>                          # 配色を並べた 1 枚の比較
 py vba_manager.py turbo-module                                        # TurboWV2 だけを入れる・新しくする

@@ -39,7 +39,7 @@ inspect-gui [マクロ] / capabilities [コマンド] / metrics / process [--kil
 close-form [題名] [--list] / vbe-reset [--check] / unstick [--fix] / close-vbe   # 表示中フォームを閉じる・中断モード解除・Excelの詰まり解除・VBEを閉じる
 form-to-vba <フォーム> [--all] [--add モジュール] [--verify]   # UserForm を作成マクロに変換
 html-form-from-table <表> [--png] [--test] / html-form-module [HTML] / html-form-shot <HTML> [名前=値] / html-form-test <マクロ> [名前=値] [--cancel]   # HTML の入力フォーム（Edge の小さな窓）
-turbo-estimate <フォーム>（変換の見積もり・何も書かない） / turbo-from-userform <フォーム> [--embed] [--theme 名] / turbo-check <フォーム> / turbo-shot / turbo-test / turbo-palette / turbo-module / turbo-build   # UserForm を HTML の窓へ置き換える（VBA ターボ・WebView2・64bit。詳しくは excel-userform-builder の E.）
+turbo-estimate <フォーム>（変換の見積もり・何も書かない） / turbo-from-userform <フォーム> [--embed] [--theme 名] / turbo-check <フォーム> / turbo-shot / turbo-test / turbo-try <台本.json> / turbo-palette / turbo-module / turbo-build   # UserForm を HTML の窓へ置き換える（VBA ターボ・WebView2・64bit。詳しくは excel-userform-builder の E.）
 turbo-analyze [テーブル名|シート!範囲] [--value 列] [--date 列] [--by 棒,縦,横] [--button] [--png]   # 表から、触れる分析画面（グラフを押すと明細が絞られ、直した数がシートに入る）を作る
 turbo-calendar [テーブル名|シート!範囲] [--title 列] [--start 列] [--end 列] [--who 列] [--kind 列] [--button] [--png]   # 予定の表から、つかんで動かせるカレンダー（動かすとシートの日付が変わる）を作る
 turbo-shift [シート名|シート!範囲] [--people 名前,…|人数] [--month 2027-1] [--kinds 早,遅,夜*] [--need 3/2,3/2,2/2] [--max 5] [--off 9] [--button] [--overwrite] [--png]   # シフト表を画面で組む（手で組む・自動で組む）。今ある表を使うか、--people で新しく作る

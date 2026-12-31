@@ -282,6 +282,64 @@ def test_turbo_test_script_parser_and_actions():
     assert opts == {'keep': False, 'expect_vbe': False, 'measure_reuse': False, 'out_png': None, 'strict': True}
 
 
+def test_turbo_try_script_and_keys(tmp_path):
+    """turbo-try の台本は、Excel を起こす前に外れを言う。{out} は置き場に替わる"""
+    import pytest
+    import vbam_turbo_try as tt
+    book = tmp_path / '本.xlsm'
+    book.write_bytes(b'x')
+    base = {'book': str(book), 'macro': '開く', 'out': str(tmp_path / 'o')}
+    sc = tt.load_script({**base, 'steps': [{'drop': '{out}/a.pdf'}, {'wait': 'now===0', 'sec': 3}]})
+    assert sc['settings'] == '本'
+    assert sc['steps'][0]['drop'] == str(tmp_path / 'o').replace('\\', '/') + '/a.pdf'
+    for bad in ({'steps': [{'click': '#a', 'key': 'F2'}]}, {'steps': [{'nani': 1}]}, {'steps': [{'key': 'Hyper+a'}]},
+                {'macro': ''}, {'book': 'C:/無い.xlsm'}, {'files': {'a.pdf': 'C:/無い.pdf'}}, {'settings': 'a\\b'}):
+        with pytest.raises(ValueError):
+            tt.load_script({**base, **bad})
+    assert tt.parse_key('Control+Shift+s') == ('s', 83, 10)
+    assert tt.parse_key('F2') == ('F2', 113, 0)
+    assert tt.parse_key('Enter') == ('Enter', 13, 0)
+
+
+def test_turbo_try_step_expect_and_overlap():
+    """食い違いは AssertionError・押せない所は理由つきで止まる"""
+    import pytest
+    import vbam_turbo_try as tt
+
+    class Ws:
+        def __init__(self, v):
+            self.v = v
+
+        def call(self, method, params=None):
+            return {'result': {'result': {'value': self.v}}}
+    assert tt.run_step(tt._Page(Ws(3)), {'expect': 'n', 'is': 3}, '') == 3
+    with pytest.raises(AssertionError):
+        tt.run_step(tt._Page(Ws(4)), {'expect': 'n', 'is': 3}, '')
+    with pytest.raises(RuntimeError, match='重なっている'):
+        tt.run_step(tt._Page(Ws('上に別の物が重なっている')), {'click': '#a'}, '')
+
+
+def test_turbo_try_settings_roundtrip():
+    """試しで変わった SaveSetting を、控えのとおりに戻す（もとが無ければ消す）"""
+    import winreg
+    import vbam_turbo_try as tt
+    name = 'vbam_turbo_try_test'
+    path = tt.SETTINGS_ROOT + '\\' + name
+    assert tt._read_settings(name) is None
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, path + '\\a') as s:
+            winreg.SetValueEx(s, 'x', 0, winreg.REG_SZ, '1')
+        before = tt._read_settings(name)
+        assert tt._restore_settings(name, before) is False
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, path + '\\b') as s:
+            winreg.SetValueEx(s, 'y', 0, winreg.REG_SZ, '2')
+        assert tt._restore_settings(name, before) is True
+        assert tt._read_settings(name) == before
+    finally:
+        tt._restore_settings(name, None)
+    assert tt._read_settings(name) is None
+
+
 def test_listbox_with_keydown_still_moves_selection_on_arrows():
     """data-keydown を持つ ListBox でも、↑↓キー分岐のみを見て nav_only / custom_with_move を正しく判定する"""
     info = {'caption': 'L', 'inside_width': 200, 'inside_height': 150}

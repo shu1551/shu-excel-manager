@@ -157,6 +157,7 @@ from vbam_map import cmd_turbo_map  # noqa: F401  (2026-12-28 秋田県の色ぬ
 from vbam_shift import cmd_turbo_shift  # noqa: F401  (2026-12-27 画面で組むシフト表)
 from vbam_turbo_book import cmd_turbo_book, cmd_turbo_merge  # noqa: F401  (2026-12-29 ブック 1 冊のフォームをまとめて替える・部品を 1 本に)
 from vbam_turbo_apply import cmd_turbo_apply  # noqa: F401  (2026-12-29 直した部品を開いているブックへ 1 手で・全部の画面を写真に)
+from vbam_turbo_try import cmd_turbo_try  # noqa: F401  (2027-01-01 閉じたターボのブックを別の Excel で開き、台本どおりに窓を動かして確かめる)
 from vbam_devtools import *  # noqa: F401,F403  (2026-09-16 職場向け VBA ツール作りの手)
 from vbam_lineage import *  # noqa: F401,F403  (2026-09-17 系譜と閉じたブック: versions・history・list-file・grep-files・export-file)
 from vbam_audit import *  # noqa: F401,F403  (2026-09-17 数式・データ総合診断エンジン)
@@ -1260,6 +1261,8 @@ def build_parser():
     p.add_argument("--no-reuse", dest="no_reuse", action="store_true", help="2回目再利用計測を省いて高速検証する")
     p.add_argument("--out", dest="out_opt", default=None, help="撮影PNGの保存先（指定時のみ撮影）")
     p.add_argument("--keep", action="store_true", help="変更されたセルを復元せず残す")
+    p = sub.add_parser("turbo-try", help="閉じているターボのブックを別の Excel で開き、台本 JSON のとおりに窓を動かして確かめる（マウス・キー・投げ込み・待ち・写真・出来たブックの中身）")
+    p.add_argument("posargs", nargs="*", help="<台本.json>（省くと書き方が出る）")
     p = sub.add_parser("turbo-check", help="UserForm 変換 → 全体コンパイル → 実窓撮影＆はみ出し検査 → 子モーダル＆フォーカス復帰＆再利用速度を一括実行")
     p.add_argument("--folder", default=None, help="画面に見せる専用のフォルダ（ブックの隣の名前か C:\\ からの場所）")
     p.add_argument("posargs", nargs="*", help="<フォーム名>")
@@ -3053,6 +3056,7 @@ def _raw_command_table():
         "turbo-shot":        cmd_turbo_shot,
         "turbo-look":        cmd_turbo_look,
         "turbo-test":        cmd_turbo_test,
+        "turbo-try":         cmd_turbo_try,
         "turbo-check":       cmd_turbo_check,
         "create-sample-table": cmd_create_sample_table,
         "form-set":          cmd_form_set,
