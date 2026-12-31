@@ -1250,6 +1250,12 @@ textarea.tb-txt { resize: none; line-height: 1.3; padding: 3px 5px; }
   font-size: 9px; line-height: 1; cursor: pointer; color: #333; padding: 0;
 }
 .tb-cmb-arrow:hover { background: #e5f1fb; }
+/* ▼ だけを見せる細い欄: 入力のすき間とカーソルを出さず、全体を ▼ にする（キーの受け口は残す） */
+.tb-cmb-edit { container: tbcmb / inline-size; }
+@container tbcmb (max-width: 34px) {
+  .tb-cmb-inp { position: absolute; width: 1px; padding: 0; opacity: 0; caret-color: transparent; pointer-events: none; }
+  .tb-cmb-arrow { flex: 1 1 auto; border-left: 0; }
+}
 .tb-cmb-pop {
   position: fixed; z-index: 9999; background: #fff; border: 1px solid #707070;
   box-shadow: 0 3px 8px rgba(0,0,0,0.22); max-height: 260px; overflow-y: auto;
@@ -2489,7 +2495,10 @@ _TURBO_JS = r'''<script>
         cmbPop.appendChild(d);
       });
       const r = el.getBoundingClientRect();
-      const popW = Math.min(window.innerWidth - 12, Math.max(r.width, 160, colWidths(el).slice(0, parseInt(el.dataset.colcount || '1', 10)).reduce((a, x) => a + (x || 0), 28)));
+      // 一番長い候補が切れない幅まで広げる（右端の小さな ▼ から開いても、左へ寄せて窓に収める）
+      cmbPop.style.width = 'max-content';
+      cmbPop.style.display = 'block';
+      const popW = Math.min(window.innerWidth - 12, Math.max(r.width, 160, cmbPop.offsetWidth + 20, colWidths(el).slice(0, parseInt(el.dataset.colcount || '1', 10)).reduce((a, x) => a + (x || 0), 28)));
       const popLeft = Math.max(6, Math.min(r.left, window.innerWidth - popW - 6));
       cmbPop.style.left = popLeft + 'px';
       cmbPop.style.width = popW + 'px';

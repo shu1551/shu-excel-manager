@@ -1311,6 +1311,8 @@ def test_combobox_popup_font_size_and_empty_row_guard():
     ]
     html, _, _ = tb.build_turbo_html('C', info, ctls, {}, theme='wine')
     assert 'cmbPop.style.fontSize' in html
+    assert "cmbPop.style.width = 'max-content';" in html and 'cmbPop.offsetWidth + 20' in html
+    assert '@container tbcmb (max-width: 34px)' in html
     assert 'Math.max(15, Math.round(baseFs * 1.15))' in html
     assert 'cmbPop.style.fontFamily = cs.fontFamily;' in html
     assert "else if (!d.textContent) d.textContent = '\\u00a0'" in html
