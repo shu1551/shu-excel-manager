@@ -308,6 +308,13 @@ py vba_manager.py history <マクロ名> [--book ブック名] [--deep] [--max N
 #  backups の *.bas/*.frm/*.cls と _exports/**（--deep で写しの .xlsm）からその Sub を集め、同じ本文は畳み、
 #  古い順に「いつ・どのファイル・何行」と隣との差分。日時はファイル名の YYYYMMDD_HHMMSS → 無ければ mtime
 
+# 閉じたブックを直す（2027-01-01・使う人の Excel に触らない。自分の Excel を起こして終わったら閉じる）
+py vba_manager.py book-fix                      # 引数なし＝台本（JSON）の書き方
+py vba_manager.py book-fix 直し.json [--apply]  # 写しで edits・sheets を当てる→全体コンパイル→tests を動かす→全部通り --apply のときだけ控えを取って本物へ
+#  tests は 値・返り値・窓の文・誤りの文・出来たファイルで合否。窓は自動で閉じ（dialog・input で答える）、終わらないマクロは sec 秒で止める。
+#  "before": true で直す前のブックでも同じ試しを回す（不具合が再現しているかを見る）。開いているブックは断る＝vba_fix で直す。
+#  ブックの外への働き（よそのファイルを消す・メールを送る）は止められない＝設定のセルを "set" で {work} に向けてから動かす
+
 # 閉じたブックを読む（2026-09-17・Excel を開かない＝Workbook_Open もアドインも起きない。50 冊でも 1 手）
 py vba_manager.py list-file <path.xlsm> [--json]            # モジュール（種別・行数）とプロシージャ名。.xlsx は「マクロ無し」
 py vba_manager.py grep-files "文字" <フォルダ|ファイル…> [--regex] [-i] [--max N]   # [ファイル名][モジュール] プロシージャ:行: 本文（行番号は VBE と同じ）
