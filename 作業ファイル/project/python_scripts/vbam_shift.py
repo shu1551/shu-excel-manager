@@ -183,12 +183,13 @@ def shift_names(base):
 def _tables(base):
     from vbam_turbo import turbo_ident
     ident = turbo_ident(base, '表')
-    return {k: f'{ident}_{k}' for k in ('人数', '決まり', '人', '希望', '祝日')}
+    return {k: f'{ident}_{k}' for k in ('人数', '決まり', '人', '希望', '祝日', '確定')}
 
 
 _VBA = r'''Attribute VB_Name = "@MOD@"
 @MARK@
 ' マスを押すか「自動で組む」を押すと、シートに勤務の字が入る。人数・決まり・人・希望は「決まり」のシートの表から、開くたびに読む
+' 「確定」の表にあるマス（画面の鍵）は、組み直しても動かさない
 ' 画面と計算の部品はブックの隣の「@FOLDER@」フォルダ（ブックと一緒に動かす）
 Private Const 日の行 As Long = @DAYROW@
 Private Const 初めの日の列 As Long = @DAYCOL@
@@ -250,7 +251,7 @@ Private Function マスを書く(ByVal 前 As String, ByVal 後 As String) As St
     If 訳 <> "" Then マスを書く = 訳: Exit Function
     Set 範囲 = マスの範囲(訳)
     If 範囲 Is Nothing Then マスを書く = 訳: Exit Function
-    If 今のマス(範囲.Value) <> 前 Then マスを書く = "シートの方が先に変わっていたので、書いていません。今のシートの中身を出し直しました。": Exit Function
+    If 今のマス(範囲.Value, 確定を読む(範囲)) <> 前 Then マスを書く = "シートの方が先に変わっていたので、書いていません。今のシートの中身を出し直しました。": Exit Function
     If IsNull(範囲.HasFormula) Then マスを書く = "シフトのマスに式が入っているので、書いていません。": Exit Function
     If 範囲.HasFormula Then マスを書く = "シフトのマスに式が入っているので、書いていません。": Exit Function
     値 = 範囲.Value: 元 = Split(前, "|"): 新 = Split(後, "|")
@@ -258,22 +259,100 @@ Private Function マスを書く(ByVal 前 As String, ByVal 後 As String) As St
     Application.ScreenUpdating = False
     For i = 1 To UBound(値, 1)
         For j = 1 To UBound(値, 2)
-            番 = Val(Mid$(新(i - 1), j, 1)): 元の番 = Val(Mid$(元(i - 1), j, 1))
-            If 元の番 <> 9 And (番 <> 元の番 Or (番 = UBound(勤務) And 明けの字 <> "" And j > 1 And Mid$(新(i - 1), IIf(j > 1, j - 1, 1), 1) <> Mid$(元(i - 1), IIf(j > 1, j - 1, 1), 1))) Then
+            番 = 印の番(Mid$(新(i - 1), j, 1)): 元の番 = 印の番(Mid$(元(i - 1), j, 1))
+            If 元の番 <> 9 And (番 <> 元の番 Or (番 = UBound(勤務) And 明けの字 <> "" And j > 1 And 印の番(Mid$(新(i - 1), IIf(j > 1, j - 1, 1), 1)) <> 印の番(Mid$(元(i - 1), IIf(j > 1, j - 1, 1), 1)))) Then
                 If 番 = 0 Or 番 > UBound(勤務) Then
                     範囲.Cells(i, j).ClearContents
                 Else
                     文 = 勤務(番)
                     If 番 = UBound(勤務) And 明けの字 <> "" And j > 1 Then
-                        If 休みの前か(Val(Mid$(新(i - 1), j - 1, 1))) Then 文 = 明けの字
+                        If 休みの前か(印の番(Mid$(新(i - 1), j - 1, 1))) Then 文 = 明けの字
                     End If
                     If 文の字(値(i, j)) <> 文 Then 範囲.Cells(i, j).Value = 文
                 End If
             End If
         Next
     Next
+    確定を書く 範囲, 元, 新
     If Application.Calculation <> xlCalculationAutomatic Then Application.Calculate
 End Function
+
+' 画面とやり取りする 1 文字 → マスの番。a～h は鍵の付いた 1～8
+Private Function 印の番(ByVal 印 As String) As Long
+    If 印 Like "[a-h]" Then 印の番 = Asc(印) - 96 Else 印の番 = Val(印)
+End Function
+
+Private Function 確定の表() As ListObject
+    Dim 紙 As Worksheet, 表 As ListObject
+    For Each 紙 In ThisWorkbook.Worksheets
+        For Each 表 In 紙.ListObjects
+            If 表.Name = @IDENT@ & "_確定" Then Set 確定の表 = 表: Exit Function
+        Next
+    Next
+    Err.Raise vbObjectError + 1, , "決まりの表「" & @IDENT@ & "_確定」が見つかりません。"
+End Function
+
+' 名前の行と日付の列を引く辞書。名前はそのまま、日付は「日」と通し番号で引く
+Private Function 行と列(ByVal 範囲 As Range) As Object
+    Dim 引 As Object, 日() As Date, 訳 As String, 数 As Long, i As Long
+    Set 引 = CreateObject("Scripting.Dictionary")
+    数 = 日を読む(範囲.Worksheet, 日, 訳)
+    For i = 1 To 数: 引("日" & vbTab & CLng(日(i))) = i: Next
+    For i = 1 To 範囲.Rows.Count: 引("名" & vbTab & 文の字(範囲.Worksheet.Cells(名の行 + i - 1, 名の列).Value)) = i: Next
+    Set 行と列 = 引
+End Function
+
+' 鍵の付いたマスの印（人, 日）。決まりのシートの「確定」の表から読む
+Private Function 確定を読む(ByVal 範囲 As Range) As Variant
+    Dim 印() As Boolean, 値 As Variant, 引 As Object, 名 As String, 日 As String, i As Long
+    ReDim 印(1 To 範囲.Rows.Count, 1 To 範囲.Columns.Count)
+    値 = 表の値("確定")
+    If IsArray(値) Then
+        Set 引 = 行と列(範囲)
+        For i = 1 To UBound(値, 1)
+            If IsDate(値(i, 2)) Then
+                名 = "名" & vbTab & 文の字(値(i, 1)): 日 = "日" & vbTab & CLng(Int(CDbl(CDate(値(i, 2)))))
+                If 引.Exists(名) And 引.Exists(日) Then 印(引(名), 引(日)) = True
+            End If
+        Next
+    End If
+    確定を読む = 印
+End Function
+
+' 鍵が変わったときだけ、「確定」の表を書き直す。この表に無い月や人の行は、そのまま残す
+Private Sub 確定を書く(ByVal 範囲 As Range, ByVal 元 As Variant, ByVal 新 As Variant)
+    Dim 表 As ListObject, 値 As Variant, 引 As Object, 日() As Date, 訳 As String, 書く() As Variant, i As Long, j As Long, 数 As Long, 違う As Boolean, 残す As Boolean
+    For i = 0 To UBound(新)
+        For j = 1 To Len(新(i))
+            If (Mid$(新(i), j, 1) Like "[a-h]") <> (Mid$(元(i), j, 1) Like "[a-h]") Then 違う = True
+        Next
+    Next
+    If Not 違う Then Exit Sub
+    Set 表 = 確定の表(): Set 引 = 行と列(範囲): 値 = 表の値("確定")
+    数 = 日を読む(範囲.Worksheet, 日, 訳): 数 = 0
+    i = 範囲.Cells.Count: If IsArray(値) Then i = i + UBound(値, 1)
+    ReDim 書く(1 To i, 1 To 2)
+    If IsArray(値) Then
+        For i = 1 To UBound(値, 1)
+            残す = (文の字(値(i, 1)) <> "" Or 文の字(値(i, 2)) <> "")
+            If 残す And IsDate(値(i, 2)) Then 残す = Not (引.Exists("名" & vbTab & 文の字(値(i, 1))) And 引.Exists("日" & vbTab & CLng(Int(CDbl(CDate(値(i, 2)))))))
+            If 残す Then 数 = 数 + 1: 書く(数, 1) = 値(i, 1): 書く(数, 2) = 値(i, 2)
+        Next
+    End If
+    For i = 0 To UBound(新)
+        For j = 1 To Len(新(i))
+            If Mid$(新(i), j, 1) Like "[a-h]" Then
+                数 = 数 + 1: 書く(数, 1) = 文の字(範囲.Worksheet.Cells(名の行 + i, 名の列).Value): 書く(数, 2) = 日(j)
+            End If
+        Next
+    Next
+    If Not 表.DataBodyRange Is Nothing Then 表.DataBodyRange.ClearContents
+    表.Resize 表.HeaderRowRange.Resize(IIf(数 < 1, 1, 数) + 1)
+    If 数 > 0 Then
+        表.DataBodyRange.Value = 書く
+        表.DataBodyRange.Columns(2).NumberFormatLocal = "yyyy/m/d"
+    End If
+End Sub
 
 Private Function 休みの前か(ByVal 番 As Long) As Boolean
     If 番 >= 1 And 番 < UBound(勤務) Then 休みの前か = 次は休み(番)
@@ -347,14 +426,14 @@ Private Function マスの番(ByVal 値 As Variant, ByVal 前の番 As Long, ByV
     If 文 = 明けの字 Then If 初め Or 休みの前か(前の番) Then マスの番 = UBound(勤務)
 End Function
 
-Private Function 今のマス(ByVal 値 As Variant) As String
+Private Function 今のマス(ByVal 値 As Variant, ByVal 印 As Variant) As String
     Dim i As Long, j As Long, 番 As Long, 行() As String
     ReDim 行(1 To UBound(値, 1))
     For i = 1 To UBound(値, 1)
         番 = 0
         For j = 1 To UBound(値, 2)
             番 = マスの番(値(i, j), 番, j = 1)
-            行(i) = 行(i) & 番
+            If 印(i, j) And 番 >= 1 And 番 <= 8 Then 行(i) = 行(i) & Mid$("abcdefgh", 番, 1) Else 行(i) = 行(i) & 番
         Next
     Next
     今のマス = Join(行, "|")
@@ -512,7 +591,7 @@ Private Function シフトの束(ByRef 訳 As String) As String
     Next
     シフトの束 = "{""title"":" & 字(Format$(日(1), "yyyy年m月") & "のシフト" & IIf(Month(日(1)) <> Month(日(数)), "（" & Format$(日(1), "m/d") & "〜" & Format$(日(数), "m/d") & "）", "")) & _
         ",""sheet"":" & 字(決まりの紙()) & ",""K"":[" & 種 & "],""rest"":" & 字(勤務(UBound(勤務))) & ",""ake"":" & 字(明けの字) & ",""days"":[" & 日の束 & "],""people"":[" & Join(人, ",") & _
-        "],""needW"":[" & 平 & "],""needH"":[" & 祭 & "],""rule"":{""max"":" & 上限 & ",""off"":" & 休み & "},""w0"":[" & 望 & "],""oth"":{" & 他 & "},""g"":""" & 今のマス(紙の値) & """}"
+        "],""needW"":[" & 平 & "],""needH"":[" & 祭 & "],""rule"":{""max"":" & 上限 & ",""off"":" & 休み & "},""w0"":[" & 望 & "],""oth"":{" & 他 & "},""g"":""" & 今のマス(紙の値, 確定を読む(範囲)) & """}"
     Exit Function
 読めない:
     訳 = "シフト表か決まりの表が読めません。" & Err.Description
@@ -574,22 +653,34 @@ def _rng(ws, r, c, rows, cols):
     return ws.Range(ws.Cells(r, c), ws.Cells(r + rows - 1, c + cols - 1))
 
 
+def _table(ws, r, c, title, rows, name):
+    """見出しの 1 行上に題を付けて、決まりの表を 1 つ書く → (中身の初めの行, 行数)"""
+    ws.Cells(r - 1, c).Value = title
+    ws.Cells(r - 1, c).Font.Bold = True
+    rng = _rng(ws, r, c, len(rows), len(rows[0]))
+    rng.Value = rows
+    lo = ws.ListObjects.Add(1, rng, None, 1)
+    lo.Name, lo.TableStyle, lo.ShowAutoFilterDropDown = name, 'TableStyleMedium2', False
+    rng.HorizontalAlignment = -4108
+    _rng(ws, r, c, len(rows), 1).HorizontalAlignment = -4131
+    return r + 1, len(rows) - 1
+
+
+def write_locks(ws, base, c):
+    """「確定」の表（画面で鍵を付けたマス）を c 列から書く。鍵の無い頃に作った決まりのシートにも足せる"""
+    r, n = _table(ws, 4, c, '確定したマス（画面の鍵）', [('名前', '日付'), (None, None)], _tables(base)['確定'])
+    _rng(ws, r, c + 1, n, 1).NumberFormat = 'yyyy/m/d'
+    ws.Columns(c).ColumnWidth, ws.Columns(c + 1).ColumnWidth = 14, 13
+
+
 def write_rules(ws, base, plan):
-    """決まりのシート（人数・決まり・人・希望・祝日の 5 つの表）を書く"""
+    """決まりのシート（人数・決まり・人・希望・祝日・確定の 6 つの表）を書く"""
     names, kinds = plan['names'], plan['kinds']
     words = ','.join([k for k, _a in kinds] + [plan['rest']])
     tb = _tables(base)
 
     def table(r, c, title, rows, key):
-        ws.Cells(r - 1, c).Value = title
-        ws.Cells(r - 1, c).Font.Bold = True
-        rng = _rng(ws, r, c, len(rows), len(rows[0]))
-        rng.Value = rows
-        lo = ws.ListObjects.Add(1, rng, None, 1)
-        lo.Name, lo.TableStyle, lo.ShowAutoFilterDropDown = tb[key], 'TableStyleMedium2', False
-        rng.HorizontalAlignment = -4108
-        _rng(ws, r, c, len(rows), 1).HorizontalAlignment = -4131
-        return r + 1, len(rows) - 1
+        return _table(ws, r, c, title, rows, tb[key])
     ws.Range('A1').Value = f'{base}の決まり（ここを変えてから「{shift_names(base)[1]}」を開くと、その決まりで組みます）'
     ws.Range('A1').Font.Bold, ws.Range('A1').Font.Size = True, 14
     for c in range(1, 18):
@@ -615,6 +706,7 @@ def write_rules(ws, base, plan):
     _rng(ws, r, 13, n, 1).Validation.Add(3, 1, 1, words)
     r, n = table(4, 15, '祝日・会社の休み', [('日付',)] + [(_serial(d),) for d in plan['holidays']], '祝日')
     _rng(ws, r, 15, n, 1).NumberFormat = 'yyyy/m/d(aaa)'
+    write_locks(ws, base, 17)
     p = ws.PageSetup
     p.Orientation, p.Zoom, p.FitToPagesWide, p.FitToPagesTall = 2, False, 1, False
 
@@ -794,7 +886,7 @@ def cmd_turbo_shift(args):
     names = shift_names(base)
     tb = _tables(base)
     have = [str(lo.Name) for s in wb.Worksheets for lo in s.ListObjects]
-    kept = all(x in have for x in tb.values())
+    kept = all(x in have for k, x in tb.items() if k != '確定')           # 確定の表は 2027-01-01 から。無い決まりのシートには後で足す
     rules = next((str(s.Name) for s in wb.Worksheets for lo in s.ListObjects if str(lo.Name) == tb['決まり']), None) or (base[:27] + 'の決まり')
     if not kept and (rules in sheets or any(x in have for x in tb.values())):
         print(f'エラー: 「{rules}」のシートか表が途中までしかありません（消すか、--name で別の名前にしてください）')
@@ -846,12 +938,17 @@ def cmd_turbo_shift(args):
             xl.DisplayAlerts = alerts
     if done is None:
         return False
+    unlocked = kept and tb['確定'] not in have
+    if unlocked:
+        rs = next(s for s in wb.Worksheets if str(s.Name) == rules)
+        u = rs.UsedRange
+        write_locks(rs, base, int(u.Column + u.Columns.Count) + 1)
 
     print(f'===== turbo-shift: {base} → 画面で組むシフト表（{time.time() - t0:.1f} 秒）=====')
     end = plan['days'][-1]
     notes = [f'期間: {plan["days"][0]:%Y/%m/%d} 〜 {end:%m/%d}（{grid["n"]}日）・{len(grid["names"])}人']
     if kept:
-        notes.append(f'決まり: 「{rules}」のシートの中身をそのまま使います')
+        notes.append(f'決まり: 「{rules}」のシートの中身をそのまま使います' + ('（鍵を覚える「確定」の表だけ足しました）' if unlocked else ''))
     else:
         notes.append('勤務（違っていたら --kinds 早,遅,夜* で名指し。* は次の日が休み）: '
                      + '・'.join(f'{k}{"*" if a else ""} 平日{w}人/土日祝{h}人' for (k, a), (w, h) in zip(plan['kinds'], plan['need']))
@@ -859,4 +956,5 @@ def cmd_turbo_shift(args):
         notes.append(f'決まり: 連勤は {plan["max"]} 日まで・休みは {plan["off"]} 日以上。人数・できない勤務・希望・祝日は「{rules}」のシートで直す（仮の値なので、使う前に見てもらう）')
         if plan['other']:
             notes.append('動かさない字（休み扱い。勤務なら「' + rules + '」の人数の表に足す）: ' + '・'.join(plan['other'][:12]))
+    notes.append('決まったマスは、画面の「確定」か右クリックで鍵を付けると、組み直しても動きません')
     return close_report(args, xl, wb, shape, names, folder, done, notes, '画面で組んだシフトは')

@@ -3,6 +3,8 @@
 // D.K[k-1]={n:字,a:次の日は休みか}・D.need[日][k] 人数・D.want[人][日] 希望・D.people[人]={n,ng:[できない勤務],run,last}・D.rule={max,off}・D.ake 明けの字
 const HARD=400;
 function prep(D){ D.N=D.K.length;D.R=D.N+1;D.A=[false,...D.K.map(k=>!!k.a),false,...Array(9).fill(false)];D.people.forEach(p=>{p.no=[];p.ng.forEach(k=>p.no[k]=true);p.nt=D.K.some((k,i)=>k.a&&!p.no[i+1]);});return D; }
+// 組み直しても動かさないマスか。9 の字と、確定の鍵（D.lock）の付いたマスは、いつでも動かさない。keep なら入っているマス全部
+const kept=(D,G0,keep,p,d)=>G0[p][d]==9||(G0[p][d]>0&&!!(keep||(D.lock&&D.lock[p][d])));
 // 休みの日数。明けの字を使う表では、明けの日は休みに数えない
 function offs(D,p,r){ let n=0,last=D.people[p].last;for(const v of r){if(v>D.N&&!(D.ake&&D.A[last]&&v==D.R))n++;last=v;}return n; }
 function rowCost(D,p,r,avg){ const P=D.people[p],W=D.want[p],N=D.N,X=D.rule.max; let c=0,run=P.run,last=P.last,n=0;
@@ -10,7 +12,7 @@ function rowCost(D,p,r,avg){ const P=D.people[p],W=D.want[p],N=D.N,X=D.rule.max;
  const o=offs(D,p,r),s=Math.max(0,D.rule.off-o); c+=s*s*40+(o-avg.off)**2*3; if(P.nt)c+=(n-avg.night)**2*8; return c; }
 function hard(D,p,r){ const P=D.people[p];let h=0,run=P.run,last=P.last;for(const v of r){if(v>0&&v<=D.N){if(++run>D.rule.max)h++;if(D.A[last])h++;if(P.no[v])h++;}else run=0;last=v;}return h; }
 // 下組み。2 人のマスを入れ替えながら良くしていく（画面に途中を見せる）
-function makeSolver(D,G0,keep,rnd=Math.random){ const N=D.people.length,M=D.days.length,R=D.R,ri=n=>Math.floor(rnd()*n),fix=G0.map(r=>r.map(v=>v==9||(keep&&v>0)));
+function makeSolver(D,G0,keep,rnd=Math.random){ const N=D.people.length,M=D.days.length,R=D.R,ri=n=>Math.floor(rnd()*n),fix=G0.map((r,p)=>r.map((v,d)=>kept(D,G0,keep,p,d)));
  let work=0,night=0;for(const n of D.need)for(let k=1;k<=D.N;k++){work+=n[k];if(D.A[k])night+=n[k];}
  const avg={off:(N*M-work-(D.ake?night:0))/N,night:night/Math.max(1,D.people.filter(p=>p.nt).length)},order=[...D.K.keys()].map(k=>k+1).sort((a,b)=>D.A[b]-D.A[a]||a-b);
  let best=null,bc=1/0,G,C,cost;
@@ -40,7 +42,7 @@ function check(D,G){ const L=[],add=(lv,p,d,t)=>L.push({lv,p,d,t}),K=['',...D.K.
 // 決まりを式にして HiGHS に渡し、一番良い答えを求める。x{人}_{日}_{勤務} が 1 なら、その日その勤務
 function shiftModel(D,G0,keep){ const M=D.days.length,R=D.rule,KS=D.K.map((_,i)=>i+1),AS=KS.filter(k=>D.A[k]),obj=[],st=[],bin=[],v=(p,d,k)=>`x${p}_${d}_${k}`,sum=a=>a.join(' + '),work=(p,d)=>sum(KS.map(k=>v(p,d,k)));let c=0;const S=(a,op,b)=>st.push(` c${c++}: ${a} ${op} ${b}`);
  for(let d=0;d<M;d++)for(const k of KS){const q=`${d}_${k}`;S(sum(D.people.map((_,p)=>v(p,d,k)))+` + s${q} + t${q} + u${q} - o${q}`,'=',D.need[d][k]);S('s'+q,'<=',1);S('t'+q,'<=',1);obj.push('1000 s'+q,'1200 t'+q,'1600 u'+q,'300 o'+q);}
- D.people.forEach((P,p)=>{ for(let d=0;d<M;d++){for(const k of KS)bin.push(v(p,d,k));S(work(p,d),'<=',1);const g=keep||G0[p][d]==9?G0[p][d]:0;
+ D.people.forEach((P,p)=>{ for(let d=0;d<M;d++){for(const k of KS)bin.push(v(p,d,k));S(work(p,d),'<=',1);const g=kept(D,G0,keep,p,d)?G0[p][d]:0;
    for(const k of KS)if(g)S(v(p,d,k),'=',g==k?1:0);else if(P.no[k])S(v(p,d,k),'=',0);
    if(d+1<M){if(AS.length)S(sum(AS.map(k=>v(p,d,k)))+' + '+work(p,d+1),'<=',1);let z=false;for(let q=1;q<D.N;q++){const hi=KS.filter(k=>k>q&&!D.A[k]);if(hi.length){z=true;S(sum([...hi.map(k=>v(p,d,k)),...KS.filter(k=>k<=q).map(k=>v(p,d+1,k))])+` - z${p}_${d}`,'<=',1);}}if(z)obj.push(`8 z${p}_${d}`);}
    const w=g==9?0:D.want[p][d];if(w>D.N)for(const k of KS)obj.push('60 '+v(p,d,k));else if(w)obj.push('-60 '+v(p,d,w));}
@@ -56,4 +58,4 @@ const shiftRead=(D,C,G0)=>D.people.map((_,p)=>D.days.map((_,d)=>{if(G0[p][d]==9)
 // 2 つの組み方を同じ物差しで比べる（小さいほど良い）。足りない人数は 1 日に固めず、なるべくならす
 function shiftScore(D,G){ let c=0;D.need.forEach((n,d)=>{for(let k=1;k<=D.N;k++){const x=n[k]-G.filter(r=>r[d]==k).length;c+=x>0?[0,1000,2200][x]||2200+1600*(x-2):-300*x;}});
  const ns=[],ws=[],gap=a=>Math.max(...a)-Math.min(...a);G.forEach((r,p)=>{const P=D.people[p];let last=P.last,n=0;r.forEach((v,d)=>{if(v>0&&v<=D.N){if(D.A[v])n++;if(last<=D.N&&!D.A[last]&&last>v)c+=8;}if(D.want[p][d]&&v!=9&&D.want[p][d]!=v)c+=60;last=v;});ws.push(offs(D,p,r));if(P.nt)ns.push(n);});return c+5*gap(ws)+(ns.length?10*gap(ns):0); }
-if(typeof module!='undefined')module.exports={prep,offs,makeSolver,check,shiftModel,shiftRead,shiftScore};
+if(typeof module!='undefined')module.exports={prep,kept,offs,makeSolver,check,shiftModel,shiftRead,shiftScore};

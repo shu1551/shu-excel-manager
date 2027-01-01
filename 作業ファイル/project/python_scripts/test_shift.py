@@ -84,6 +84,17 @@ def test_module_and_screen():
     assert 'highs-js 1.16.1' in note and 'Copyright (c) 2026 HiGHS' in note
 
 
+def test_lock():
+    """確定の鍵: 表の名前は表ごとに変わり、画面・計算・マクロの 3 つがそろって鍵を知っている"""
+    shape = {'table': None, 'sheet': '夜勤表', 'code_name': 'Sheet1', 'header_row': 4, 'first_col': 1, 'last_col': 32}
+    src = vs.shift_module(shape, _grid(), '夜勤表', 'ThisWorkbook.Path', '夜勤表.html')
+    assert vs._tables('夜勤表')['確定'] == '夜勤表_確定' and 'If 表.Name = "夜勤表" & "_確定"' in src and 'シフト表_' not in src
+    assert src.count('今のマス(') == 3 and src.count(', 確定を読む(範囲))') == 2 and '確定を書く 範囲, 元, 新' in src
+    assert 'Val(Mid$(新' not in src and 'Val(Mid$(元' not in src          # 鍵の字 a～h を Val で読むと 0（空き）になり、マスが消える
+    model = open(os.path.join(va.PARTS_DIR, 'shift_model.js'), encoding='utf-8').read()
+    assert 'D.lock&&D.lock[p][d]' in model and model.count('kept(') >= 2 and 'lock' in vs.shift_html()
+
+
 def test_book_name_with_quote():
     """名前に ' の入ったブックでも、写真と試し撃ちの呼び出しが通る"""
     from vbam_turbo import _resolve_turbo_macro
