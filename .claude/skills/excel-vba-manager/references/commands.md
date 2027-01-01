@@ -315,6 +315,13 @@ py vba_manager.py book-fix 直し.json [--apply]  # 写しで edits・sheets を
 #  "before": true で直す前のブックでも同じ試しを回す（不具合が再現しているかを見る）。開いているブックは断る＝vba_fix で直す。
 #  ブックの外への働き（よそのファイルを消す・メールを送る）は止められない＝設定のセルを "set" で {work} に向けてから動かす
 
+# 直さずに、写しを別の Excel で動かして見る（2027-01-01・開いているブックも最後に保存した形で試せる）
+py vba_manager.py macro-try <ブック> <マクロ名…>            # そのブックの上で、書いた順に続けて動かす
+py vba_manager.py macro-try <ブック> <マクロ名…> --table    # 見本の表（5 行 4 列）を前に出して動かす。--table 実物.xlsx ならその写し
+py vba_manager.py macro-try 試し.json                       # "books"（相手の表）・"do"（動かす前の VBA）・"see"（後で見る式）・"window"（窓の写真）・"swap"（外へ出る文の差し替え）
+#  返事は 変わったセル（前→後）・増えたシート・出来たファイル・知らせの文・窓の写真。デスクトップへの書き出しと SaveSetting は試し用に向け替わる。
+#  窓の中のボタンまで押すのは turbo-try、直して本物に入れるのは book-fix
+
 # 閉じたブックを読む（2026-09-17・Excel を開かない＝Workbook_Open もアドインも起きない。50 冊でも 1 手）
 py vba_manager.py list-file <path.xlsm> [--json]            # モジュール（種別・行数）とプロシージャ名。.xlsx は「マクロ無し」
 py vba_manager.py grep-files "文字" <フォルダ|ファイル…> [--regex] [-i] [--max N]   # [ファイル名][モジュール] プロシージャ:行: 本文（行番号は VBE と同じ）

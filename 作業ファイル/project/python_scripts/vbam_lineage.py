@@ -473,14 +473,13 @@ def _resolve_book(arg):
 
 
 def cmd_list_file(args):
-    """閉じたブックのマクロ一覧: list-file <path.xlsm> [--json]（Excel を開かない）"""
+    """閉じたブックのマクロ一覧: list-file <path.xlsm> [モジュール名…] [--json]（Excel を開かない）。モジュールを書けば、その中の名前を全部出す"""
     rest = list(args.posargs or [])
     if not rest:
-        print("使い方: list-file <path.xlsm|xlam|xlsb|xls> [--json]")
+        print("使い方: list-file <path.xlsm|xlam|xlsb|xls> [モジュール名…] [--json]")
         return False
-    if _reject_extra_args(rest, 1, 'ファイルは 1 つ'):
-        return False
-    path = _resolve_book(rest[0])
+    at = next((i for i, t in enumerate(rest) if t.lower().endswith(_BOOK_EXTS + _MODULE_EXTS)), 0)
+    path = _resolve_book(rest.pop(at))
     if path is None:
         return False
     try:
@@ -494,6 +493,13 @@ def cmd_list_file(args):
         procs = _split_procedures(lines)
         rows.append({'module': name, 'type': _module_type_label(ext, raw), 'ext': ext, 'lines': len(lines),
                      'procs': [p['name'] for p in procs]})
+    if rest:
+        wanted = {t.lower() for t in rest}
+        miss = [t for t in rest if t.lower() not in {r['module'].lower() for r in rows}]
+        if miss:
+            print(f"エラー: モジュールがありません: {', '.join(miss)}（あるもの: {', '.join(r['module'] for r in rows)}）")
+            return False
+        rows = [r for r in rows if r['module'].lower() in wanted]
     if getattr(args, 'json', False):
         print(json.dumps({"success": True, "file": os.path.basename(path), "path": path, "has_macros": bool(mods),
                           "modules": rows}, ensure_ascii=False), file=sys.stdout)
@@ -504,9 +510,10 @@ def cmd_list_file(args):
     n_procs = sum(len(r['procs']) for r in rows)
     print(f"閉じたブック: {os.path.basename(path)}  {len(rows)} モジュール・{n_procs} 本（Excel は開いていない）")
     for r in rows:
-        names = ", ".join(r['procs'][:8]) + (f" 他{len(r['procs']) - 8}" if len(r['procs']) > 8 else "")
+        top = len(r['procs']) if rest else 8
+        names = ", ".join(r['procs'][:top]) + (f" 他{len(r['procs']) - top}" if len(r['procs']) > top else "")
         print(f"  [{r['type']}] {r['module']:<20} {r['lines']:>5} 行  {len(r['procs']):>3} 本  {names}")
-    print("  中身: get-file <このファイル> 名前 ／ 探す: grep-files \"文字\" <このファイル> ／ 書き出し: export-file <このファイル>")
+    print("  中身: get-file <このファイル> 名前（いくつでも並べてよい） ／ 名前を全部: list-file <このファイル> モジュール名 ／ 探す: grep-files \"文字\" <このファイル> ／ 書き出し: export-file <このファイル>")
     return True
 
 

@@ -27,6 +27,7 @@ reorder-macro <マクロ> <up|down|top|bottom|番号>         # メニュー表�
 list-backups [語] / restore <控え.bas> / backup-prune [--days 30] [--keep 1] [--force]   # 控えの一覧・復元・間引き（2026-09-16）
 repair <マクロ> [--module 名]                          # 修理の材料を 1 手で＝本文（_last_proc.vba にも保存）・入口・呼び元呼び先・コンパイルの落ちた行・check の error 級・控えとの差分（2026-09-17）
 versions <ブック名> [--dir 追加] / history <マクロ> [--book 名] [--deep]   # 同名ブックの写しを日時順に（最新との差・開いている印）・マクロ本文の歴史（同じ本文は畳む）。Excel を開かない（2026-09-17）
+macro-try <ブック> <マクロ名…> [--table [実物.xlsx]] / macro-try <試し.json>   # 写しを別の Excel で動かし、変わったセル・出来たファイル・窓の文と写真を見る（直さない・引数なしで書き方・2027-01-01）
 book-fix <直し.json> [--apply]   # 閉じたブックを写しで直し、動かして試し、通ったら本物へ（引数なしで書き方・2027-01-01）
 list-file <path.xlsm> / grep-files "文字" <フォルダ|ファイル…> [--regex] [-i] / get-file <path.xlsm|.bas> <名前…> [--around 語] [--lines 40-80] / export-file <path.xlsm> [モジュール…] [--dir 先]   # 閉じたブックを読む（oletools＝Workbook_Open もアドインも起きない。50 冊でも 1 手・2026-09-17）
 check [excel_file] [--all-warnings] / check-bas <f.bas> [--fix] / rules  # 静的診断（VBM001〜014。ラベル無し・On Err・存在しない呼び先は error。VBM003 は件数だけ＝--all-warnings で行）

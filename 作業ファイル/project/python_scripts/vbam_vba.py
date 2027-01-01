@@ -1393,6 +1393,7 @@ _CAPABILITIES = {
         ("turbo-look", "いま開いているターボの窓（HTML フォーム）を、開いたまま文字で読む。読むだけ・重なっていれば全部（--png で写真も・--full で長い文も全部）"),
         ("turbo-test", "本物の WebView2 窓で実機操作・2回目再利用速度・クリップボード保護を検証する"),
         ("book-fix", "閉じているブックのマクロ・シートを写しの上で直し、動かして試し、全部通ったときだけ控えを取って本物に入れる（book-fix 直し.json [--apply]。自分で COM の台本を書かない）"),
+        ("macro-try", "ブックの写しを別の Excel で開いてマクロを動かし、変わったセル・出来たファイル・知らせの文・窓の写真を見る（macro-try ブック マクロ名… [--table] か 試し.json。直さない・使う人の Excel には触らない・試しの台を手で書かない）"),
         ("turbo-try", "閉じているターボのブックを別の Excel で開き、台本 JSON のとおりに窓を動かして確かめる（使う人の Excel には触らない・playwright の台本を手で書かない）"),
         ("turbo-check", "UserForm 変換 → 全体コンパイル → 実窓撮影＆はみ出し検査 → 再利用速度＆クリップボード検証を一括実行"),
         ("create-sample-table", "検証用の汚れた表を捨てブックに作成する"),
@@ -7104,7 +7105,8 @@ def _start_dialog_watcher(xl, mode=None, input_texts=None):
       最後の値を使い回す。値を入れたら OK（内蔵 InputBox は Enter）で確定する＝
       「閉じる」でなく「答えて先へ進ませる」。mode より優先。指定が無ければ入力欄つきでも
       従来どおり閉じるだけ。入れた値は .inputs に残す（黙って入れない）。
-    返り値の .stop() で終了。.count=解除した回数 / .last_text=最後に見た本文。
+      並び（["yes", "ok"]）なら出た順に 1 枚 1 つ使い、足りなくなったら最後の物を使い回す。
+    返り値の .stop() で終了。.count=解除した回数 / .last_text=最後に見た本文 / .texts=出た順の本文。
     """
     import threading
     try:
@@ -7136,7 +7138,8 @@ def _start_dialog_watcher(xl, mode=None, input_texts=None):
                 pass
         return _Noop()
 
-    mode_l = (mode or 'safe').lower()
+    modes = [str(m or 'safe').lower() for m in mode] if isinstance(mode, (list, tuple)) else []
+    mode_l = modes[0] if modes else str(mode or 'safe').lower()
     # 標準ボタンID（Win32 DialogBox の既定値）。決め打ちの「望みのID」。
     _STD_ID = {'ok': 1, 'enter': 1, 'cancel': 2, 'yes': 6, 'no': 7,
                'abort': 3, 'retry': 4, 'ignore': 5, 'safe': 2}
@@ -7306,10 +7309,11 @@ def _start_dialog_watcher(xl, mode=None, input_texts=None):
     # 送っただけでは閉じたことにならない（ボタンID解決が外れる／WM_CLOSE を
     # 無視するダイアログでは閉じない）。従来は送信した時点で数えて「解除しました」と
     # 報告し、その hwnd を二度と再送しなかったため、安全弁が仕事をせずハングし続けた。
-    state = {'count': 0, 'last': '', 'unclosed': [], 'inputs': []}
+    state = {'count': 0, 'last': '', 'texts': [], 'unclosed': [], 'inputs': []}
     pending = {}                           # hwnd -> {tries, last_ts, text[, value]}
     _RESEND_SEC = 0.6                      # 消えなければこの間隔で再送する
     _texts = [str(t) for t in (input_texts or [])]
+    _next_mode = [0]                       # 次の窓に使う答えの位置（並びのとき）
     _next_idx = [0]                        # 次の InputBox に入れる値の位置（尽きたら最後を使い回す）
 
     def _enum_targets():
@@ -7348,6 +7352,7 @@ def _start_dialog_watcher(xl, mode=None, input_texts=None):
             state['count'] += 1
             if info.get('text'):
                 state['last'] = info['text']
+                state['texts'].append(info['text'])
             if 'value' in info:
                 state['inputs'].append(info['value'])
 
@@ -7365,6 +7370,10 @@ def _start_dialog_watcher(xl, mode=None, input_texts=None):
                     cls = win32gui.GetClassName(hwnd)
                     edit = _dialog_edit(hwnd) if _texts else None
                     val = None
+                    pick = info.get('mode') if info else None
+                    if info is None and modes and edit is None:
+                        pick = modes[min(_next_mode[0], len(modes) - 1)]
+                        _next_mode[0] += 1
                     if edit is not None:
                         # 入力欄つき（InputBox 系）＝値を入れて確定する。値は窓1枚に1つ
                         # （再送でも同じ値。次の値は次の窓へ）
@@ -7382,14 +7391,14 @@ def _start_dialog_watcher(xl, mode=None, input_texts=None):
                             win32gui.PostMessage(edit[0], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
                             win32gui.PostMessage(edit[0], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
                     elif cls == '#32770':
-                        cid = _resolve_button_id(hwnd)
+                        cid = _resolve_button_id(hwnd, pick)
                         win32gui.PostMessage(hwnd, win32con.WM_COMMAND, cid, 0)
                     else:
                         # Excel内蔵/Office描画ダイアログは子がWin32 Buttonでないため
                         # ボタンID解決が効かない。WM_CLOSE(=×ボタン)がキャンセル相当
                         win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
                     if info is None:
-                        pending[hwnd] = {'tries': 1, 'last_ts': now, 'text': txt}
+                        pending[hwnd] = {'tries': 1, 'last_ts': now, 'text': txt, 'mode': pick}
                         if val is not None:
                             pending[hwnd]['value'] = val
                     else:
@@ -7429,6 +7438,10 @@ def _start_dialog_watcher(xl, mode=None, input_texts=None):
         @property
         def last_text(self):
             return state['last']
+
+        @property
+        def texts(self):
+            return state['texts']
 
         @property
         def unclosed(self):

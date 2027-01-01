@@ -25,8 +25,10 @@ r"""book-fix: 閉じているブックを写しの上で直し、動かして試
 
 {work} は試しの置き場に替わる。試しは上から順に、同じ写しの上で続けて動く。
 止められないのは、ブックの外への働き（別の場所のファイルを消す・メールを送る）。設定のセルを {work} に向けてから動かす。
+ほかに macro-try の "books"・"swap"・"do"・"see"・"window"・"on" も書ける（直さずに動かして見るだけなら macro-try）。
 """
 import contextlib
+import datetime
 import difflib
 import glob
 import hashlib
@@ -36,12 +38,38 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 
 from vbam_core import _find_invalid_procedure_names, check_vba_identifier, make_backup
 
 EDIT_KEYS = {'proc', 'module', 'old', 'new', 'code', 'add', 'top'}
-TEST_KEYS = {'name', 'set', 'run', 'args', 'is', 'dialog', 'input', 'says', 'error', 'cells', 'made', 'sec'}
+TEST_KEYS = {'name', 'set', 'run', 'args', 'is', 'dialog', 'input', 'says', 'error', 'cells', 'made', 'sec', 'on', 'do', 'see', 'window'}
+DIALOGS = ('ok', 'yes', 'no', 'cancel')
+SAMPLE = [['番号', '氏名', '課', '金額'], [1, '山田', '総務', 100], [2, '佐藤', '税務', 200], [3, '鈴木', '総務', 300], [4, '高橋', '福祉', 400]]
+TRY_DOC = r"""macro-try: ブックの写しを別の Excel で開き、マクロを動かして、何が変わったかを見る（直さない・本物と使う人の Excel には触らない）。
+
+  py vba_manager.py macro-try C:/…/本.xlsm マクロ名 [マクロ名…]   # そのブックの上で、書いた順に続けて動かす
+  py vba_manager.py macro-try C:/…/本.xlam マクロ名 --table       # 見本の表（5 行 4 列）を前に出して動かす。--table C:/…/実物.xlsx ならその写し
+  py vba_manager.py macro-try 試し.json                           # 答え合わせまでする
+
+出る物: 変わったセル（前 → 後）・増えたシート・出来たファイル・知らせの窓の文・開いた窓の写真・かかった秒。
+開いているブックも試せる（最後に保存した形の写し）。デスクトップへの書き出しと SaveSetting の設定は、試し用の置き場に向け替えて動かす。
+
+{"book": "C:/…/本.xlsm",
+ "books": {"台.xlsx": {"表": {"A1": [["氏名", "金額"], ["山田", 100]]}},   # マクロを撃つ相手の表を作る（先頭の 1 冊を前に出す）
+           "見本.xlsx": "sample", "実物.xlsx": "C:/…/実物.xlsx"},         # "sample"＝見本の表・道を書けばその写し
+ "swap": {"Shell \"印刷\"": "Debug.Print \"印刷\""},                      # 外へ出る文を、試しの写しの中だけで差し替える（コードの行の一部 → 替わり）
+ "tests": [
+   {"name": "行を下へ", "on": "台.xlsx", "do": "Range(\"B2\").Select", "run": "行を下に移動",   # do＝動かす前に撃つ VBA（並べるなら [ ]）
+    "cells": {"表!B2": "佐藤", "[台.xlsx]表!B3": "山田"},
+    "see": {"Selection.Address": "$B$3", "Application.DisplayFormulaBar": true}},             # 動かした後に見る VBA の式
+   {"run": "一覧を開く", "window": true},                                 # 窓が開くはず。写真を撮って閉じる（"auto"＝開いたときだけ）
+   {"run": "取り込み", "dialog": ["yes", "ok"], "input": ["33"], "says": "終わりました"}]}        # 出た順に答える
+
+set・run・args・is・dialog・input・says・error・cells・made・sec・files・test_code は book-fix と同じ（{work} は試しの置き場）。
+止められないのは、上のほかのブックの外への働き（メールを送る・別の場所のファイルを消す）。"swap" で差し替えてから動かす。
+窓の中のボタンまで押して確かめるのは turbo-try。直して本物に入れるのは book-fix。"""
 HARNESS = '写し直しの台'
 _DECL = r'^[ \t]*(?:(?:Public|Private|Friend)[ \t]+)?(?:Static[ \t]+)?(Sub|Function|Property)[ \t]+(?:(?:Get|Let|Set)[ \t]+)?'
 
@@ -185,10 +213,22 @@ def vba_literal(v):
     return ' & '.join(names.get(p) or '"' + p.replace('"', '""') + '"' for p in parts if p) or '""'
 
 
-def harness(tests):
-    """試しの台: 名前を直に呼び、実行時エラーを窓にせず文字で持ち帰る"""
+def _items(v):
+    return v if isinstance(v, list) else [v] if v else []
+
+
+def harness(tests, apps=()):
+    """試しの台: 名前を直に呼び、実行時エラーを窓にせず文字で持ち帰る。apps＝終わりに消す試し用の設定の名前"""
     out = []
+    if apps:
+        out += ['Public Sub 設定を消す()', '    On Error Resume Next', *(f'    DeleteSetting {vba_literal(a)}' for a in apps), 'End Sub', '']
     for n, t in enumerate(tests, 1):
+        if t.get('do'):
+            out += [f'Public Function 用意{n}() As String', '    On Error GoTo eh', *('    ' + ln for d in _items(t['do']) for ln in _lines(d)),
+                    '    Exit Function', 'eh:', f'    用意{n} = Err.Number & " " & Err.Description', 'End Function', '']
+        for k, expr in enumerate(t.get('see') or {}, 1):
+            out += [f'Public Function 見る{n}_{k}() As Variant', '    On Error GoTo eh', f'    見る{n}_{k} = {expr}', '    Exit Function',
+                    'eh:', f'    見る{n}_{k} = "ERR|" & Err.Number & " " & Err.Description', 'End Function', '']
         args = ', '.join(vba_literal(a) for a in t.get('args') or [])
         call = f'r = {t["run"]}({args})' if 'is' in t else f'{t["run"]} {args}'.rstrip()
         out += [f'Public Function 撃つ{n}() As String', '    Dim r As Variant', '    On Error GoTo eh', f'    {call}',
@@ -216,6 +256,15 @@ def load_script(data):
         for at in [*(t.get('set') or {}), *(t.get('cells') or {})]:
             if '!' not in at:
                 raise ValueError(f'試し {n}: セルは「シート!A1」で書いてください: {at}')
+        if any(d not in DIALOGS for d in _items(t.get('dialog'))):
+            raise ValueError(f'試し {n}: "dialog" は {"・".join(DIALOGS)} のどれか（出た順に並べるなら [ ]）: {t["dialog"]}')
+        if t.get('on') and t['on'] not in (data.get('books') or {}) and t['on'] != os.path.basename(book):
+            raise ValueError(f'試し {n}: "on" のブックが "books" にありません: {t["on"]}')
+    for name, what in (data.get('books') or {}).items():
+        if os.path.basename(name) != name or os.path.splitext(name)[1].lower() not in ('.xlsx', '.xlsm') or name.lower() == os.path.basename(book).lower():
+            raise ValueError(f'"books" の名前は「台.xlsx」の形で（マクロのブックと同じ名前は不可）: {name}')
+        if not (isinstance(what, dict) or what == 'sample' or (isinstance(what, str) and os.path.isfile(what))):
+            raise ValueError(f'"books" の中身は {{シート: {{"A1": [[…]]}}}}・"sample"・ブックの道のどれかで: {name}')
     for name, src in (data.get('files') or {}).items():
         here = name.endswith('/') if not src else os.path.isfile(src)      # 「out/」: null は空のフォルダを作る
         if os.path.isabs(name) or '..' in re.split(r'[\\/]', name) or not here:
@@ -265,7 +314,11 @@ class _Xl:
     def __enter__(self):
         import win32com.client as wc
         import win32process
+        from vbam_core import is_fresh_instance
         self.app = wc.DispatchEx('Excel.Application')
+        if not is_fresh_instance(self.app):                  # 人の Excel につながったら触らない（閉じる段でブックを閉じてしまう）
+            self.app = None
+            raise ValueError('別の Excel を起こせず、使っている Excel につながったので、触らずに止めました')
         self.pid = win32process.GetWindowThreadProcessId(self.app.Hwnd)[1]
         self.app.DisplayAlerts = False
         return self
@@ -360,14 +413,7 @@ def fix_copy(xl, sc, path, work):
             elif s['sheet'] not in names:
                 raise ValueError(f'シートがありません: {s["sheet"]}')
             ws = wb.Sheets(s['sheet'])
-            for at, v in (s.get('cells') or {}).items():
-                if isinstance(v, list):
-                    rows = [r if isinstance(r, list) else [r] for r in v]
-                    wide = max(len(r) for r in rows)
-                    at = ws.Range(at)
-                    ws.Range(at.Cells(1, 1), at.Cells(len(rows), wide)).Value = tuple(tuple(r + [None] * (wide - len(r))) for r in rows)
-                else:
-                    ws.Range(at).Value = v
+            _put(ws, s.get('cells'))
             for col, w in (s.get('widths') or {}).items():
                 ws.Columns(col).ColumnWidth = w
             lines.append(f'シート: {s["sheet"]}' + ('（新しいシート）' if s.get('new') else '') + f' {"・".join(s.get("cells") or {})}')
@@ -393,6 +439,259 @@ def _same(got, text, want):
     return str(want) in (str(got), text)
 
 
+def _cell(xl, wb, target, at):
+    """「シート!A1」か「[本.xlsx]シート!A1」→ セル。本を書いていなければ、撃つ相手のブック → マクロのブックの順に探す"""
+    sh, cell = at.rsplit('!', 1)
+    m = re.match(r'\[(.+?)\](.+)$', sh)
+    if m:
+        return xl.app.Workbooks(m.group(1)).Sheets(m.group(2)).Range(cell)
+    return (target if sh in {x.Name for x in target.Sheets} else wb).Sheets(sh).Range(cell)
+
+
+def _put(ws, cells):
+    for at, v in (cells or {}).items():
+        if isinstance(v, list):
+            rows = [x if isinstance(x, list) else [x] for x in v]
+            wide = max(len(x) for x in rows)
+            at = ws.Range(at)
+            ws.Range(at.Cells(1, 1), at.Cells(len(rows), wide)).Value = tuple(tuple(x + [None] * (wide - len(x))) for x in rows)
+        else:
+            ws.Range(at).Value = v
+
+
+def _make_books(xl, books, work):
+    """マクロを撃つ相手のブックを置き場に作って開く（道が書いてあれば、その写し）"""
+    for name, what in books.items():
+        path = os.path.join(work, name)
+        if isinstance(what, str) and what != 'sample':
+            xl.open(_copy(what, path))
+            continue
+        b = xl.app.Workbooks.Add(-4167)                      # シート 1 枚
+        for k, (sheet, cells) in enumerate(({'表': {'A1': SAMPLE}} if what == 'sample' else what).items()):
+            ws = b.Worksheets(1) if not k else b.Worksheets.Add(None, b.Worksheets(k))
+            ws.Name = sheet
+            _put(ws, cells)
+        b.Worksheets(1).Activate()
+        b.SaveAs(path, 52 if name.lower().endswith('.xlsm') else 51)
+
+
+_DESK = [(re.compile(r'CreateObject\("WScript\.Shell"\)\.SpecialFolders(?:\.Item)?\(\s*"Desktop"\s*\)', re.I), '"{desk}"'),
+         (re.compile(r'Environ\$?\(\s*"USERPROFILE"\s*\)\s*&\s*"\\Desktop(?=["\\])', re.I), '"{desk}')]
+_SETTING = re.compile(r'\b((?:Save|Get|Delete)Setting|GetAllSettings)(\s*\(?\s*)"([^"]+)"', re.I)
+_SETTING_VAR = re.compile(r'\b(?:Save|Delete)Setting\s*\(?\s*(?!")\w', re.I)
+
+
+def redirect_lines(lines, desk, swap, safe):
+    """試しの写しの行を、外へ出ない形に替える（純 Python）→ ({行番号(1〜): 新しい行}, {数えた物}, 試し用の設定の名前)"""
+    new, seen, apps = {}, {}, set()
+
+    def count(key, n):
+        if n:
+            seen[key] = seen.get(key, 0) + n
+    for i, ln in enumerate(lines, 1):
+        if ln.lstrip().startswith("'"):
+            continue
+        now = ln
+        for a, b in swap.items():
+            count(a, now.count(a))
+            now = now.replace(a, b)
+        if safe:
+            for pat, to in _DESK:
+                now, n = pat.subn(lambda m, to=to: to.replace('{desk}', desk), now)
+                count('デスクトップ', n)
+            apps |= {m.group(3) + TRY_MARK for m in _SETTING.finditer(now)}
+            now, n = _SETTING.subn(lambda m: f'{m.group(1)}{m.group(2)}"{m.group(3)}{TRY_MARK}"', now)
+            count('設定', n)
+            count('設定（名前が変数）', len(_SETTING_VAR.findall(now)))
+        if now != ln:
+            new[i] = now
+    return new, seen, apps
+
+
+TRY_MARK = '_試し'
+
+
+def _redirect(wb, sc, work):
+    """試しの写しのコードを向け替える → (見せる行, 試し用の設定の名前)。差し替える文が無ければ ValueError"""
+    desk, total, apps = os.path.join(work, 'デスクトップ'), {}, set()
+    swap = {a: b.replace('{work}', work) for a, b in (sc.get('swap') or {}).items()}
+    for c in wb.VBProject.VBComponents:
+        cm = c.CodeModule
+        if not cm.CountOfLines:
+            continue
+        new, seen, more = redirect_lines(cm.Lines(1, cm.CountOfLines).split('\r\n'), desk, swap, sc.get('safe'))
+        for at, ln in new.items():
+            cm.ReplaceLine(at, ln)
+        for k, n in seen.items():
+            total[k] = total.get(k, 0) + n
+        apps |= more
+    miss = [a for a in swap if not total.get(a)]
+    if miss:
+        raise ValueError('"swap" の文がコードにありません: ' + ' / '.join(miss))
+    if total.get('デスクトップ'):
+        os.makedirs(desk, exist_ok=True)
+    told = [f'{k} {n} か所' for k, n in total.items() if k != '設定（名前が変数）']
+    return ([f'試し用に向け替え: {"・".join(told)}'] if told else []) + (
+        [f'気づき: 設定の名前が変数で書かれた SaveSetting / DeleteSetting が {total["設定（名前が変数）"]} か所あり、向け替えていません（本物の設定が変わることがある）']
+        if total.get('設定（名前が変数）') else []), apps
+
+
+class _Shots:
+    """動かしているあいだに開いた窓（UserForm・ターボの窓）の写真を撮って閉じる"""
+
+    def __init__(self, pid, stem, wait=2.0):
+        self.pid, self.stem, self.wait, self.shots, self.titles = pid, stem, wait, [], []
+        self._end = threading.Event()
+        self._th = threading.Thread(target=self._loop, daemon=True)
+        self._th.start()
+
+    def _now(self):
+        import win32gui
+        import win32process
+        found = []
+
+        def see(h, _):
+            with contextlib.suppress(Exception):
+                if (win32gui.IsWindowVisible(h) and win32gui.GetClassName(h).startswith(('TurboWV2', 'Thunder'))
+                        and win32process.GetWindowThreadProcessId(h)[1] == self.pid):
+                    found.append(h)
+        with contextlib.suppress(Exception):
+            win32gui.EnumWindows(see, None)
+        return found
+
+    def _loop(self):
+        import win32con
+        import win32gui
+        from vbam_turbo import _capture_hwnd_png
+        seen, sent = {}, {}
+        while not self._end.wait(0.2):
+            for h in self._now():
+                t = time.time()
+                if t - seen.setdefault(h, t) < self.wait or t - sent.get(h, 0) < 3:
+                    continue
+                with contextlib.suppress(Exception):
+                    if h not in sent:
+                        png = f'{self.stem}{"_" + str(len(self.shots) + 1) if self.shots else ""}.png'
+                        self.titles.append(win32gui.GetWindowText(h) or '（題なし）')
+                        if _capture_hwnd_png(h, png)[0]:
+                            self.shots.append(png)
+                    sent[h] = t
+                    if win32gui.GetClassName(h).startswith('Turbo'):
+                        self._press_x(h)                     # ターボの窓は WM_CLOSE では閉じない
+                    else:
+                        win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
+
+    def _press_x(self, h):
+        """题の帯の右端の × を押す（閉じるまで戻らないマクロの窓は、これで閉じて先へ進む）"""
+        import ctypes
+        import win32api
+        import win32gui
+        from vbam_turbo import _restore_thread_dpi, _with_per_monitor_dpi
+        kids = []
+        win32gui.EnumChildWindows(h, lambda c, _: kids.append(c) if win32gui.GetClassName(c) == 'Chrome_RenderWidgetHostHWND' else None, None)
+        prev = _with_per_monitor_dpi()
+        try:
+            _l, top, right, _b = win32gui.GetWindowRect(h)
+            off = round(16 * ctypes.windll.user32.GetDpiForWindow(h) / 96)
+            at = win32api.MAKELONG(*win32gui.ScreenToClient(kids[0], (right - off, top + off)))
+            for msg, key in ((0x200, 0), (0x201, 1), (0x202, 0)):
+                win32gui.PostMessage(kids[0], msg, key, at)
+                time.sleep(0.06)
+        finally:
+            _restore_thread_dpi(prev)
+
+    def stop(self, must, clean=None):
+        """開いたまま戻るマクロの窓も待つ（must＝窓が開くはず）。clean＝写真の後に残ったターボの窓を片付ける手"""
+        t0 = time.time()
+        while time.time() - t0 < 8:
+            now = self._now()
+            if not now and (self.titles or (not must and time.time() - t0 > 1.5)):       # 窓は、マクロが戻った少し後に出ることがある
+                break
+            if clean and now and len(self.titles) >= len(now):
+                break
+            time.sleep(0.1)
+        self._end.set()
+        self._th.join(3)
+        if clean and self.titles:
+            with contextlib.suppress(Exception):
+                clean()
+
+
+def _values(book):
+    """{シート: {(行, 列): 値}}（2 万マスを超えるシートは None）"""
+    out = {}
+    for ws in book.Worksheets:
+        u = ws.UsedRange
+        if u.CountLarge > 20000:
+            out[ws.Name] = None
+            continue
+        v, top, left = u.Value, u.Row, u.Column
+        v = v if isinstance(v, tuple) else ((v,),)
+        out[ws.Name] = {(top + i, left + k): x for i, row in enumerate(v) for k, x in enumerate(row) if x is not None}
+    return out
+
+
+def _show(v):
+    if v is None:
+        return '空'
+    if isinstance(v, datetime.datetime):
+        return v.strftime('%Y/%m/%d' if (v.hour, v.minute, v.second) == (0, 0, 0) else '%Y/%m/%d %H:%M:%S')
+    return repr(v[:30] + '…' if isinstance(v, str) and len(v) > 30 else int(v) if isinstance(v, float) and v.is_integer() else v)
+
+
+def changes(a, b, most=6):
+    """前後の値の違いを短い言葉で（純 Python）"""
+    def at(rc):
+        n, s = rc[1], ''
+        while n:
+            n, k = divmod(n - 1, 26)
+            s = chr(65 + k) + s
+        return f'{s}{rc[0]}'
+    out = [f'増えたシート {n}（{len(b[n] or {})} マス）' for n in b if n not in a] + [f'消えたシート {n}' for n in a if n not in b]
+    for n in b:
+        if n not in a:
+            continue
+        if a[n] is None or b[n] is None:
+            out.append(f'{n}: 大きいので比べていません')
+            continue
+        diff = sorted(k for k in {*a[n], *b[n]} if a[n].get(k) != b[n].get(k))
+        if diff:
+            out.append(f'{n} {len(diff)} マス（' + '・'.join(f'{at(k)} {_show(a[n].get(k))}→{_show(b[n].get(k))}' for k in diff[:most])
+                       + (' …' if len(diff) > most else '') + '）')
+    return out
+
+
+@contextlib.contextmanager
+def _keep_clipboard():
+    """クリップボードの文字を控え、変わっていたら戻す（絵やファイルは戻せないので触らない）"""
+    import win32clipboard as cb
+
+    def read():
+        for _ in range(10):
+            try:
+                cb.OpenClipboard()
+            except Exception:
+                time.sleep(0.05)
+                continue
+            try:
+                return cb.GetClipboardData(13) if cb.IsClipboardFormatAvailable(13) else None
+            finally:
+                cb.CloseClipboard()
+        return None
+    was = read()
+    try:
+        yield
+    finally:
+        if was and read() != was:
+            with contextlib.suppress(Exception):
+                cb.OpenClipboard()
+                try:
+                    cb.EmptyClipboard()
+                    cb.SetClipboardText(was, 13)
+                finally:
+                    cb.CloseClipboard()
+
+
 def _tree(work):
     return {os.path.relpath(p, work).replace('\\', '/') for p in glob.glob(os.path.join(work, '**', '*'), recursive=True) if os.path.isfile(p)}
 
@@ -406,9 +705,16 @@ def run_tests(xl, sc, path, work, before=False):
             _copy(src, os.path.join(work, name))
         else:
             os.makedirs(os.path.join(work, name), exist_ok=True)
-    out = []
+    out, books, apps = [], sc.get('books') or {}, set()
     wb = xl.open(path)
+
     try:
+        told = []
+        if sc.get('safe') or sc.get('swap'):
+            if wb.VBProject.Protection:
+                raise ValueError('VBA にパスワードが掛かっていて試せません')
+            told, apps = _redirect(wb, sc, work)
+        sc.setdefault('told', []).extend(x for x in told if x not in sc.get('told', []))
         extra = sc.get('test_code') or {}
         if before:
             extra, have = {}, {p.lower() for t in _read_modules(wb).values() for p in proc_names(t)}
@@ -417,24 +723,46 @@ def run_tests(xl, sc, path, work, before=False):
         for m, code in extra.items():
             cm = wb.VBProject.VBComponents(m).CodeModule
             cm.InsertLines(cm.CountOfLines + 1, '\r\n'.join(_lines(code)))
+        have = {p.lower(): p for t in _read_modules(wb).values() for p in proc_names(t)}
+        lost = [t['run'] for t in tests if t['run'].split('.')[-1].lower() not in have]
+        if lost:
+            return [(False, x, 'そのマクロはありません' + (f'（もしかして: {"・".join(near)}）' if (near := [have[c] for c in difflib.get_close_matches(x.split('.')[-1].lower(), have, 3)]) else ''))
+                    for x in lost]
         h = wb.VBProject.VBComponents.Add(1)
         h.Name = HARNESS
         if h.CodeModule.CountOfLines:
             h.CodeModule.DeleteLines(1, h.CodeModule.CountOfLines)
-        h.CodeModule.AddFromString(harness(tests))
+        h.CodeModule.AddFromString(harness(tests, sorted(apps)))
         res = _compile(xl, wb)
         if res.get('ok') is False:
             return [(False, '試しの準備', f'試しの呼び方でコンパイルが通りません: {res.get("detail")}')]
+        _make_books(xl, books, work)
         for n, t in enumerate(tests, 1):
-            name, bad, t0 = t.get('name') or t['run'], [], time.time()
-            files = _tree(work)
+            name, bad = t.get('name') or t['run'], []
+            on = t.get('on') or next(iter(books), wb.Name)
+            try:
+                target = wb if on == wb.Name else xl.app.Workbooks(on)
+            except Exception:
+                out.append((False, name, f'撃つ相手のブック {on} が閉じられています'))
+                continue
             with contextlib.suppress(Exception):
-                wb.Activate()
-                wb.Windows(1).Activate()                     # 前の試しがほかの本を前に出していても、使う人と同じ所から（wb.Activate だけでは、マクロからは前の本のまま）
+                target.Activate()
+                target.Windows(1).Activate()                     # 前の試しがほかの本を前に出していても、使う人と同じ所から（wb.Activate だけでは、マクロからは前の本のまま）
             for at, v in (t.get('set') or {}).items():
-                sh, cell = at.rsplit('!', 1)
-                wb.Sheets(sh).Range(cell).Value = v
+                _cell(xl, wb, target, at).Value = v
+            if t.get('do'):
+                timer = xl.guard(60)
+                try:
+                    wrong = str(xl.app.Run(f"'{wb.Name}'!{HARNESS}.用意{n}") or '')
+                finally:
+                    timer.cancel()
+                if wrong:
+                    out.append((False, name, f'"do" で止まりました: {wrong}'))
+                    continue
+            was = _values(target) if sc.get('safe') else {}
+            files, t0 = _tree(work), time.time()
             watcher = _start_dialog_watcher(xl.app, t.get('dialog'), t.get('input'))
+            shots = _Shots(xl.pid, os.path.join(work, f'写真_{n}')) if t.get('window') else None
             sec = float(t.get('sec') or 60)
             timer = xl.guard(sec)
             try:
@@ -442,12 +770,16 @@ def run_tests(xl, sc, path, work, before=False):
             except Exception as ex:
                 got = '' if '-2146788248' in str(ex) else f'ERR|{ex}'      # End を実行した
             finally:
+                took = time.time() - t0
+                if shots:
+                    shots.stop(t['window'] is True and not xl.fired['hit'],
+                               (lambda: xl.app.Run(f"'{wb.Name}'!TurboWV2.完全に片付ける")) if '完全に片付ける' in have else None)
                 timer.cancel()
                 watcher.stop()
             if xl.fired['hit']:
                 out.append((False, name, f'{sec:g} 秒で終わらず止めました（終わらない繰り返しか、押されるのを待つ窓）。続きの試しは動かしていません'))
                 return out
-            said = str(getattr(watcher, 'last_text', '') or '')
+            said = ' ／ '.join(getattr(watcher, 'texts', None) or []) or str(getattr(watcher, 'last_text', '') or '')
             err = got[4:] if got.startswith('ERR|') else ''
             if t.get('error'):
                 if t['error'] not in err:
@@ -461,36 +793,57 @@ def run_tests(xl, sc, path, work, before=False):
             if t.get('says') and t['says'] not in said:
                 bad.append(f'窓の文「{t["says"]}」が出ません（出た文: {said or "なし"}）')
             for at, want in (t.get('cells') or {}).items():
-                sh, cell = at.rsplit('!', 1)
                 try:
-                    c = wb.Sheets(sh).Range(cell)
+                    c = _cell(xl, wb, target, at)
                     v, text = c.Value, str(c.Text)
                 except Exception:
                     bad.append(f'{at} が読めません')
                     continue
                 if not _same(v, text, want):
                     bad.append(f'{at}: {v!r}（はず: {want!r}）')
-            fresh = sorted(_tree(work) - files)
+            for k, (expr, want) in enumerate((t.get('see') or {}).items(), 1):
+                v = xl.app.Run(f"'{wb.Name}'!{HARNESS}.見る{n}_{k}")
+                if not _same(v, '' if v is None else str(v), want):
+                    bad.append(f'{expr}: {_show(v)}（はず: {want!r}）')
+            if shots and t['window'] is True and not shots.titles:
+                bad.append('窓が開きません')
+            fresh = sorted(p for p in _tree(work) - files if not os.path.basename(p).startswith(('写真_', '~$')))
             bad += [f'出来るはずのファイルがありません: {p}' for p in t.get('made') or []
                     if not glob.glob(os.path.join(work, p), recursive=True)]
-            note = [f'{time.time() - t0:.1f} 秒'] + ([f'出来た物 {"・".join(fresh[:6])}' + (f' ほか {len(fresh) - 6}' if len(fresh) > 6 else '')] if fresh else [])
+            note = [f'{took:.1f} 秒'] + ([f'出来た物 {"・".join(fresh[:6])}' + (f' ほか {len(fresh) - 6}' if len(fresh) > 6 else '')] if fresh else [])
             if said:
                 note.append(f'窓: {said[:160]}')
-            left = [b.Name for b in xl.app.Workbooks if b.Name != wb.Name]
+            if shots and shots.titles:
+                note.append(f'開いた窓: {"・".join(shots.titles)}（写真 {"・".join(shots.shots) or "なし"}）')
+            if sc.get('safe'):
+                try:
+                    note += changes(was, _values(target)) or ['セルの値は変わっていません']
+                except Exception:
+                    note.append(f'{on} が閉じられました')
+            left = [b.Name for b in xl.app.Workbooks if b.Name != wb.Name and b.Name not in books]
             if left:
                 note.append(f'開いたままのブック: {"・".join(left)}')
             out.append((not bad, name, ' / '.join(bad + note)))
         return out
     finally:
-        with contextlib.suppress(Exception):
-            wb.Close(False)
+        if not getattr(xl, 'fired', {}).get('hit'):
+            if apps:
+                with contextlib.suppress(Exception):
+                    xl.app.Run(f"'{wb.Name}'!{HARNESS}.設定を消す")
+            with contextlib.suppress(Exception):
+                wb.Close(False)
+            with contextlib.suppress(Exception):
+                for b in list(xl.app.Workbooks):
+                    b.Close(False)
 
 
 def book_fix(sc, apply=False):
     """→ {'ok', 'lines', 'work', 'applied'}"""
     book, name, t0 = sc['book'], os.path.basename(sc['book']), time.time()
-    lines = []
-    if is_open(book):
+    lines, sc = [], dict(sc)
+    if is_open(book) and not apply and not sc.get('edits') and not sc.get('sheets'):
+        lines.append('開いているブックなので、最後に保存した形の写しで試します（保存していない直しは入らない）')
+    elif is_open(book):
         return {'ok': False, 'lines': ['このブックは開いています（か、読み取り専用です）。開いたまま直すなら vba_fix、こちらを使うなら閉じてから'], 'applied': False}
     first = _sha(book)
     for old in glob.glob(os.path.join(tempfile.gettempdir(), 'book_fix_*')):      # 3 日より前の置き場は片付ける
@@ -501,10 +854,11 @@ def book_fix(sc, apply=False):
     res = {'ok': False, 'lines': lines, 'work': root, 'applied': False}
     fixed = _copy(book, os.path.join(root, '直した写し', name))
     try:
-        with _Xl() as xl:
-            lines += fix_copy(xl, sc, fixed, root)
+        with _keep_clipboard(), _Xl() as xl:
+            if not sc.get('safe'):                           # 見るだけ（macro-try）なら直す段は要らない
+                lines += fix_copy(xl, sc, fixed, root)
             good = []
-            for label, src in ([('直す前', book)] if sc.get('before') else []) + [('直した後', fixed)]:
+            for label, src in ([('直す前', book)] if sc.get('before') else []) + [('写し' if sc.get('safe') else '直した後', fixed)]:
                 if not sc.get('tests'):
                     break
                 if xl.app is None or getattr(xl, 'fired', {}).get('hit'):
@@ -512,6 +866,7 @@ def book_fix(sc, apply=False):
                     xl.__enter__()
                 work = os.path.join(root, '試し_' + label)
                 good = run_tests(xl, sc, _copy(src, os.path.join(work, name)), work, before=label == '直す前')
+                lines += sc.pop('told', [])
                 lines.append(f'試し（{label}）: {sum(g[0] for g in good)}/{len(sc["tests"])} 通過')
                 lines += [f'  {"✓" if ok else "✗"} {nm}: {why}' for ok, nm, why in good]
     except ValueError as ex:
@@ -521,9 +876,9 @@ def book_fix(sc, apply=False):
         lines.append(f'✗ 途中で止まりました: {str(ex)[:300]}')
         return res
     res['ok'] = len(good) == len(sc.get('tests') or []) and all(g[0] for g in good)
-    lines.append(f'置き場: {root}（直した写し・試しで出来た物）')
+    lines.append(f'置き場: {root}（' + ('試しで出来た物' if sc.get('safe') else '直した写し・試しで出来た物') + '）')
     if not res['ok'] or not apply:
-        lines.append('本物は触っていません' + ('（入れるなら --apply）' if res['ok'] else ''))
+        lines.append('本物は触っていません' + ('（入れるなら --apply）' if res['ok'] and not sc.get('safe') else ''))
     elif not sc.get('tests'):
         res['ok'] = False
         lines.append('✗ "tests" が無いので本物には入れていません（動かして確かめる試しを 1 つは書いてください）')
@@ -563,4 +918,37 @@ def cmd_book_fix(args):
     print(f"===== book-fix: {os.path.basename(sc['book'])} =====")
     print('\n'.join(rep['lines']))
     print('✓ book-fix PASS' if rep['ok'] else '✗ book-fix FAIL')
+    return rep['ok']
+
+
+def quick_script(book, macros, table=None):
+    """macro-try ブック マクロ名… の短い撃ち方 → 台本。table＝'sample' か実物の表の道"""
+    books = {'試しの表.xlsx': 'sample'} if table == 'sample' else {os.path.basename(table): os.path.abspath(table)} if table else {}
+    return {'book': book, 'books': books, 'tests': [{'run': m, 'window': 'auto'} for m in macros]}
+
+
+def cmd_macro_try(args):
+    """ブックの写しを別の Excel で開き、マクロを動かして、変わった所を見る: macro-try ブック マクロ名… [--table] ／ macro-try 試し.json"""
+    pos, table = list(args.posargs or []), getattr(args, 'table', None)
+    if not pos:
+        print(TRY_DOC)
+        return False
+    try:
+        if pos[0].lower().endswith('.json'):
+            sc = load_script(pos[0])
+        elif len(pos) < 2:
+            raise ValueError('動かすマクロの名前を書いてください（名前の一覧: list-file ブック）')
+        else:
+            sc = load_script(quick_script(pos[0], pos[1:], table))
+        if sc.get('edits') or sc.get('sheets') or sc.get('apply'):
+            raise ValueError('直す台本（"edits"・"sheets"・"apply"）は book-fix で撃ってください。macro-try は動かして見るだけ')
+        if not sc.get('tests'):
+            raise ValueError('"tests" を書いてください')
+    except (ValueError, OSError) as ex:
+        print(f'✗ 台本: {ex}')
+        return False
+    rep = book_fix({**sc, 'safe': True, 'before': False})
+    print(f"===== macro-try: {os.path.basename(sc['book'])} =====")
+    print('\n'.join(rep['lines']))
+    print('✓ macro-try PASS' if rep['ok'] else '✗ macro-try FAIL')
     return rep['ok']

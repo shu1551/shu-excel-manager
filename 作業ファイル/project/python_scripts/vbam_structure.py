@@ -179,7 +179,7 @@ def vba_procs(code):
 _NV_FILE = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'vba-manager', 'no_values.flag')
 # 値（セルの中身・画面の文字）を AI に返す手。値なしの間は止める
 VALUE_COMMANDS = {'read-range', 'read-selection', 'snapshot', 'snapshot-diff', 'trace', 'screenshot', 'diagnose',
-                  'audit', 'find', 'style-map', 'build-sheet', 'html-form-test', 'turbo-look', 'turbo-try', 'book-fix'}
+                  'audit', 'find', 'style-map', 'build-sheet', 'html-form-test', 'turbo-look', 'turbo-try', 'book-fix', 'macro-try'}
 
 
 def no_values_mode():

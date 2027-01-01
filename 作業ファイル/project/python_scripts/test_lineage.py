@@ -148,6 +148,24 @@ def test_list_file_lists_modules(capsys):
     assert "閉じたブック:" in out and "[フォーム] メニューForm" in out and "Excel は開いていない" in out
 
 
+def test_list_file_with_module_shows_every_name(tmp_path, capsys, monkeypatch):
+    """モジュールを名指しすると 8 本で切らずに全部出す・無い名前は今ある名前を見せて止まる（2027-01-01）"""
+    p = tmp_path / '棚.bas'
+    p.write_bytes(b'x')
+    code = ''.join(f'Sub 手順{i}()\r\nEnd Sub\r\n' for i in range(12))
+    monkeypatch.setattr(lg, '_read_closed_modules', lambda path: [('甲', '.bas', code), ('乙', '.bas', 'Sub 別()\r\nEnd Sub\r\n')])
+
+    def run(*pos):
+        return lg.cmd_list_file(argparse.Namespace(posargs=list(pos), json=False)), capsys.readouterr().out
+
+    ok, out = run(str(p))
+    assert ok and '他4' in out and '手順11' not in out
+    ok, out = run(str(p), '甲')
+    assert ok and '手順11' in out and '他4' not in out and '別' not in out
+    ok, out = run(str(p), '丙')
+    assert not ok and '甲, 乙' in out
+
+
 @pytest.mark.core
 @_needs_fixture
 def test_grep_files_finds_errorgo_with_vbe_line_number(capsys):
