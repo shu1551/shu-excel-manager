@@ -17,9 +17,9 @@ Sub 表の書き方と罫線と列幅をそろえる()
     ' 当てる症状: S01 S02 S03 S05 S06 S07
     ' 危ない条件: D01 D02 D03 D04 D05 D06 D07 D09 D10
     ' 変えてよい: 文字日付 文字数字
-    ' 依頼の語: 表を修正|表の修正|表を修復|表の修復|表を直して|表を直す|表の直し|表を整え|表記を統一|全角と半角|書き方をそろえ|書き方を揃え|入力の書き方|見やすく整理|表を整理|表をきれいに|表記をそろえ|表記を揃え|表記ゆれ|表記揺れ|表記の揺れ|全角半角|表の書式をそろえ|表の書式を整え|表の見た目を整え|表の体裁を整え|表全体を整え|整ってない|整っていない|表記ゆれを直して|表記ゆれを直す|お任せしますので良いように|おまかせしますので良いように|お任せしますのでよいように|おまかせしますのでよいように
+    ' 依頼の語: きれいにして|綺麗にして|キレイにして|電話番号を直|名簿を直|一覧を直|名簿を整|一覧を整|名簿をきれい|郵便番号にハイフン|郵便番号のハイフン|電話番号にハイフン|電話番号のハイフン|表を修正|表の修正|表を修復|表の修復|表を直して|表を直す|表の直し|表を整え|表記を統一|全角と半角|書き方をそろえ|書き方を揃え|入力の書き方|見やすく整理|表を整理|表をきれいに|表記をそろえ|表記を揃え|表記ゆれ|表記揺れ|表記の揺れ|全角半角|表の書式をそろえ|表の書式を整え|表の見た目を整え|表の体裁を整え|表全体を整え|整ってない|整っていない|表記ゆれを直して|表記ゆれを直す|お任せしますので良いように|おまかせしますので良いように|お任せしますのでよいように|おまかせしますのでよいように
     ' 階級: 基本
-    ' 依頼の組: 表,表の,表記,書き方,全角,半角,ばらばら,バラバラ,ごちゃごちゃ,ひらがな,カタカナ,混ざ,(株),株式会社,形式,書式,罫線+修正,修復,そろえ,揃え,統一,整え,整理,直,引き直+-住所,番地,郵便,名寄せ,グラフ,シート,名前の揺,列幅,ピボット,データ,洗い出,一覧,探,調べ,長音,ひらがなに,ひらがなへ
+    ' 依頼の組: 表,表の,表記,書き方,全角,半角,ばらばら,バラバラ,ごちゃごちゃ,ひらがな,カタカナ,混ざ,(株),株式会社,形式,書式,罫線+修正,修復,そろえ,揃え,統一,整え,整理,直,引き直+-住所,番地,郵便,名寄せ,グラフ,シート,名前の揺,列幅,ピボット,データ,洗い出,一覧,探,調べ,長音,ひらがなに,ひらがなへ,クエリ
     ' 値の意味は変えずに書き方をそろえる（行は消さない・数式のセルは触らない）: 前後の空白・全角英数→半角・半角カナ→全角・
     ' 文字の間の空白（列の多い方の 1 つ）・（株）→株式会社・電話・郵便番号・メール・文字の日付と和暦→日付・文字の金額→数値・率・罫線・列幅
     Dim ws As Worksheet, ur As Range, tb As Range, c As Range, dv As Object
@@ -589,11 +589,13 @@ Sub 表の書き方と罫線と列幅をそろえる()
                 If kind = "phone" Then
                     ' 同じ列のハイフン付きの例から、市外局番の区切りを覚える
                     t = StrConv(t, vbNarrow)
+                    If Len(区切り済みの電話(t)) > 0 Then t = 区切り済みの電話(t)
                     parts = Split(t, "-")
                     If UBound(parts) = 2 Then
                         u = parts(0) & parts(1) & parts(2)
                         If Left(t, 1) = "0" And Len(u) = 10 And Not u Like "*[!0-9]*" _
                            And Left(t, 4) <> "0120" And Left(t, 4) <> "0800" And Left(t, 4) <> "0570" Then
+                            局頭 = 局頭 & "|" & parts(0) & ":" & Left(parts(1), 1)
                             ok = False
                             For k = 1 To nA
                                 If ar(k) = parts(0) Then ok = True
@@ -939,6 +941,8 @@ Sub 表の書き方と罫線と列幅をそろえる()
             End If
         End If
     End If
+    u = 区切り済みの電話(t)
+    If Len(u) > 0 Then s = u: Return
     digits = t
     For Each x In Array(" ", "-", "(", ")", "ｰ", ChrW(&H2010), ChrW(&H2212), ".")
         digits = Replace(digits, x, "")
@@ -946,6 +950,7 @@ Sub 表の書き方と罫線と列幅をそろえる()
     If Left(digits, 3) = "+81" Then digits = "0" & mid(digits, 4)
     If Len(digits) = 0 Or digits Like "*[!0-9]*" Then Return
     If Len(digits) = 9 And Left(digits, 1) <> "0" Then digits = "0" & digits
+    If Len(digits) = 10 And digits Like "[5-9]0*" Then digits = "0" & digits ' 先頭の 0 が落ちた携帯（9012345678）
     If Left(digits, 1) <> "0" Then Return
     If Len(digits) = 11 Then
         Select Case Left(digits, 3)
@@ -963,7 +968,7 @@ Sub 表の書き方と罫線と列幅をそろえる()
     ok = False
     For ln = 5 To 2 Step -1
         For k = 1 To nA
-            If Not ok And Len(ar(k)) = ln And Left(digits, ln) = ar(k) And ln + al(k) + bl(k) = 10 Then
+            If Not ok And Len(ar(k)) = ln And Left(digits, ln) = ar(k) And ln + al(k) + bl(k) = 10 And (ln = 2 Or InStr(局頭, "|" & ar(k) & ":" & mid(digits, ln + 1, 1)) > 0) Then
                 s = Left(digits, ln) & "-" & mid(digits, ln + 1, al(k)) & "-" & Right(digits, bl(k))
                 ok = True
             End If
@@ -977,6 +982,9 @@ Sub 表の書き方と罫線と列幅をそろえる()
     Select Case Left(digits, 3)
         Case "011", "045", "052", "075", "078", "092"
             If mid(digits, 4, 1) <> "0" Then s = Left(digits, 3) & "-" & mid(digits, 4, 3) & "-" & Right(digits, 4)
+        Case Else
+            u = 市外局番で区切る(digits)
+            If Len(u) > 0 Then s = u
     End Select
     Return
 
@@ -1108,7 +1116,7 @@ Sub 全列が同じ重複行を削除する()
     ' 当てる症状: S11
     ' 危ない条件: D01 D02 D03 D06 D08 D12
     ' 変えてよい: 行移動
-    ' 依頼の語: 重複行を消|同じ行が二つ|同じ行が2つ|ダブっている行|ダブった行|重複データ|重複した行を1つ|重複した行をひとつ|二重に入っている行|重複行を削除|重複を消|重複を削除|重複を取り除|重複を除|重複データを消|重複をなくし|重複を無くし|ダブりを消|同じ行を消|同じ行を削除|重複している行を消|重複している行を削除|重複した行を消|重複した行を削除|重複行を取
+    ' 依頼の語: 二回入って|2回入って|２回入って|二つ入って|2つ入って|二重に入って|重複行を消|同じ行が二つ|同じ行が2つ|ダブっている行|ダブった行|重複データ|重複した行を1つ|重複した行をひとつ|二重に入っている行|重複行を削除|重複を消|重複を削除|重複を取り除|重複を除|重複データを消|重複をなくし|重複を無くし|ダブりを消|同じ行を消|同じ行を削除|重複している行を消|重複している行を削除|重複した行を消|重複した行を削除|重複行を取
     ' 依頼の組: 重複,ダブ,二重,かぶ,同じデータ,同じ行+消,削除,除,取り,なくし,無くし,1つに,ひとつに+-番号,キー,伝票,一覧にし,洗い出,マクロ,二重計上,二重払,数え,件数,何件,カウント
     ' 当てる症状: S11
     ' 危ない条件: D01 D02 D03 D06 D08 D12
@@ -1396,8 +1404,8 @@ Sub 表の下に合計行を足す()
     ' 当てる症状: S30
     ' 危ない条件: D01 D02 D04 D09 D12
     ' 変えてよい: 空欄
-    ' 依頼の語: 合計行を足|下に合計|合計の行を追加|最終行に合計|合計の行を足|合計行を入|合計行を作|合計行を付|合計行を追加|列ごとの合計|縦計を|合計の行を入|合計の行をお願|最終行の下に列|下に出
-    ' 依頼の組: 合計,縦計,総計+下,最終行,最後,末尾,縦の,行,欄+足,入れ,出,追加,付け,作,お願,ほし,欲し+-検算,正しい,合って,合うか,小計,区分,項目,月,ピボット,テーブル,右,した表,できない,凡例,グラフ
+    ' 依頼の語: 合計を一番下|合計を最後|合計を下に|一番下に合計|最後に合計|合計を入れて|合計を出して|合計を付けて|合計をつけて|合計を足して|合計をお願い|合計も入れ|合計行を足|下に合計|合計の行を追加|最終行に合計|合計の行を足|合計行を入|合計行を作|合計行を付|合計行を追加|列ごとの合計|縦計を|合計の行を入|合計の行をお願|最終行の下に列|下に出
+    ' 依頼の組: 合計,縦計,総計+下,最終行,最後,末尾,縦の,行,欄+足,入れ,出,追加,付け,作,お願,ほし,欲し+-商品ごと,品名ごと,品目ごと,製品ごと,部署ごと,部門ごと,課ごと,担当ごと,担当者ごと,取引先ごと,顧客ごと,得意先ごと,店ごと,支店ごと,店舗ごと,科目ごと,費目ごと,区分ごと,分類ごと,地区ごと,項目ごと,月ごと,月別ごと,それぞれの,別の金額,別金額,部署別,担当別,名別,店別,者別,課別,科目別,部署ごと,担当ごと,者ごと,名ごと,店ごと,課ごと,別の合計,別に合計,別合計,月ごと,累計,検算,正しい,合って,合うか,小計,区分,項目,月,ピボット,テーブル,右,した表,できない,凡例,グラフ
     ' 扱う: 合計 集計
     ' 見出し: なし
     ' 形: 数の列
@@ -3125,7 +3133,7 @@ Sub 選んだ列を選んだ順に左へ移す()
             Application.CutCopyMode = False
         End If
         Application.ScreenUpdating = True
-        Application.StatusBar = "列の並べ替え: 選んだ " & nSel & " 列を左へ寄せました（式の参照・表の下の合計・列の幅も一緒に動かしました）。"
+        Application.StatusBar = Left$("列の並べ替え: 選んだ " & nSel & " 列を左へ寄せました（式の参照・表の下の合計・列の幅も一緒に動かしました）。", 250)
         Exit Sub
     End If
 
@@ -3167,7 +3175,7 @@ Sub 選んだ列を選んだ順に左へ移す()
 動かせない:
     Application.CutCopyMode = False
     Application.ScreenUpdating = True
-    Application.StatusBar = "列の並べ替え: 列を動かせませんでした（" & Err.Description & "）。控えから戻せます。"
+    Application.StatusBar = Left$("列の並べ替え: 列を動かせませんでした（" & Err.Description & "）。控えから戻せます。", 250)
 End Sub
 
 Sub 選んだ列の途切れた式を戻す()
@@ -3357,7 +3365,7 @@ NextRow2:
 NextCol:
     Next colIdx
 
-    If Len(skipAddrs) > 0 Then Application.StatusBar = "手本と違う値・式はそのまま残しました: " & skipAddrs
+    If Len(skipAddrs) > 0 Then Application.StatusBar = Left$("手本と違う値・式はそのまま残しました: " & skipAddrs, 250)
     ' 列の手本で直らないエラーの式はそのまま残す（seiri の残りに出る＝AI と人が直す）。見出しの語から式を作る・
     ' 税率を決め打ちする・IFERROR で隠すは入れない（2026-10-27 番頭の点検で外した。業務の式を推し量らない＝2026-10-08 と同じ決まり）
 End Sub
@@ -3687,7 +3695,7 @@ Sub 乱れた列を掃除し右に足す()
     If 作列数 = 0 Then
         Application.StatusBar = "データの掃除: 乱れている列は見つかりませんでした。"
     Else
-        Application.StatusBar = "データの掃除: " & 作列数 & " 列の右に「（直し）」列を数式で作りました（" & mid$(列名, 2) & "）。よければ値で貼り付けて元の列を消してください。"
+        Application.StatusBar = Left$("データの掃除: " & 作列数 & " 列の右に「（直し）」列を数式で作りました（" & mid$(列名, 2) & "）。よければ値で貼り付けて元の列を消してください。", 250)
     End If
 End Sub
 
@@ -3833,7 +3841,7 @@ Sub 貼ったCSVを使える形に整える()
     End If
 
     Application.ScreenUpdating = True
-    Application.StatusBar = "CSVの整形: " & 直列 & " 列を値に直しました（数値 " & 直数 & " ／日付 " & 直日 & " ／見えないゴミ " & 直乱 & "）。見出しを太字にして " & (hdrRow + 1) & " 行目で枠を固定、列幅を整えました。"
+    Application.StatusBar = Left$("CSVの整形: " & 直列 & " 列を値に直しました（数値 " & 直数 & " ／日付 " & 直日 & " ／見えないゴミ " & 直乱 & "）。見出しを太字にして " & (hdrRow + 1) & " 行目で枠を固定、列幅を整えました。", 250)
 End Sub
 
 Sub 列幅と行の高さを全シートに写す()
@@ -3913,7 +3921,7 @@ Sub 列幅と行の高さを全シートに写す()
     Next c
 
     Application.ScreenUpdating = True
-    Application.StatusBar = "体裁をそろえる: 手本「" & 手本.Name & "」に合わせて " & n枚 & " 枚のシートの列幅・行の高さ・表示倍率（" & 倍率 & "%）・先頭の位置をそろえました。文字が切れていた " & 広げた & " 列は広げました。"
+    Application.StatusBar = Left$("体裁をそろえる: 手本「" & 手本.Name & "」に合わせて " & n枚 & " 枚のシートの列幅・行の高さ・表示倍率（" & 倍率 & "%）・先頭の位置をそろえました。文字が切れていた " & 広げた & " 列は広げました。", 250)
 End Sub
 
 Sub 外部リンクを値に変えて切る()
@@ -4008,7 +4016,7 @@ Sub 外部リンクを値に変えて切る()
             sh.Cells(outRow, 2).Value = "ブック全体"
             sh.Cells(outRow, 3).Value = "控えが作れなかったので、リンクは切っていません（" & 控え & "）"
             Application.ScreenUpdating = True
-            Application.StatusBar = "外部リンクの解消: 控えが作れなかったので止めました（" & 控え & "）。"
+            Application.StatusBar = Left$("外部リンクの解消: 控えが作れなかったので止めました（" & 控え & "）。", 250)
             Exit Sub
         End If
         On Error GoTo 0
@@ -4038,8 +4046,8 @@ Sub 外部リンクを値に変えて切る()
     If sh.Columns(3).ColumnWidth > 80 Then sh.Columns(3).ColumnWidth = 80
 
     Application.ScreenUpdating = True
-    Application.StatusBar = "外部リンクの解消: " & (UBound(リンク) - LBound(リンク) + 1) & " 本を値に変えました（式 " & n参照 & " か所・エラー " & 元エラー & "→" & 後エラー & " 件）。" & _
-                           IIf(控え = "", "控えは作れませんでした（未保存のブック）。", "控えを作りました: " & 控え)
+    Application.StatusBar = Left$("外部リンクの解消: " & (UBound(リンク) - LBound(リンク) + 1) & " 本を値に変えました（式 " & n参照 & " か所・エラー " & 元エラー & "→" & 後エラー & " 件）。" & _
+                           IIf(控え = "", "控えは作れませんでした（未保存のブック）。", "控えを作りました: " & 控え), 250)
 End Sub
 
 Sub 名前を一覧にし壊れた名前を削除()
@@ -4205,8 +4213,8 @@ Sub 名前を一覧にし壊れた名前を削除()
     If sh.Columns(2).ColumnWidth > 60 Then sh.Columns(2).ColumnWidth = 60
     sh.Activate
     Application.ScreenUpdating = True
-    Application.StatusBar = "名前の整理: 名前 " & n全 & " 本のうち、壊れた名前 " & n壊れ & " 本を消しました（" & 消した & " 本）。使われていない候補が " & n未使用 & " 本（消していません）。" & _
-        IIf(n外部 > 0, "他のブックを指す名前が " & n外部 & " 本あります（消していません）。", "") & "一覧はシート「" & 名 & "」。"
+    Application.StatusBar = Left$("名前の整理: 名前 " & n全 & " 本のうち、壊れた名前 " & n壊れ & " 本を消しました（" & 消した & " 本）。使われていない候補が " & n未使用 & " 本（消していません）。" & _
+        IIf(n外部 > 0, "他のブックを指す名前が " & n外部 & " 本あります（消していません）。", "") & "一覧はシート「" & 名 & "」。", 250)
 End Sub
 
 Sub 余分な行列を削除し軽くする()
@@ -4355,8 +4363,8 @@ Sub 余分な行列を削除し軽くする()
     If sh.Columns(7).ColumnWidth > 60 Then sh.Columns(7).ColumnWidth = 60
     sh.Activate
     Application.ScreenUpdating = True
-    Application.StatusBar = "余分な行列を削除し軽くする: 余分な " & 消行 & " 行と " & 消列 & " 列を消しました。掃除前のファイルは " & _
-                           IIf(サイズ = 0, "未保存", Format$(サイズ, "#,##0") & " KB") & "。上書き保存すると小さくなります（診断はシート「" & 名 & "」）。"
+    Application.StatusBar = Left$("余分な行列を削除し軽くする: 余分な " & 消行 & " 行と " & 消列 & " 列を消しました。掃除前のファイルは " & _
+                           IIf(サイズ = 0, "未保存", Format$(サイズ, "#,##0") & " KB") & "。上書き保存すると小さくなります（診断はシート「" & 名 & "」）。", 250)
     Exit Sub
 
 書式を見る:
@@ -4402,7 +4410,7 @@ Sub 住所と郵便番号の形をそろえる()
     ' 危ない条件: D06 D09
     ' 並びの代わり: 表の書き方と罫線と列幅をそろえる
     ' 依頼の語: 住所の整形|住所の表記|番地の書き方|住所の書き方|郵便番号を|住所を整え|住所がバラバラ|郵便番号を整え|郵便番号の形|住所と郵便番号|番地の表記|丁目の書き方|住所の全角半角
-    ' 依頼の組: 住所,郵便,番地+-調べ,分割,分け
+    ' 依頼の組: 住所,郵便,番地+-抜け,色,空欄,調べ,分割,分け
     ' 扱う: 住所 郵便番号 全角半角
     ' 見出し: なし
     ' 形: 選ぶ列
@@ -4581,9 +4589,9 @@ Sub 住所と郵便番号の形をそろえる()
 CleanUp:
     Application.EnableEvents = oldEvents
     Application.ScreenUpdating = oldScreenUpdating
-    Application.StatusBar = "住所と郵便番号: 住所 " & n住所 & " 件を元の列で整えました。" & _
+    Application.StatusBar = Left$("住所と郵便番号: 住所 " & n住所 & " 件を元の列で整えました。" & _
                            IIf(郵便列 > 0, "郵便番号 " & n郵便 & " 件を 999-9999 にそろえました。", "郵便番号の列は見つかりませんでした。") & _
-                           IIf(n要確認 > 0, "要確認の行: " & mid$(要確認, 2) & "（郵便番号の形が読めない・住所も郵便番号も空）", "")
+                           IIf(n要確認 > 0, "要確認の行: " & mid$(要確認, 2) & "（郵便番号の形が読めない・住所も郵便番号も空）", ""), 250)
     If Err.Number <> 0 Then Err.Raise Err.Number
 End Sub
 
@@ -4697,8 +4705,8 @@ Sub 図形を一覧にし位置をそろえる()
     If sh.Columns(7).ColumnWidth > 40 Then sh.Columns(7).ColumnWidth = 40
     sh.Activate
     Application.ScreenUpdating = True
-    Application.StatusBar = "図形と画像の整理: " & n図 & " 個（うち画像 " & n画像 & " 個・マクロ付き " & nマクロ & " 個）を一覧にしました。" & _
-                           IIf(そろえた > 0, "えらんでいた図形 " & そろえた & " 個の位置と大きさを1つ目にそろえました。", "消していません（消す図は人がえらんでください）。")
+    Application.StatusBar = Left$("図形と画像の整理: " & n図 & " 個（うち画像 " & n画像 & " 個・マクロ付き " & nマクロ & " 個）を一覧にしました。" & _
+                           IIf(そろえた > 0, "えらんでいた図形 " & そろえた & " 個の位置と大きさを1つ目にそろえました。", "消していません（消す図は人がえらんでください）。"), 250)
 End Sub
 
 Sub 隠れた行と列を全部表示する()
@@ -5027,7 +5035,7 @@ End Sub
 
 Sub 選んだ住所の左に郵便番号を書く()
     ' 依頼の語: 郵便番号を引|郵便番号を入れ|住所から郵便番号|郵便番号を調べて入|郵便番号を付け|郵便番号を書き
-    ' 依頼の組: 郵便番号,〒+住所から,入れ,引,付け,調べて入,書き+-整え,形,そろえ,揃え,999
+    ' 依頼の組: 郵便番号,〒+住所から,入れ,引,付け,調べて入,書き+-ハイフン,抜け,色,整え,形,そろえ,揃え,999
     ' 扱う: 郵便番号 住所
     ' 見出し: なし
     ' 選ぶ列: 1
@@ -5043,7 +5051,7 @@ Sub 選んだ住所の左に郵便番号を書く()
     If 対象 Is Nothing Then Exit Sub
     総数 = 対象.Cells.Count
     置き場 = CreateObject("WScript.Shell").SpecialFolders("Desktop") & "\郵便\全国郵便.xlsm"
-    If Len(Dir$(置き場)) = 0 Then Err.Raise 53, , "郵便番号のデータがありません（" & 置き場 & "）"
+    If Len(Dir$(置き場)) = 0 Then 先撃ちに断る "郵便番号のデータ（デスクトップの 郵便\全国郵便.xlsm）がありません。このデータはブックに入っていないので、置いてから撃ってください": Exit Sub
     On Error GoTo 片付け
     Application.ScreenUpdating = False
     ' データをメモリへ（初回か、ファイルが更新されていたときだけ）
@@ -5099,7 +5107,7 @@ Sub 選んだ住所の左に郵便番号を書く()
             If 決定行 > 0 Then セル.Offset(0, -1).Value = 郵便表(決定行, 2)
         End If
         件数 = 件数 + 1
-        If 総数 > 1 And 件数 Mod 5 = 0 Then Application.StatusBar = "郵便番号を検索中… " & 件数 & "/" & 総数
+        If 総数 > 1 And 件数 Mod 5 = 0 Then Application.StatusBar = Left$("郵便番号を検索中… " & 件数 & "/" & 総数, 250)
     Next セル
 片付け:
     誤り番号 = Err.Number: 誤り文 = Err.Description
@@ -5116,7 +5124,7 @@ Sub 選んだ列が空欄の行を削除する()
     ' 当てる症状: S12
     ' 危ない条件: D02 D03 D08 D12
     ' 変えてよい: 行移動
-    ' 依頼の語: 空欄の行を削除|空欄の行を消|が空の行を|空欄の行を取り除|未入力の行を削除|未入力の行を消|空いている行を消
+    ' 依頼の語: 入っていない行を消|入ってない行を消|入っていない行を削除|未記入の行を消|未記入の行を削除|空欄の行を削除|空欄の行を消|が空の行を|空欄の行を取り除|未入力の行を削除|未入力の行を消|空いている行を消
     ' 依頼の組: 空欄,空白,未入力,空い+行+削除,消,除+-一覧,探,調べ,チェック,詰,空行,空白行,空白の行
     ' 扱う: 行削除 空欄
     ' 見出し: なし
@@ -5296,16 +5304,16 @@ Sub 他ブック参照を自ブックに直す()
     Application.Calculation = calc
     Application.ScreenUpdating = True
     If Err.Number <> 0 Then
-        Application.StatusBar = "外部参照を直す: 途中で止まりました（" & Err.Description & "）。直した式 " & n直 & " か所"
+        Application.StatusBar = Left$("外部参照を直す: 途中で止まりました（" & Err.Description & "）。直した式 " & n直 & " か所", 250)
     Else
-        Application.StatusBar = "外部参照を直す: " & n直 & " か所をこのブックのシートの参照に直しました。" & _
-            IIf(n残 > 0, "同じ名前のシートがこのブックに無い式 " & n残 & " か所は直していません。", "")
+        Application.StatusBar = Left$("外部参照を直す: " & n直 & " か所をこのブックのシートの参照に直しました。" & _
+            IIf(n残 > 0, "同じ名前のシートがこのブックに無い式 " & n残 & " か所は直していません。", ""), 250)
     End If
 End Sub
 
 Sub 縦横1ページに収めて印刷設定()
-    ' 依頼の語: 1ページに収め|１ページに収め|一ページに収め|1枚に収め|1枚で印刷|1ページで印刷|1ページに印刷|1枚に印刷|1ページに収めて印刷できるように
-    ' 依頼の組: 1ページ,１ページ,一ページ,1枚,１枚,一枚+収め,収まる,印刷,入れ+-調べ,何ページ,何枚,横,縦,幅,見出し
+    ' 依頼の語: 一枚に印刷|1枚に印刷|１枚に印刷|1ページに印刷|A4一枚|A41枚|1枚に収ま|１枚に収ま|一枚に収ま|1ページに収ま|１ページに収ま|1枚におさ|1ページにおさ|1ページに収め|１ページに収め|一ページに収め|1枚に収め|1枚で印刷|1ページで印刷|1ページに印刷|1枚に印刷|1ページに収めて印刷できるように
+    ' 依頼の組: 1ページ,１ページ,一ページ,1枚,１枚,一枚+収め,収まる,印刷,入れ+-調べ,何ページ,何枚,横,縦,幅,見出し,A4横1枚,A4横１枚
     ' 扱う: 印刷設定
     ' 見出し: なし
     ' 形: なし
@@ -5344,6 +5352,7 @@ Sub 番号の列を連番に振り直す()
     urTop = ur.Row
     urLeft = ur.Column
     urRight = ur.Column + ur.Columns.Count - 1
+    urRight = 左の表まで(ws, urRight)
     nCols = urRight - urLeft + 1
     lastRow = 表の本文の最終行(ws)
     If lastRow < urTop Then Exit Sub
@@ -5466,7 +5475,7 @@ Sub 番号に先頭のゼロを付けてそろえる()
     ' 危ない条件: D09 D11
     ' 変えてよい: 文字数字
     ' 依頼の語: 先頭のゼロ|先頭の0|頭のゼロ|ゼロが消え|0が消え|ゼロが落ち|0が落ち|桁をそろえ|桁を揃え|ゼロ埋め|0埋め|ゼロを付け|0を付け|桁数をそろえ|桁数を揃え
-    ' 依頼の組: ゼロ,0,０,桁+消え,落ち,抜け,そろえ,揃え,埋め,付け,戻+-小数,四捨五入,%,％,倍率,切り捨て,丸め,円,金額,合計,グラフ,縦軸,横軸,目盛り
+    ' 依頼の組: ゼロ,0,０,桁+消え,落ち,抜け,そろえ,揃え,埋め,付け,戻+-小数,四捨五入,%,％,倍率,切り捨て,丸め,円,金額,合計,グラフ,縦軸,横軸,目盛り,電話
     ' 扱う: 番号 桁 先頭ゼロ
     ' 見出し: なし
     ' 形: 番号の列
@@ -5791,11 +5800,11 @@ Sub 選んだ文字で入力規則リストを作る()
             End If
         Next 項目
         If 見.Count < 2 Then
-            Application.StatusBar = "入力規則のリスト: 項目が 1 つしか見つかりません（" & 見.Count & " 個）。スペースかカンマで 2 つ以上を区切って書いてください。何も変えていません。"
+            Application.StatusBar = Left$("入力規則のリスト: 項目が 1 つしか見つかりません（" & 見.Count & " 個）。スペースかカンマで 2 つ以上を区切って書いてください。何も変えていません。", 250)
             Exit Sub
         End If
         If Len(結果) > 255 Then
-            Application.StatusBar = "入力規則のリスト: 項目が長すぎます（" & Len(結果) & " 字。直接書けるのは 255 字まで）。項目をどこかのセルに並べて =A2:A10 の形で書いてください。何も変えていません。"
+            Application.StatusBar = Left$("入力規則のリスト: 項目が長すぎます（" & Len(結果) & " 字。直接書けるのは 255 字まで）。項目をどこかのセルに並べて =A2:A10 の形で書いてください。何も変えていません。", 250)
             Exit Sub
         End If
         設定 = 結果
@@ -5807,7 +5816,7 @@ Sub 選んだ文字で入力規則リストを作る()
     Err.Clear
     先頭.Validation.Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Operator:=xlBetween, Formula1:=設定
     If Err.Number <> 0 Then
-        Application.StatusBar = "入力規則のリスト: 設定できませんでした（" & Err.Description & "）。範囲参照の書き方か、シートの保護を確かめてください。元の文字はそのままです。"
+        Application.StatusBar = Left$("入力規則のリスト: 設定できませんでした（" & Err.Description & "）。範囲参照の書き方か、シートの保護を確かめてください。元の文字はそのままです。", 250)
         Exit Sub
     End If
     On Error GoTo 0
@@ -5819,7 +5828,7 @@ Sub 選んだ文字で入力規則リストを作る()
         Err.Clear
         域.Validation.Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Operator:=xlBetween, Formula1:=設定
         If Err.Number <> 0 Then
-            Application.StatusBar = "入力規則のリスト: " & 域.Address(False, False) & " に設定できませんでした（" & Err.Description & "）。"
+            Application.StatusBar = Left$("入力規則のリスト: " & 域.Address(False, False) & " に設定できませんでした（" & Err.Description & "）。", 250)
             Err.Clear
         Else
             域.Validation.IgnoreBlank = True
@@ -6049,7 +6058,7 @@ End Function
 
 Sub 選んだ列の日付を和暦で表示する()
     ' 変えてよい: 文字日付
-    ' 依頼の語: 日付を和暦|日付の和暦|和暦で表示|和暦表示|和暦にして|元号で表示|日付を元号|日付を令和|和暦に直|和暦に変
+    ' 依頼の語: 令和で|令和に|元号で|和暦で|和暦に|日付を和暦|日付の和暦|和暦で表示|和暦表示|和暦にして|元号で表示|日付を元号|日付を令和|和暦に直|和暦に変
     ' 依頼の組: 日付,年月日+和暦,元号,令和,平成,表示
     ' 扱う: 和暦表示 和暦 元号 日付
     ' 見出し: なし
@@ -6199,7 +6208,7 @@ Sub 表の合計と小計の行を消す()
         End If
     Next r
     If 残した > 0 Then
-        Application.StatusBar = "表の合計と小計の行を消す: 表の外の同じ行に値がある " & 残した & " 行は、巻き込まないよう消していません"
+        Application.StatusBar = Left$("表の合計と小計の行を消す: 表の外の同じ行に値がある " & 残した & " 行は、巻き込まないよう消していません", 250)
     End If
 
     ' 事前高速判定: 集計行が0件なら即終了（0秒判定）
@@ -6249,8 +6258,8 @@ Sub 選んだ列で表を並べ替える()
     ' 変えてよい: 行移動
     ' 選んだ1列をキーに表全体（見出しの下から合計行の上まで）を昇順に並べ替える。頼みに「降順・大きい順・新しい順」があれば降順。合計・小計の行は動かさない。
     ' 階級: 基本
-    ' 依頼の語: 表を並べ替え|表をソート|昇順に並べ替え|降順に並べ替え|表を昇順に|表を降順に|日付順に表を|新しい順に表を|古い順に表を|日付の古い順|古い順に並べ|金額の大きい順|大きい順に並べ|コード順に並べ替え|コード順に並べ|順に並べて
-    ' 依頼の組: 並べ替え,ソート,並べて+表,古い順,新しい順,大きい順,コード順+-列を,列の,選んだ順,シートを,シートの,その中で,中で,第2,第二,複数の列,北から,南から,手で,指定の順,指定した順,好きな順,決まった順,左へ,0の行,ゼロ,テーブル,何位,順位,ピボット,ピポット
+    ' 依頼の語: 新しい順|古い順|にソート|でソート|多い順|少ない順|高い順|低い順|安い順|早い順|遅い順|五十音順|あいうえお順|50音順|名前順|並べ替えて|順に並び替え|順に並び変え|い順にして|ごとに並べて|ごとに並べ替え|順番に並べ|別に並べて|い順に並|表を並べ替え|表をソート|昇順に並べ替え|降順に並べ替え|表を昇順に|表を降順に|日付順に表を|新しい順に表を|古い順に表を|日付の古い順|古い順に並べ|金額の大きい順|大きい順に並べ|小さい順に並べ|小さい順に並べ替え|金額の小さい順|多い順に並べ|多い順に並べ替え|少ない順に並べ|少ない順に並べ替え|高い順に並べ|高い順に並べ替え|安い順に並べ|安い順に並べ替え|新しい順に並べ|新しい順に並べ替え|古い順に並べ替え|コード順に並べ替え|コード順に並べ|順に並べて
+    ' 依頼の組: 並べ替え,ソート,並べて+表,古い順,新しい順,大きい順,コード順+-列を,列の,選んだ順,シートを,シートの,その中で,中で,第2,第二,複数の列,北から,南から,手で,指定の順,指定した順,好きな順,決まった順,左へ,0の行,ゼロ,テーブル,何位,順位,ピボット,ピポット,シートタブ,タブを,列ずつ,選んだセル
     ' 扱う: 並べ替え ソート 昇順 降順 表並べ替え
     ' 見出し: なし
     ' 選ぶ列: 1
@@ -6274,11 +6283,19 @@ Sub 選んだ列で表を並べ替える()
     Dim usedLeft As Long, usedRight As Long
     usedLeft = ws.UsedRange.Column
     usedRight = usedLeft + ws.UsedRange.Columns.Count - 1
+    ' 表の右に別の小さな表（棚が作った集計など）があれば、巻き込まない（行がばらばらに入れ替わる）。見分けは 左の表まで にまとめた（2027-01-02）
+    Dim 分け As Boolean, 下端 As Long
+    下端 = ws.UsedRange.Row + ws.UsedRange.rows.Count - 1
+    If 左の表まで(ws, usedRight) < usedRight Then usedRight = 左の表まで(ws, usedRight): 分け = True
 
     Dim firstDataRow As Long, lastRow As Long
     firstDataRow = hdrRow + 1
     Dim lastUsedRow As Long
     lastUsedRow = 表の本文の最終行(ws)
+    If 分け Then
+        lastUsedRow = 下端
+        Do While lastUsedRow > firstDataRow And Application.WorksheetFunction.CountA(ws.Range(ws.Cells(lastUsedRow, usedLeft), ws.Cells(lastUsedRow, usedRight))) = 0: lastUsedRow = lastUsedRow - 1: Loop
+    End If
 
     ' 合計行を探す（firstDataRow以降で集計の語を含むセル）
     Dim totRow As Long, i As Long, cc As Long, s As String
@@ -6318,6 +6335,16 @@ Sub 選んだ列で表を並べ替える()
     On Error GoTo 0
     If InStr(req, "降順") > 0 Or InStr(req, "大きい順") > 0 Or InStr(req, "新しい順") > 0 Or InStr(req, "高い順") > 0 Or InStr(req, "多い順") > 0 Then
         isDesc = True
+    End If
+    If InStr(req, "遅い順") > 0 Then isDesc = True
+    ' 生年月日は「若い順」＝新しい順、「年齢の高い順」＝古い順（逆に並んでいた・2027-01-01）
+    Dim 鍵見 As String: 鍵見 = セルの字(ws.Cells(hdrRow, keyCol).Value)
+    If InStr(鍵見, "生年月日") > 0 Or InStr(鍵見, "誕生日") > 0 Then
+        If InStr(req, "若い") > 0 Or (InStr(req, "年齢") > 0 And InStr(req, "低い") > 0) Then
+            isDesc = True
+        ElseIf InStr(req, "年齢") > 0 Or InStr(req, "年上") > 0 Then
+            isDesc = (InStr(req, "昇順") > 0)
+        End If
     End If
 
     Dim sortOrder As XlSortOrder
@@ -7304,7 +7331,7 @@ Public Sub スピルエラーを検出し邪魔なセルをクリアする()
     Next cell
 
     If clearedCount > 0 Then
-        Application.StatusBar = "スピルエラーを検出し邪魔なセルをクリアする: " & clearedCount & " 個の障害セルをクリアし、スピルエラーを解消しました。"
+        Application.StatusBar = Left$("スピルエラーを検出し邪魔なセルをクリアする: " & clearedCount & " 個の障害セルをクリアし、スピルエラーを解消しました。", 250)
     Else
         Application.StatusBar = "スピルエラーを検出し邪魔なセルをクリアする: #SPILL! エラーまたはクリア可能な障害セルは見つかりませんでした。"
     End If
@@ -7313,8 +7340,8 @@ End Sub
 Public Sub 英数を半角にカナを全角にする()
     ' 当てる症状: S05
     ' 危ない条件: D06 D10 D15
-    ' 依頼の語: 全角英数を半角|全角の英数を半角|英数を半角|英数字を半角|全角を半角に|半角カナを全角|半角カタカナを全角|カタカナを全角|カナを全角|全角半角を整え|全角と半角を整え|全角半角をそろえ|全角と半角をそろえ|全角半角の混在|全角と半角が混ざ|文字種を統一|全角半角を整流
-    ' 依頼の組: -フリガナ,ふりがな,住所,郵便,数字を全角,英数を全角
+    ' 依頼の語: 全角カタカナに|全角のカタカナに|全角カナに|全角英数を半角|全角の英数を半角|英数を半角|英数字を半角|全角を半角に|半角カナを全角|半角カタカナを全角|カタカナを全角|カナを全角|全角半角を整え|全角と半角を整え|全角半角をそろえ|全角と半角をそろえ|全角半角の混在|全角と半角が混ざ|文字種を統一|全角半角を整流
+    ' 依頼の組: -住所,郵便,数字を全角,英数を全角
     ' 扱う: 全角 半角 カタカナ 英数
     ' 当てる症状: S05
     ' 危ない条件: D06 D10 D15
@@ -7386,10 +7413,10 @@ Public Sub 英数を半角にカナを全角にする()
         Call 表の整理_下請け.変えたセルだけ書く(選択範囲.Cells(1, 1), データ, 変えた, False)
     End If
 
-    Application.StatusBar = "英数を半角にカナを全角にする: " & 変更件数 & " 個のセルを直しました。"
+    Application.StatusBar = Left$("英数を半角にカナを全角にする: " & 変更件数 & " 個のセルを直しました。", 250)
     Exit Sub
 Catch:
-    Application.StatusBar = "英数を半角にカナを全角にする: 途中で止まりました（" & Err.Description & "）。"
+    Application.StatusBar = Left$("英数を半角にカナを全角にする: 途中で止まりました（" & Err.Description & "）。", 250)
 End Sub
 
 
@@ -7474,13 +7501,13 @@ Public Sub セルの見えない空白と改行を取る()
     ' 変えたセルだけ書く（文字の数字 "00123" や数式セルを壊さない・2026-10-22）
     If 変更件数 > 0 Then
         Call 表の整理_下請け.変えたセルだけ書く(選択範囲.Cells(1, 1), データ, 変えた, False)
-        Application.StatusBar = "セルの見えない空白と改行を取る: " & 変更件数 & " 個のセルの前後の空白・改行を取りました。"
+        Application.StatusBar = Left$("セルの見えない空白と改行を取る: " & 変更件数 & " 個のセルの前後の空白・改行を取りました。", 250)
     Else
         Application.StatusBar = "セルの見えない空白と改行を取る: 前後の空白・改行は見つかりませんでした。"
     End If
     Exit Sub
 Catch:
-    Application.StatusBar = "セルの見えない空白と改行を取る: 途中で止まりました（" & Err.Description & "）。"
+    Application.StatusBar = Left$("セルの見えない空白と改行を取る: 途中で止まりました（" & Err.Description & "）。", 250)
 End Sub
 
 Public Sub ブックの式を全部値にする()
@@ -7506,7 +7533,7 @@ Public Sub ブックの式を全部値にする()
     If Err.Number <> 0 Then
         Err.Clear
         On Error GoTo 0
-        Application.StatusBar = "ブックの式を全部値にする: 控えが作れなかったので止めました（" & 控え & "）。"
+        Application.StatusBar = Left$("ブックの式を全部値にする: 控えが作れなかったので止めました（" & 控え & "）。", 250)
         Exit Sub
     End If
     On Error GoTo Catch
@@ -7545,13 +7572,13 @@ Public Sub ブックの式を全部値にする()
     Next 対象シート
     Application.Calculation = 前の計算
     Application.ScreenUpdating = True
-    Application.StatusBar = "ブックの式を全部値にする: " & 処理シート数 & " 枚のシートの式 " & 式の数 & " か所を値にしました。控え: " & 控え
+    Application.StatusBar = Left$("ブックの式を全部値にする: " & 処理シート数 & " 枚のシートの式 " & 式の数 & " か所を値にしました。控え: " & 控え, 250)
     Exit Sub
 Catch:
     If 前の計算 = 0 Then 前の計算 = xlCalculationAutomatic
     Application.Calculation = 前の計算
     Application.ScreenUpdating = True
-    Application.StatusBar = "ブックの式を全部値にする: 途中で止まりました（" & Err.Description & "）。控え: " & 控え
+    Application.StatusBar = Left$("ブックの式を全部値にする: 途中で止まりました（" & Err.Description & "）。控え: " & 控え, 250)
 End Sub
 
 
@@ -7613,11 +7640,11 @@ Public Sub 同じ形のシートを縦につなぐ()
     Next 対象シート
 
     Application.ScreenUpdating = True
-    Application.StatusBar = "同じ形のシートを縦につなぐ: シート「" & 統合シート.Name & "」に " & (書き込み行 - 1) & " 行（見出しを含む）をつなぎました。"
+    Application.StatusBar = Left$("同じ形のシートを縦につなぐ: シート「" & 統合シート.Name & "」に " & (書き込み行 - 1) & " 行（見出しを含む）をつなぎました。", 250)
     Exit Sub
 Catch:
     Application.ScreenUpdating = True
-    Application.StatusBar = "同じ形のシートを縦につなぐ: 途中で止まりました（" & Err.Description & "）。"
+    Application.StatusBar = Left$("同じ形のシートを縦につなぐ: 途中で止まりました（" & Err.Description & "）。", 250)
 End Sub
 
 Public Sub 二つの表の片方だけの行を抜く()
@@ -7688,10 +7715,10 @@ Public Sub 二つの表の片方だけの行を抜く()
     出力シート.Name = "表Aのみ差分_" & Format(Now, "hhnnss")
 
     表の整理_下請け.文字を守って書く 出力シート.Range(出力シート.Cells(1, 1), 出力シート.Cells(差分行数, 列数A)), 差分データ ' 書き戻し: 新しい所
-    Application.StatusBar = "二つの表の片方だけの行を抜く: 表A にしか無い行 " & 差分行数 & " 件をシート「" & 出力シート.Name & "」に出しました。"
+    Application.StatusBar = Left$("二つの表の片方だけの行を抜く: 表A にしか無い行 " & 差分行数 & " 件をシート「" & 出力シート.Name & "」に出しました。", 250)
     Exit Sub
 Catch:
-    Application.StatusBar = "二つの表の片方だけの行を抜く: 途中で止まりました（" & Err.Description & "）。"
+    Application.StatusBar = Left$("二つの表の片方だけの行を抜く: 途中で止まりました（" & Err.Description & "）。", 250)
 End Sub
 
 Sub ふりがなの空欄を埋める()
@@ -7779,7 +7806,7 @@ Sub ふりがなの空欄を埋める()
                     空き = 0
                 End If
                 If 空き = 1 Then
-                    If 埋めた Mod 200 = 199 Then Application.StatusBar = "ふりがなを調べています… " & r & " / " & 行数 & " 行"
+                    If 埋めた Mod 200 = 199 Then Application.StatusBar = Left$("ふりがなを調べています… " & r & " / " & 行数 & " 行", 250)
                     If 辞書.exists(名 & "|" & 型) Then
                         読 = 辞書(名 & "|" & 型)
                     Else
@@ -8002,7 +8029,7 @@ Sub 選んだ列のカナをひらがなにする()
     If 変えた = 0 Then
         Call 先撃ちに断る("ひらがなにするカナはありませんでした。")
     Else
-        Application.StatusBar = "カナをひらがなにしました: " & 変えた & " セル（" & 名々 & IIf(変えた列 > 4, " ほか", "") & "）。漢字・英数・数式は触っていません"
+        Application.StatusBar = Left$("カナをひらがなにしました: " & 変えた & " セル（" & 名々 & IIf(変えた列 > 4, " ほか", "") & "）。漢字・英数・数式は触っていません", 250)
     End If
 
 後始末:
@@ -8194,7 +8221,7 @@ Sub 選んだ列の値ごとにシートを分割する_本体(ByVal 知らせる As Boolean)
     Application.ScreenUpdating = oldScreen
 
     If 知らせる And Not コンボ道具.mレシピ中 Then
-        Application.StatusBar = "選んだ列の値ごとにシートを分割する: " & createdCount & " 個のシートに振り分けました。"   ' 窓を出さない＝先撃ちで止まらない（2026-10-21）
+        Application.StatusBar = Left$("選んだ列の値ごとにシートを分割する: " & createdCount & " 個のシートに振り分けました。", 250)   ' 窓を出さない＝先撃ちで止まらない（2026-10-21）
     End If
 End Sub
 
@@ -8297,7 +8324,7 @@ Sub 氏名の空白を全角1つにそろえる()
     ' 当てる症状: S06
     ' 危ない条件: D06
     ' 氏名の列（見出しが 氏名・名前・名称）の、姓と名の間の空白（半角・全角・タブ・連続）を全角 1 つにそろえ、前後の空白を取る。英字・数字の入った字は触らない（ABC Corp を変えない）。2 つ以上のセルを選んでいればその列だけ。式のセルは触らない（2026-10-29「氏名の空白を全角1つに統一して」が表の書き方の棚に当たり、半角 1 つにしていた）
-    ' 依頼の語: 空白を全角1つ|スペースを全角1つ|空白を全角１つ|スペースを全角１つ|空白を全角ひとつ|スペースを全角ひとつ|空白を全角一つ|全角スペース1つ|全角スペース１つ|全角スペースひとつ|全角の空白1つ|空白を全角に|スペースを全角に|全角スペースにそろえ|全角スペースに揃え|全角スペースに統一|全角の空白にそろえ|全角の空白に統一
+    ' 依頼の語: 名前の空白を|名前の間の空白|氏名の空白を|名前のスペースを|氏名のスペースを|空白を全角1つ|スペースを全角1つ|空白を全角１つ|スペースを全角１つ|空白を全角ひとつ|スペースを全角ひとつ|空白を全角一つ|全角スペース1つ|全角スペース１つ|全角スペースひとつ|全角の空白1つ|空白を全角に|スペースを全角に|全角スペースにそろえ|全角スペースに揃え|全角スペースに統一|全角の空白にそろえ|全角の空白に統一
     ' 依頼の組: 空白,スペース,すきま,姓と名+全角+-消し,削除,取っ,取り除,先頭,末尾,空に,見えない,一覧,洗い出,探,数え,半角に,半角1つ,半角ひとつ
     ' 扱う: 空白 スペース 全角 氏名 表記ゆれ
     ' 見出し: なし
@@ -8373,9 +8400,9 @@ Sub 氏名の空白を全角1つにそろえる()
     Next k
 
     If 直した = 0 Then
-        Application.StatusBar = "氏名の空白はもう全角 1 つでした（" & 対 & "）"
+        Application.StatusBar = Left$("氏名の空白はもう全角 1 つでした（" & 対 & "）", 250)
     Else
-        Application.StatusBar = "氏名の空白を全角 1 つにそろえました（" & 対 & "）"
+        Application.StatusBar = Left$("氏名の空白を全角 1 つにそろえました（" & 対 & "）", 250)
     End If
 
 後始末:
@@ -8892,6 +8919,9 @@ Sub 選んだ3列で月次集計表を作る()
         colItem = sel.Areas(1).Column
         colDate = sel.Areas(2).Column
         colAmt = sel.Areas(3).Column
+        If IsDate(ws.Cells(sel.Areas(1).Row + 1, colItem).Value) And Not IsDate(ws.Cells(sel.Areas(1).Row + 1, colDate).Value) Then   ' 日付の列を先に選んだら入れ替える（2027-01-01）
+            r = colItem: colItem = colDate: colDate = r
+        End If
     ElseIf areaCount = 1 And sel.Columns.Count >= 3 Then
         colItem = sel.Column
         colDate = sel.Column + 1
@@ -9669,7 +9699,7 @@ Sub ピボットの元範囲を広げて更新する()
 nextPT:
         Next pt
     Next ws
-    If n飛ばし > 0 Then Application.StatusBar = "ピボットの元範囲を広げる: " & n飛ばし & " 個のピボットは元の範囲が無い（Power Query・データモデル由来）ので広げていません。元のクエリ・モデルの側で更新してください。"
+    If n飛ばし > 0 Then Application.StatusBar = Left$("ピボットの元範囲を広げる: " & n飛ばし & " 個のピボットは元の範囲が無い（Power Query・データモデル由来）ので広げていません。元のクエリ・モデルの側で更新してください。", 250)
 
 End Sub
 
@@ -9825,7 +9855,7 @@ SkipThisCol:
         End If
 NextSheet:
     Next s
-    If wsMap Is Nothing Then Exit Sub
+    If wsMap Is Nothing Then 先撃ちに断る "コードと区分の対応表のシートが見つかりません": Exit Sub
 
     ' --- 対応表を読む ---
     Set dict = CreateObject("Scripting.Dictionary")
@@ -10903,7 +10933,7 @@ NextCheckSheet:
         End If
     Next r
     If 人の行 > 0 Then
-        Application.StatusBar = "他のシートの表を1枚に集約する: 集める先のシートの " & 人の行 & " 行目に明細があるので止めました（1 列目がシート名の行・合計の行だけなら集め直します）。新しいシートに見出しだけを写してから撃ってください。"
+        Application.StatusBar = Left$("他のシートの表を1枚に集約する: 集める先のシートの " & 人の行 & " 行目に明細があるので止めました（1 列目がシート名の行・合計の行だけなら集め直します）。新しいシートに見出しだけを写してから撃ってください。", 250)
         Exit Sub
     End If
     If lastR > hdrRow Then
@@ -12252,7 +12282,7 @@ Sub 選んだ3列でピボットを作る()
     Set ur = ws.UsedRange
     fcol = ur.Column
     frow = ur.Row
-    lastC = fcol + ur.Columns.Count - 1
+    lastC = 左の表まで(ws, fcol + ur.Columns.Count - 1)
 
     hrow = 0
     For rr = frow To frow + ur.rows.Count - 1
@@ -12394,7 +12424,7 @@ Sub 選んだ3列でピボットを作る()
         End With
         pt.PivotFields(Trim(CStr(ws.Cells(hrow, 月列).Value))).dataRange.Cells(1).Group Start:=True, End:=True, _
             Periods:=Array(False, False, False, False, Not 四半期, 四半期, 年をまたぐ)
-        If Err.Number <> 0 Then Application.StatusBar = "日付を" & 期の名 & "でまとめられませんでした（日付が文字で入っている行があります）。"
+        If Err.Number <> 0 Then Application.StatusBar = Left$("日付を" & 期の名 & "でまとめられませんでした（日付が文字で入っている行があります）。", 250)
         For Each 年の欄 In pt.PivotFields
             If 年の欄.Orientation = xlRowField Or 年の欄.Orientation = xlColumnField Then
                 年の欄.Subtotals = Array(False, False, False, False, False, False, False, False, False, False, False, False)
@@ -12449,7 +12479,7 @@ Sub 表をテーブルにして集計行を出す()
 
     Dim firstCol As Long, lastCol As Long
     firstCol = urC
-    lastCol = urC + urCols - 1
+    lastCol = 左の表まで(ws, urC + urCols - 1)
 
     ' --- 見出し行の右端（空でない最後の列）
     Dim hdrLastCol As Long
@@ -12555,7 +12585,7 @@ Sub 表をテーブルにして集計行を出す()
         End If
         For r = hdrRow + 1 To lastDataRow
             If 集計の行か(ws, r, firstCol, hdrLastCol) Then
-                Application.StatusBar = "明細のあいだに集計の行（" & r & " 行目）がある表はテーブルにできません（並べ替え・絞り込みで明細と混ざる）"
+                Application.StatusBar = Left$("明細のあいだに集計の行（" & r & " 行目）がある表はテーブルにできません（並べ替え・絞り込みで明細と混ざる）", 250)
                 Exit Sub
             End If
         Next r
@@ -12669,8 +12699,8 @@ Sub 表をテーブルにして集計行を出す()
 End Sub
 
 Sub 項目と金額の棒グラフを作る()
-    ' 依頼の語: 見やすい棒|棒グラフ|いつもの棒|見栄えのいい棒|いつもの型で棒|方で棒グラフ|課別支出|課別の支出|課ごとの支出額
-    ' 依頼の組: 棒+グラフ+-積み上げ,積上げ,折れ線,2本,二本,並べ,予算と,前と後,前年と今年,円,パイ,構成比,割合,推移,移り変わり,スパーク,セル内,ミニ,小さ,滝,ウォーター,階段,要因,複合,2軸,第2軸,ダッシュボード,スライサー,見た目,見せ方,体裁,フォント,デザイン,そろえ,揃え,統一,変え,替え,種類
+    ' 依頼の語: 集計して、グラフ|合計して、グラフ|まとめて、グラフ|集計して、棒グラフ|グラフにして|グラフを作って|グラフ作って|グラフ化して|グラフにしたい|横棒で|横棒グラフ|売上をグラフに|金額をグラフに|数をグラフに|計をグラフに|ごとのグラフ|別のグラフ|ごとにグラフ|別にグラフ|見やすい棒|棒グラフ|いつもの棒|見栄えのいい棒|いつもの型で棒|方で棒グラフ|課別支出|課別の支出|課ごとの支出額
+    ' 依頼の組: 棒+グラフ+-積み上げ,積上げ,折れ線,2本,二本,並べ,予算と,前と後,前年と今年,円,パイ,構成比,割合,推移,移り変わり,スパーク,セル内,ミニ,小さ,滝,ウォーター,階段,要因,複合,2軸,第2軸,ダッシュボード,スライサー,見た目,見せ方,体裁,フォント,デザイン,そろえ,揃え,統一,変え,替え,種類,面グラフ,比べる,比較,レーダー,散布
     ' 扱う: 棒グラフ作成
     ' 見出し: なし
     ' 形: 数の列
@@ -12943,7 +12973,7 @@ Sub 選んだ3列で月別ピボットを作る()
     For rr = hrow + 1 To 表の本文の最終行(ws)   ' 表の下のメモの行は越えない（2026-09-24 棚の試験 F6・F7）
         anyVal = False
         isTot = False
-        For cc = urCol To urCol + ur.Columns.Count - 1
+        For cc = urCol To 左の表まで(ws, urCol + ur.Columns.Count - 1)
             tv = Trim(CStr(ws.Cells(rr, cc).Value))
             If セルの字(tv) <> "" Then
                 anyVal = True
@@ -13460,7 +13490,7 @@ Sub 選んだ3列でダッシュボードを作る()
     urFirst = ur.Row
     urLast = ur.Row + ur.rows.Count - 1
     colFirst = ur.Column
-    colLast = ur.Column + ur.Columns.Count - 1
+    colLast = 左の表まで(srcWs, ur.Column + ur.Columns.Count - 1)
 
     ' 見出し行を探す：値列が非数値で行フィールド列が空でない最初の行
     hdrRow = 0
@@ -14010,7 +14040,7 @@ SkipNumCheck:
 End Sub
 
 Sub 選んだ2列で構成比ピボットを作る()
-    ' 依頼の語: 構成比のピボット|ピボットで構成比|大きい順に構成比|選んだ列で構成比|割合のピボット|比率も出
+    ' 依頼の語: ごとの構成比|別の構成比|別構成比|ごとに構成比|別に構成比|構成比のピボット|ピボットで構成比|大きい順に構成比|選んだ列で構成比|割合のピボット|比率も出
     ' 依頼の組: ピボット+構成比,割合,比率
     ' 扱う: 構成比 ピボット 合計 集計 比率
     ' 見出し: なし
@@ -14484,6 +14514,9 @@ Sub 選んだ3列でクエリ月別集計を作る()
         colRow = Selection.Areas(1).Column
         colDate = Selection.Areas(2).Column
         colVal = Selection.Areas(3).Column
+        If IsDate(ws.Cells(Selection.Areas(1).Row + 1, colRow).Value) And Not IsDate(ws.Cells(Selection.Areas(1).Row + 1, colDate).Value) Then   ' 日付の列を先に選んだら入れ替える（2027-01-01）
+            colRow = colRow + colDate: colDate = colRow - colDate: colRow = colRow - colDate
+        End If
     ElseIf Selection.Columns.Count >= 3 Then
         colRow = Selection.Columns(1).Column
         colDate = Selection.Columns(2).Column
@@ -14666,7 +14699,7 @@ Sub 選んだ3列でクエリ月別集計を作る()
 End Sub
 
 Sub 推移の折れ線グラフを作る()
-    ' 依頼の語: 推移グラフ|推移を折れ線|いつもの推移|推移のグラフ|見せ方の折れ線|グラフでお願|推移をいつも|支出の推移|折れ線グラフ
+    ' 依頼の語: 月別の売上グラフを|月別の金額グラフを|月ごとの売上グラフを|月ごとの金額グラフを|月別の売上グラフ|月別の金額グラフ|月ごとの売上グラフ|月ごとの金額グラフ|月別のグラフ|月ごとのグラフ|推移を折れ線|推移グラフ|推移を折れ線|いつもの推移|推移のグラフ|見せ方の折れ線|グラフでお願|推移をいつも|支出の推移|折れ線グラフ
     ' 依頼の組: 推移,折れ線,移り変わり+グラフ,見せ,線+-スパーク,セル,小さ,棒,変え,替え,種類
     ' 扱う: 推移グラフ グラフ 合計
     ' 列は頼みから: 項目 値
@@ -14675,7 +14708,7 @@ Sub 推移の折れ線グラフを作る()
     ' 左端の文字列列を系列、右の数値列（合計列除く）を項目とするマーカー付き折れ線グラフを作る。棚が前に作ったグラフは作り直す（人のグラフは残す）。
 
     Dim ws As Worksheet
-    Set ws = ActiveSheet: If Len(先撃ちの頼みの文()) > 0 Then If 頼みでグラフを作る(ws, 先撃ちの頼みの文(), "折れ線") = 1 Then Exit Sub   ' 明細の表を月でまとめた推移は頼みの文で描く（2026-10-22 指示書046）
+    Set ws = ActiveSheet: If Len(先撃ちの頼みの文()) > 0 Then If 頼みでグラフを作る(ws, コンボ道具.推移の頼み(先撃ちの頼みの文()), "折れ線") = 1 Then Exit Sub   ' 明細の表を月でまとめた推移は頼みの文で描く（2026-10-22 指示書046）
 
     棚のグラフを消す ws      ' 人が作ったグラフは残す（全部消していた・2026-09-24 総点検）
 
@@ -14787,7 +14820,7 @@ NextCol:
     Dim cht As ChartObject
     Set cht = ws.ChartObjects.Add(chartLeft, chartTop, 480, 300)
     cht.Name = "棚_推移グラフ"
-    If dataRowCount > 5 Then Application.StatusBar = "推移グラフ: 合計の大きい上位 5 本を描きました（全 " & dataRowCount & " 本）。"
+    If dataRowCount > 5 Then Application.StatusBar = Left$("推移グラフ: 合計の大きい上位 5 本を描きました（全 " & dataRowCount & " 本）。", 250)
 
     Dim seriesColors(7) As Long
     seriesColors(0) = RGB(31, 78, 121)
@@ -15042,8 +15075,8 @@ End Sub
 
 Sub 選んだ2列の項目別合計表を作る()
     ' 選んでいる2列（項目列と数値列）を元に、SUMIF関数を使って項目ごとの合計表を表の右に作成する。
-    ' 依頼の語: 項目別合計|別に集計した表|ごとに集計した表|SUMIFで項目|項目ごとの合計表|項目別の合計表|合計した表|合計の表|ごとの合計表|別の合計表|別合計表|ごとに合計した表|ごとに金額を集計|別に金額を集計|ごとの金額を集計|別の金額を集計|ごとに売上を集計|別に売上を集計|ごとの売上を集計|別の売上を集計|ごとの金額を出|別の金額を出|ごとの売上を出|別の売上を出|ごとに金額を合計|別に金額を合計|ごとに売上を合計|別に売上を合計
-    ' 依頼の組: ごと,別+合計,集計+表,右,出,作,求め,計算,まとめ,一覧+-月別,月ごと,毎月,月次,件数,ピボット,クエリ,小計,シート,平均,下,テーブル,行,列ごと
+    ' 依頼の語: ごとの金額を合計|ごとの売上を合計|ごとの支出額を合計|ごとの数量を合計|ごとに金額を合計|ごとに売上を合計|ごとに支出額を合計|ごとに数量を合計|別の金額を合計|別の売上を合計|別の支出額を合計|別の数量を合計|別に金額を合計|別に売上を合計|別に支出額を合計|別に数量を合計|ごとにいくら|別にいくら|ごとの売上は|ごとに集計して|別に集計して|ごとの合計を|別の合計を|ごとに合計|別に合計|ごとの金額の合計|別の金額の合計|ごとに金額をまとめ|別に金額をまとめ|項目別合計|別に集計した表|ごとに集計した表|SUMIFで項目|項目ごとの合計表|項目別の合計表|合計した表|合計の表|ごとの合計表|別の合計表|別合計表|ごとに合計した表|ごとに金額を集計|別に金額を集計|ごとの金額を集計|別の金額を集計|ごとに売上を集計|別に売上を集計|ごとの売上を集計|別の売上を集計|ごとの金額を出|別の金額を出|ごとの売上を出|別の売上を出|ごとに金額を合計|別に金額を合計|ごとに売上を合計|別に売上を合計
+    ' 依頼の組: ごと,別+合計,集計+表,右,出,作,求め,計算,まとめ,一覧+-月別,月ごと,毎月,月次,件数,ピボット,クエリ,小計,シート,平均,下,テーブル,行,列ごと,対応表
     ' 扱う: 項目別合計 SUMIF合計表 行を足
     ' 見出し: なし
     ' 選ぶ列: 2
@@ -15207,7 +15240,7 @@ Sub 選んだ2列の項目別合計表を作る()
 End Sub
 
 Sub 選んだ列の項目別件数表を右に作る()
-    ' 依頼の語: 項目別件数|ごとの件数|の件数を数え|COUNTIF|項目ごとに何件|項目ごとの件数|選んだ列で項目|項目別の件数|件数表を右|列で件数
+    ' 依頼の語: の人数|ごとの人数|別の人数|ごとに人数|人数を数え|ごとに何人|何人ずつ|何件ずつ|ごとに件数|別に件数|ごとに数え|ごとの数を|項目別件数|ごとの件数|の件数を数え|COUNTIF|項目ごとに何件|項目ごとの件数|選んだ列で項目|項目別の件数|件数表を右|列で件数
     ' 依頼の組: ごと,別,項目+件数,何件,数え+-度数,区間,金額帯,価格帯,階級,空欄,重複,上位,平均,グラフ,ピボット,月ごと,月別,毎月
     ' 扱う: 項目別件数 COUNTIF件数表 合計 行を足す
     ' 見出し: なし
@@ -15490,7 +15523,7 @@ Sub 選んだ列の右に累計列を足す()
         rIdx = r - urTop + 1
         Dim isSumR As Boolean
         isSumR = False
-        For c = 1 To nURCols
+        For c = 1 To 左の表まで(ws, urLeft + nURCols - 1) - urLeft + 1
             Dim v As String
             v = CStr(urArr(rIdx, c))
             If 集計の語か(v) Then isSumR = True: Exit For
@@ -15587,7 +15620,7 @@ SkipFE:
         If fe Then GoTo NextFirst
         Dim isSumF As Boolean
         isSumF = False
-        For c = 1 To nURCols
+        For c = 1 To 左の表まで(ws, urLeft + nURCols - 1) - urLeft + 1
             If (urLeft + c - 1) = insCol And alreadyExists Then GoTo SkipFS
             Dim vs As String
             vs = CStr(urArr(rIdx, c))
@@ -15630,7 +15663,7 @@ SkipC1:
         ' 合計行チェック
         Dim isSumRow As Boolean
         isSumRow = False
-        For c = 1 To nURCols
+        For c = 1 To 左の表まで(ws, urLeft + nURCols - 1) - urLeft + 1
             If (urLeft + c - 1) = insCol And alreadyExists Then GoTo SkipC2
             Dim vv As String
             vv = CStr(urArr(rIdx, c))
@@ -15670,8 +15703,8 @@ End Sub
 
 Sub 選んだ列の右に構成比列を足す()
     ' 選んでいる数値列の右隣に新しい列を挿入し、列全体の合計に対する割合（構成比 %）を計算する式を入れる。
-    ' 依頼の語: 構成比の列|比率の列|構成比を列|構成比を出|割合の列|全体に占める割合|金額の構成比
-    ' 依頼の組: 構成比,割合,比率,占める+列,出,計算,追加+-ピボット,グラフ,円
+    ' 依頼の語: の構成比|構成比の列|比率の列|構成比を列|構成比を出|割合の列|全体に占める割合|金額の構成比
+    ' 依頼の組: 構成比,割合,比率,占める+列,出,計算,追加+-ピボット,グラフ,円,ごとの構成比,別の構成比,別構成比,ごとに構成比,別に構成比
     ' 扱う: 構成比 割合 合計
     ' 見出し: なし
     ' 選ぶ列: 1
@@ -15796,7 +15829,7 @@ skipE0:
             For c = 1 To nURCols
                 If (urFirstCol + c - 1) = insCol And alreadyExists Then GoTo skipS0
                 s = CStr(urArr(rIdx, c)): GoSub 正規化
-                If セルの字(s) <> "" And InStr(s, CStr(ki)) > 0 Then isSumRow = True
+                If c <= 左の表まで(ws, urFirstCol + nURCols - 1) - urFirstCol + 1 Then If 集計の語か(s) Then isSumRow = True   ' 「会計課」「計量器」や右の集計表の「合計」を合計の行と見ない（2027-01-02）
 skipS0:
             Next c
             If isSumRow Then Exit For
@@ -15841,7 +15874,7 @@ skipE2:
             For c = 1 To nURCols
                 If (urFirstCol + c - 1) = insCol And alreadyExists Then GoTo skipS2
                 s = CStr(urArr(rIdx, c)): GoSub 正規化
-                If セルの字(s) <> "" And InStr(s, CStr(ki)) > 0 Then isSumRow = True
+                If c <= 左の表まで(ws, urFirstCol + nURCols - 1) - urFirstCol + 1 Then If 集計の語か(s) Then isSumRow = True   ' 「会計課」「計量器」や右の集計表の「合計」を合計の行と見ない（2027-01-02）
 skipS2:
             Next c
             If isSumRow Then Exit For
@@ -15922,8 +15955,8 @@ End Sub
 
 Sub 選んだ2列の増減額と増減率を足す()
     ' 選んでいる2つの数値列（前期・当期など）の右に、差額（増減額）と伸び率（増減率 %）の計算列を追加する。
-    ' 依頼の語: 予算と実績|計画と実績|目標と実績|実績との差|増減の列|増減率を出|増減率の列|増減額と増減率の列|増減率を列|差額と伸び率|前年と今年の増減|選んだ2列で増減|差と伸び率の列|増減額の列|増減額と増減率を出して|増減額と増減率を出す
-    ' 依頼の組: 増減,差,伸び率,前年+率,額,列,前年比+-シート,グラフ,要因,滝,ウォーター,比較表,差し替え,元号,表記
+    ' 依頼の語: への増減|からの増減|の増減を|の増減額|との差を|の差を出|差額を出|前月比|先月比|対前年|前年比を|予算と実績|計画と実績|目標と実績|実績との差|増減の列|増減率を出|増減率の列|増減額と増減率の列|増減率を列|差額と伸び率|前年と今年の増減|選んだ2列で増減|差と伸び率の列|増減額の列|増減額と増減率を出して|増減額と増減率を出す
+    ' 依頼の組: 増減,差,伸び率,前年+率,額,列,前年比+-シート,グラフ,要因,滝,ウォーター,比較表,差し替え,元号,表記,ピボット
     ' 扱う: 増減額 増減率 合計
     ' 見出し: なし
     ' 選ぶ列: 2
@@ -16144,7 +16177,7 @@ CleanUp:
 End Sub
 
 Sub 日付から年度と月と四半期を足す()
-    ' 依頼の語: 四半期の列|年度と月と四半期|年度・月・四半期|日付から年度|日付を年度|年度と四半期の列|年度月四半期の列
+    ' 依頼の語: 年と月に分|年と月を|年月に分|年と月の列|四半期を出|四半期の列|四半期ごとに|四半期の列|年度と月と四半期|年度・月・四半期|日付から年度|日付を年度|年度と四半期の列|年度月四半期の列
     ' 依頼の組: 日付+年度,四半期,月の列+-異常,おかしい,入力,文字,妥当
     ' 扱う: 年度 月 四半期 合計
     ' 見出し: なし
@@ -16204,6 +16237,7 @@ Sub 日付から年度と月と四半期を足す()
 
     If colNendo = 0 Then
         colNendo = lastCol + 1
+        If 左の表まで(ws, lastCol) < lastCol Then colNendo = lastCol + 2   ' 右の集計表とくっつけない
         ws.Cells(hdrRow, colNendo).Value = "年度"
     End If
     If colMonth = 0 Then
@@ -16235,7 +16269,7 @@ Sub 日付から年度と月と四半期を足す()
         If rowEmpty Then GoTo NextRow
 
         isTotal = False
-        For cc = ur.Column To lastCol
+        For cc = ur.Column To 左の表まで(ws, lastCol)
             v = ws.Cells(r, cc).Value
             If VarType(v) = vbString Then
                 s = Trim(CStr(v))
@@ -16347,7 +16381,7 @@ Sub 選んだ列の上位5件を右に抜き出す()
             Dim isSum As Boolean
             isSum = False
             Dim checkC As Long
-            For checkC = ur.Column To ur.Column + ur.Columns.Count - 1
+            For checkC = ur.Column To 左の表まで(ws, ur.Column + ur.Columns.Count - 1)
                 Dim sv As String
                 sv = Trim(CStr(ws.Cells(i, checkC).Value))
                 If 集計の語か(sv) Then
@@ -16535,6 +16569,10 @@ Sub 区分の切れ目に小計行を挿入する()
 
     usedLeft = ws.UsedRange.Column
     nCols = ws.UsedRange.Columns.Count
+    If 左の表まで(ws, usedLeft + nCols - 1) < usedLeft + nCols - 1 Then
+        コンボ道具.棚の断りを入れる "右に別の表があるので、小計の行は入れていません（行を足すと右の表の途中に隙間ができます）。右の表を消すか別のシートへ移してから、もう一度どうぞ"
+        Exit Sub
+    End If
     lastUsedRow = 表の本文の最終行(ws)
 
     skipKeywords(0) = "番号"
@@ -16817,7 +16855,7 @@ Sub 選んだ列の右に順位列を足す()
     Dim firstCol As Long
     Dim lastCol As Long
     firstCol = ur.Column
-    lastCol = firstCol + ur.Columns.Count - 1
+    lastCol = 左の表まで(ws, firstCol + ur.Columns.Count - 1)
 
     ' 末尾から合計行をスキップして終端を決める
     Dim r As Long
@@ -17080,7 +17118,7 @@ Sub 選んだ列の度数分布表を右に作る()
         Dim isTotalRow As Boolean
         isTotalRow = False
         Dim cc2 As Long
-        For cc2 = ur.Column To ur.Column + ur.Columns.Count - 1
+        For cc2 = ur.Column To 左の表まで(ws, ur.Column + ur.Columns.Count - 1)
             Dim cv2 As String
             cv2 = Trim(CStr(ws.Cells(r, cc2).Value))
             If 集計の語か(cv2) Then
@@ -17120,7 +17158,7 @@ Sub 選んだ列の度数分布表を右に作る()
         Dim isTR As Boolean
         isTR = False
         Dim cx As Long
-        For cx = ur.Column To ur.Column + ur.Columns.Count - 1
+        For cx = ur.Column To 左の表まで(ws, ur.Column + ur.Columns.Count - 1)
             Dim cvx As String
             cvx = Trim(CStr(ws.Cells(r, cx).Value))
             If 集計の語か(cvx) Then
@@ -17254,7 +17292,7 @@ End Sub
 
 Sub 生年月日から年齢と勤続年数を足す()
     ' 選んでいる生年月日（および入社日）の列から、基準日時点の満年齢と勤続年数を計算する列を追加する。
-    ' 依頼の語: 年齢と勤続年数|生年月日から年齢|年齢・勤続|年齢と勤続|勤続年数を出して|基準日時点の年齢|職員の年齢|名簿に年齢|採用日から勤続
+    ' 依頼の語: 年数を計算|からの年数|年齢を出|年齢を計算|年齢を入れ|何年たった|何年目か|在籍年数|年齢と勤続年数|生年月日から年齢|年齢・勤続|年齢と勤続|勤続年数を出して|基準日時点の年齢|職員の年齢|名簿に年齢|採用日から勤続
     ' 依頼の組: 年齢,勤続
     ' 扱う: 年齢 勤続年数
     ' 見出し: なし
@@ -17578,7 +17616,7 @@ NextRow:
 End Sub
 
 Sub 選んだ2列の二本棒グラフを作る()
-    ' 依頼の語: 2本並び|二本棒グラフ|2本並びの棒|２本並びの棒|並べて比べるグラフ|前年と今年を並べ|並べた棒グラフ|前と後を並|予算と執行を2本|2列を並べた棒
+    ' 依頼の語: を比較する棒|を比べる棒|を比べるグラフ|を比較するグラフ|の比較グラフ|を比べたグラフ|2本並び|二本棒グラフ|2本並びの棒|２本並びの棒|並べて比べるグラフ|前年と今年を並べ|並べた棒グラフ|前と後を並|予算と執行を2本|2列を並べた棒
     ' 依頼の組: 2本,二本,並べ+棒+-積み上げ
     ' 扱う: 二本棒グラフ 集合縦棒 集合横棒 合計 塗り 比較
     ' 見出し: なし
@@ -17640,7 +17678,7 @@ Sub 選んだ2列の二本棒グラフを作る()
         Dim isTotal As Boolean
         isTotal = False
         Dim cc As Long
-        For cc = ur.Column To ur.Column + ur.Columns.Count - 1
+        For cc = ur.Column To 左の表まで(ws, ur.Column + ur.Columns.Count - 1)
             Dim CellStr As String
             CellStr = CStr(ws.Cells(r, cc).Value)
             If 集計の語か(CellStr) Then
@@ -17765,7 +17803,7 @@ NextRow:
 End Sub
 
 Sub 選んだ2列で滝グラフを作る()
-    ' 選んでいる2列（項目と増減値）を元に、増減要因と推移を視覚的に説明するウォーターフォール（滝）グラフを作成する。
+    ' 選んでいる2列（前の数と後の数。例: 前年と今年）を元に、増減要因と推移を視覚的に説明するウォーターフォール（滝）グラフを作成する。
     ' 依頼の語: 滝グラフ|階段状|要因を積|説明するグラフ|増減の要因|増減の内訳|ウォーターフォール
     ' 依頼の組: ウォーターフォール,滝
     ' 扱う: ウォーターフォール 滝グラフ 増減グラフ 塗り
@@ -17875,7 +17913,7 @@ NextCol:
 NextRow:
     Next r
 
-    If n = 0 Then Exit Sub
+    If n = 0 Then 先撃ちに断る "滝グラフは、前の数と後の数の 2 列（例: 前年と今年）を選んでから撃ってください": Exit Sub
 
     Dim S0 As Double, s2 As Double
     S0 = 0: s2 = 0
@@ -18257,8 +18295,8 @@ Sub 横で見出し毎ページの印刷設定()
     ' 当てる症状: S50
     ' 危ない条件: D13 D21
     ' 表が複数ページにまたがる場合でも、横幅を1ページに収め、各ページに見出し行（タイトル行）が印刷されるよう設定する。
-    ' 依頼の語: 印刷設定|印刷できるように|印刷の設定|印刷の体裁|横1ページに収|見出しを毎ページ|横幅を1ページ|横幅だけ1ページ|横幅は1ページ|横だけ1ページ|ページ番号も|印刷の仕上げ|ページ幅に収|見出しを全ページ|全ページに出|見出しを各ページ|タイトル行
-    ' 依頼の組: 印刷+設定,収め,収まる,繰り返,ページ番号,体裁,整え+-何ページ,何枚,調べ,どこで,線を引,実線,罫線,二重線,下側に,下に線
+    ' 依頼の語: 2ページ目以降に|２ページ目以降に|次のページにも見出し|全部のページに見出し|どのページにも見出し|印刷設定|印刷できるように|印刷の設定|印刷の体裁|横1ページに収|見出しを毎ページ|横幅を1ページ|横幅だけ1ページ|横幅は1ページ|横だけ1ページ|ページ番号も|印刷の仕上げ|ページ幅に収|見出しを全ページ|全ページに出|見出しを各ページ|タイトル行
+    ' 依頼の組: 印刷+設定,収め,収まる,繰り返,ページ番号,体裁,整え+-何ページ,何枚,調べ,どこで,線を引,実線,罫線,二重線,下側に,下に線,一枚に,1枚に印刷,１枚に印刷
     ' 扱う: 印刷設定 印刷体裁
     ' 見出し: なし
     ' 形: 数の列
@@ -18622,8 +18660,8 @@ End Sub
 
 Sub 選んだ列の値ごとにシートを分ける()
     ' 選んでいる列（部門名や担当者など）の値ごとに元データを振り分け、新しいシートを作成して分割出力する。
-    ' 依頼の語: シートに分けて|ごとに別シート|別々のシートに|シートを分割|シートに振り分け|列でシート分け|シートを分|シートへ分|シートを値
-    ' 依頼の組: シート+分け,分割,振り分,別々+ごと,別,値+-集約,まとめ,行ごと,件ごと,別ファイル,別のファイル,ファイルに,ブックに,別ブック
+    ' 依頼の語: ごとにシートを|別にシートを|ごとのシートを|ごとにシート|シートに分けて|ごとに別シート|別々のシートに|シートを分割|シートに振り分け|列でシート分け|シートを分|シートへ分|シートを値
+    ' 依頼の組: シート+分け,分割,振り分,別々+ごと,別,値+-集約,まとめ,行ごと,件ごと,別ファイル,別のファイル,ファイルに,ブックに,別ブック,人ごと
     ' 扱う: シート分割 シート分け 値ごとに分割 合計
     ' 見出し: なし
     ' 選ぶ列: 1
@@ -18699,7 +18737,7 @@ End Sub
 Sub 選んだ列をクエリで区切って分ける()
     ' パワークエリを使用して、指定した列の文字列を区切り文字（カンマやスペース等）で複数列に分割する。
     ' 依頼の語: 列を区切|列を分|課と係|姓と名
-    ' 依頼の組: 姓と名,分割,区切り,区切っ,分けて+-都道府県,シート,空行,行を入れ,挿入,住所の表記,桁ごと,桁区切,3桁,三桁,カンマ区切りを入れ,カンマを付け,金額,3桁ごと,産業ごと,カンマ区切りにし
+    ' 依頼の組: 姓と名,分割,区切り,区切っ,分けて+-都道府県,シート,空行,行を入れ,挿入,住所の表記,桁ごと,桁区切,3桁,三桁,カンマ区切りを入れ,カンマを付け,金額,3桁ごと,産業ごと,カンマ区切りにし,ABC,年と月,年月に
     ' 扱う: パワークエリ列分割
     ' 見出し: なし
     ' 選ぶ列: 1
@@ -19027,7 +19065,7 @@ Sub ピボットをいつもの形にそろえる()
 End Sub
 
 Sub 選んだ値に合う行を抜き出す()
-    ' 依頼の語: 条件で抜き出|条件に合う行|抽出して|絞って抜き出|条件で抽出|該当する行だけ|合う行だけ|だけ抜き出|検索と抽出|探して抜き|同じ値で絞り込|選んだ値で絞り込
+    ' 依頼の語: 該当する行だけ|だけ別シートに|だけ別のシートに|だけの一覧|だけの表|以上の行を抜き|以下の行を抜き|未満の行を抜き|条件で抜き出|条件に合う行|抽出して|絞って抜き出|条件で抽出|該当する行だけ|合う行だけ|だけ抜き出|検索と抽出|探して抜き|同じ値で絞り込|選んだ値で絞り込
     ' 依頼の組: 条件,該当,当てはまる,だけ+抜き出,抽出,取り出+-上位,どちらか,いずれか,または,複数の値,削除,消
     ' 扱う: 抽出 検索 条件 別シート
     ' 見出し: なし
@@ -19048,7 +19086,7 @@ Sub 選んだ値に合う行を抜き出す()
     On Error GoTo 0
     If ur Is Nothing Then Exit Sub
     urTop = ur.Row: urLeft = ur.Column
-    urRight = ur.Column + ur.Columns.Count - 1
+    urRight = 左の表まで(ws, ur.Column + ur.Columns.Count - 1)
     urBottom = ur.Row + ur.rows.Count - 1
     If urBottom < urTop Then Exit Sub
 
@@ -19092,6 +19130,7 @@ Sub 選んだ値に合う行を抜き出す()
     If ActiveCell.Row > hdrRow And ActiveCell.Row <= urBottom Then
         If Not IsError(ActiveCell.Value) Then 条件 = Trim$(CStr(ActiveCell.text))
     End If
+    If セルの字(条件) = "" Then 条件 = 頼みの条件()
     If セルの字(条件) = "" Then
         Application.ScreenUpdating = True
         Dim hdrText As String
@@ -19142,6 +19181,8 @@ Sub 選んだ値に合う行を抜き出す()
         合う = False
         If IsError(v) Then
             合う = False
+        ElseIf 条件 Like "#月" Or 条件 Like "1[0-2]月" Then
+            If VarType(ws.Cells(urTop + rowIdx - 1, keyCol).Value) = vbDate Then 合う = (Month(ws.Cells(urTop + rowIdx - 1, keyCol).Value) = val(条件)) Else 合う = (InStr(1, CStr(v), 条件, vbTextCompare) > 0)
         ElseIf セルの字(記号) = "" Then
             txt = CStr(v)
             合う = (InStr(1, txt, Replace(値, "*", ""), vbTextCompare) > 0)
@@ -19204,6 +19245,12 @@ Sub 選んだ値に合う行を抜き出す()
             Next c
         Next i
         表の整理_下請け.文字を守って書く sh.Range(sh.Cells(3, 1), sh.Cells(当たり + 2, nCols)), outArr ' 書き戻し: 新しい所
+        ' 表示形式も写す（日付が 46113、金額のカンマが無い表になっていた・2027-01-01）。文字の列は「文字を守って書く」に任せる
+        For c = 1 To nCols
+            If VarType(outArr(1, c)) <> vbString And Not ws.Cells(urTop + matchRows(1) - 1, urLeft + c - 1).NumberFormat = "@" Then
+                sh.Range(sh.Cells(3, c), sh.Cells(当たり + 2, c)).NumberFormat = ws.Cells(urTop + matchRows(1) - 1, urLeft + c - 1).NumberFormat
+            End If
+        Next c
         sh.Range(sh.Cells(2, 1), sh.Cells(当たり + 2, nCols)).Borders.LineStyle = xlContinuous
     End If
 
@@ -19215,7 +19262,7 @@ Sub 選んだ値に合う行を抜き出す()
     sh.Cells.Columns.AutoFit
     sh.Activate
     sh.Cells(1, 1).Select
-    Application.StatusBar = "選んだ値に合う行を抜き出す: " & colHdrVal & " が「" & 条件 & "」の行を " & 当たり & " 件、シート「" & 名 & "」に写しました（元の表 " & (urBottom - hdrRow) & " 件はそのまま）。"
+    Application.StatusBar = Left$("選んだ値に合う行を抜き出す: " & colHdrVal & " が「" & 条件 & "」の行を " & 当たり & " 件、シート「" & 名 & "」に写しました（元の表 " & (urBottom - hdrRow) & " 件はそのまま）。", 250)
 
 CleanUp:
     Application.ScreenUpdating = oldScreen
@@ -19305,9 +19352,9 @@ Sub シートの表をCSVで書き出す()
     Close #f
     Application.ScreenUpdating = True
 
-    Application.StatusBar = "シートの表をCSVで書き出す: " & n行 & " 行（見出し1行＋明細 " & (n行 - 1) & " 行）を書き出しました。" & _
+    Application.StatusBar = Left$("シートの表をCSVで書き出す: " & n行 & " 行（見出し1行＋明細 " & (n行 - 1) & " 行）を書き出しました。" & _
                            "先頭ゼロの値 " & ゼロ & " 件はそのまま文字で出しています。" & vbCrLf & _
-                           "ファイル: " & パス & "　先頭: " & Left$(頭, 60) & "　末尾: " & Left$(尾, 60)
+                           "ファイル: " & パス & "　先頭: " & Left$(頭, 60) & "　末尾: " & Left$(尾, 60), 250)
 End Sub
 
 Sub シートをPDFで保存する()
@@ -19374,8 +19421,8 @@ Sub シートを別ブックで保存する()
     ActiveWorkbook.Close False
     Application.ScreenUpdating = True
     If nリンク > 0 Or n名前 > 0 Then
-        Application.StatusBar = "シートを別ブックで保存: 元のブックへのリンクが " & nリンク & " 件・他のブックを指す名前が " & n名前 & " 本ついてきました" & _
-            "（開くと更新確認が出ます・元のファイルのフルパスが残ります）。切るなら保存先で「外部リンクを値に変えて切る」。"
+        Application.StatusBar = Left$("シートを別ブックで保存: 元のブックへのリンクが " & nリンク & " 件・他のブックを指す名前が " & n名前 & " 本ついてきました" & _
+            "（開くと更新確認が出ます・元のファイルのフルパスが残ります）。切るなら保存先で「外部リンクを値に変えて切る」。", 250)
     End If
 End Sub
 
@@ -19748,7 +19795,7 @@ Sub 頼みの文でピボットを手直しする()
         Exit Sub
     End If
     ピボットをいつもの形にそろえる
-    Application.StatusBar = "ピボットを直しました: " & mid$(した, 2)
+    Application.StatusBar = Left$("ピボットを直しました: " & mid$(した, 2), 250)
 End Sub
 
 
@@ -19819,7 +19866,7 @@ Sub 頼みの文でグラフの種類を変える()
         Next i
     End If
     On Error GoTo 0
-    Application.StatusBar = co.Name & " を" & 種類 & "にしました"
+    Application.StatusBar = Left$(co.Name & " を" & 種類 & "にしました", 250)
 End Sub
 
 Sub 上限内で最大になる組み合わせを選ぶ()
@@ -19909,8 +19956,8 @@ Sub 上限内で最大になる組み合わせを選ぶ()
             c = c - 重s(k)
         End If
     Next k
-    Application.StatusBar = "○ " & 選数 & " 件: " & 見出しの字(ws.Cells(表.Row, 重列)) & " の合計 " & 組の数字(合重) & "（上限 " & 組の数字(上限) & "）・" & _
-        見出しの字(ws.Cells(表.Row, 値列)) & " の合計 " & 組の数字(合値) & "（いちばん大きい組み合わせ）"
+    Application.StatusBar = Left$("○ " & 選数 & " 件: " & 見出しの字(ws.Cells(表.Row, 重列)) & " の合計 " & 組の数字(合重) & "（上限 " & 組の数字(上限) & "）・" & _
+        見出しの字(ws.Cells(表.Row, 値列)) & " の合計 " & 組の数字(合値) & "（いちばん大きい組み合わせ）", 250)
 End Sub
 
 Sub 合計がこの額になる組み合わせを探す()
@@ -19995,7 +20042,7 @@ Sub 合計がこの額になる組み合わせを探す()
             c = c - 重s(k)
         End If
     Next k
-    Application.StatusBar = "○ " & 選数 & " 件で " & 見出しの字(ws.Cells(表.Row, 額列)) & " の合計が " & 組の数字(目標) & " になります（行の数がいちばん少ない組み合わせ）"
+    Application.StatusBar = Left$("○ " & 選数 & " 件で " & 見出しの字(ws.Cells(表.Row, 額列)) & " の合計が " & 組の数字(目標) & " になります（行の数がいちばん少ない組み合わせ）", 250)
 End Sub
 
 ' 頼みの文の最初の数（全角の数字・カンマも読む・後ろに「万」があれば 1 万倍）と、その位置。無ければ -1
@@ -20900,7 +20947,7 @@ End Sub
 
 Sub 選んだ2列でABC分析表を作る()
     ' 選んでいる2列（項目列と数値列）から、項目ごとに合算・降順ソートしたABC分析表（順位・構成比・累計構成比・区分）を表の右に作成する。
-    ' 依頼の語: ABC分析|ABC 分析|パレート|重点管理|パレート分析
+    ' 依頼の語: ABCで分け|ABCに分け|ABC別に|ABCで分類|ABC分析|ABC 分析|パレート|重点管理|パレート分析
     ' 依頼の組: ABC,パレート,重点管理+分析,表,作,出
     ' 扱う: ABC分析 パレート分析 重点管理
     ' 見出し: なし
@@ -21330,7 +21377,7 @@ End Sub
 
 Sub 選んだ2列を1列につなげる()
     ' 選んだ2列を左から順につないだ列を右に足す。見出しは2つの見出しをつないだ物（姓＋名なら「氏名」）。頼みに「スペース」があれば全角スペースを挟む。元の列は残す。
-    ' 依頼の語: 2列をつなげ|2列を連結|姓と名をつなげ|名字と名前をつなげ|苗字と名前をつなげ|氏名にまとめ|氏名を作る|2列を1列に|姓と名をくっつけ|姓と名を結合|2つの列を連結|住所をつなげて1列|つなげて1列|2列を結合|くっつけて|結合して1列|列をつなげ|列を合体
+    ' 依頼の語: つなげて1つ|つなげて1列|つなげて一つ|くっつけて|1つの列に|一つの列に|2列をつなげ|2列を連結|姓と名をつなげ|名字と名前をつなげ|苗字と名前をつなげ|氏名にまとめ|氏名を作る|2列を1列に|姓と名をくっつけ|姓と名を結合|2つの列を連結|住所をつなげて1列|つなげて1列|2列を結合|くっつけて|結合して1列|列をつなげ|列を合体
     ' 依頼の組: 結合,連結,つなげ,くっつけ,1列に+姓と名,氏名,2列,2つの列,住所+-分ける,分けて,分割,区切,クエリ,マージ
     ' 扱う: 列連結 2列結合 氏名
     ' 見出し: なし
@@ -21455,7 +21502,7 @@ CleanUp:
 End Sub
 
 Sub 表のデザインを美化する()
-    ' 依頼の語: 表のデザインを美化|デザイン美化|系デザイン|エグゼクティブデザイン|ネイビーデザイン|濃紺デザイン|モダンエメラルド|エメラルドデザイン|グリーンデザイン|緑デザイン|深緑デザイン|シックチャコール|チャコールデザイン|グレーデザイン|モノトーンデザイン|ノーブルボルドー|ボルドーデザイン|ワインデザイン|赤デザイン|ウォームアンバー|アンバーデザイン|琥珀デザイン|茶色デザイン|クラシックインディゴ|インディゴデザイン|藍色デザイン|青デザイン|リッチなグレー|リッチなワイン|リッチなグリーン|リッチなボルドー|リッチなエメラルド|リッチなネイビー|リッチなチャコール|リッチなアンバー|リッチなインディゴ|表の色をノーブルボルドー|ノーブルボルドーに|リッチな他のもの色|他のもの色|他の色に|別の色に|を基調に|色合いを青|色合いを緑|色合いをグレー|色合いを灰色|色合いを赤|色合いを茶|配色を青|配色を緑|配色をグレー|配色を灰色|配色を赤|配色を茶|リッチな色
+    ' 依頼の語: 見た目をきれいに|見た目を綺麗に|見やすくして|見やすい表に|見やすくしたい|見た目をきれい|見た目を良く|見た目をよく|見栄えを|かっこよく|おしゃれに|表のデザインを美化|デザイン美化|系デザイン|エグゼクティブデザイン|ネイビーデザイン|濃紺デザイン|モダンエメラルド|エメラルドデザイン|グリーンデザイン|緑デザイン|深緑デザイン|シックチャコール|チャコールデザイン|グレーデザイン|モノトーンデザイン|ノーブルボルドー|ボルドーデザイン|ワインデザイン|赤デザイン|ウォームアンバー|アンバーデザイン|琥珀デザイン|茶色デザイン|クラシックインディゴ|インディゴデザイン|藍色デザイン|青デザイン|リッチなグレー|リッチなワイン|リッチなグリーン|リッチなボルドー|リッチなエメラルド|リッチなネイビー|リッチなチャコール|リッチなアンバー|リッチなインディゴ|表の色をノーブルボルドー|ノーブルボルドーに|リッチな他のもの色|他のもの色|他の色に|別の色に|を基調に|色合いを青|色合いを緑|色合いをグレー|色合いを灰色|色合いを赤|色合いを茶|配色を青|配色を緑|配色をグレー|配色を灰色|配色を赤|配色を茶|リッチな色
     ' 依頼の語限定（誤爆防止のため組なし）
     ' 階級: 作り替え
     ' 扱う: デザイン 書式 美化 配色 罫線 エグゼクティブ エメラルド チャコール ボルドー アンバー インディゴ
@@ -21516,7 +21563,7 @@ Public Sub 選んだ列のVLOOKUPをXLOOKUPに変換する()
     Next cell
 
     If myCount > 0 Then
-        Application.StatusBar = "選んだ列のVLOOKUPをXLOOKUPに変換する: " & myCount & " 個の VLOOKUP 数式を XLOOKUP に変換しました。"   ' 窓を出さない＝先撃ちで止まらない（2026-10-21）
+        Application.StatusBar = Left$("選んだ列のVLOOKUPをXLOOKUPに変換する: " & myCount & " 個の VLOOKUP 数式を XLOOKUP に変換しました。", 250)   ' 窓を出さない＝先撃ちで止まらない（2026-10-21）
     Else
         Application.StatusBar = "選んだ列のVLOOKUPをXLOOKUPに変換する: 対象の範囲に変換可能な VLOOKUP 数式は見つかりませんでした。"
     End If
@@ -21615,7 +21662,7 @@ End Function
 
 Sub 基準を下回る行に印と色を付ける()
     ' 値の列が基準の列を下回る行に、右の列「判定」で印（頼みの『』「」の語・無ければ「要確認」）を出し、その行に薄い赤を塗る（条件付き書式）。値と基準の列は頼みの文の見出しの語で決める。元の列は変えない（2026-10-22）
-    ' 依頼の語: を下回る行に印|を下回る行を赤|を下回る行に色|を下回る行の背景|を下回る行に警告|を下回っている行に印|を下回っている行を赤|を下回っている行に色|を下回っている行の背景|未満の行に印|未満の行を赤|未満の行に色|未満の行の背景|を上回る行に印|を上回る行を赤|を上回っている行に印|を上回っている行を赤|を超えている行に印|を超えている行を赤|を超えている行に色|在庫数が発注点を下回っていたら
+    ' 依頼の語: 以下のものを|以上のものを|未満のものを|超えるものを|以下を赤|以上を赤|未満を赤|を超える行に色|を超える行を|以上の行に色|以上の行を赤|以上の行に印|以下の行に色|以下の行を赤|以下の行に印|以上に色|以下に色|を下回る行に印|を下回る行を赤|を下回る行に色|を下回る行の背景|を下回る行に警告|を下回っている行に印|を下回っている行を赤|を下回っている行に色|を下回っている行の背景|未満の行に印|未満の行を赤|未満の行に色|未満の行の背景|を上回る行に印|を上回る行を赤|を上回っている行に印|を上回っている行を赤|を超えている行に印|を超えている行を赤|を超えている行に色|在庫数が発注点を下回っていたら
     ' 依頼の組: 下回,上回,未満,超え,足りな,不足,少な+と出,と表示,印,マーク,判定,警告,フラグ,ハイライト,目立,色,赤,背景,塗+-抽出,抜き出,フィルタ,絞り込,削除,消して,並べ,順位,グラフ,ピボット,だけ見,数え
     ' 扱う: 判定 要確認 下回る 未満 条件付き書式 色
     ' 見出し: なし
@@ -21823,7 +21870,7 @@ Sub 基準を下回る行に印と色を付ける()
             新.StopIfTrue = False
         End If
     End If
-    Application.StatusBar = "「" & 印 & "」を " & 件数 & " 行に付け、その行を薄い赤にしました（" & ws.Cells(hdr, 判定列).Address(False, False) & " の列「判定」・条件付き書式）"
+    Application.StatusBar = Left$("「" & 印 & "」を " & 件数 & " 行に付け、その行を薄い赤にしました（" & ws.Cells(hdr, 判定列).Address(False, False) & " の列「判定」・条件付き書式）", 250)
 
 後始末:
     Application.ScreenUpdating = oldScreen
@@ -21920,7 +21967,7 @@ Sub ゼロで割るエラーの式を直す()
     If 直した = 0 Then
         Call 先撃ちに断る("包む 0 で割るエラーの式がありませんでした。" & 付記)
     Else
-        Application.StatusBar = "0 で割るエラーの式 " & 直した & " 件を IFERROR で包みました（" & 番地 & IIf(直した > 6, " ほか", "") & "）。エラーだった所は空白になります。" & 付記
+        Application.StatusBar = Left$("0 で割るエラーの式 " & 直した & " 件を IFERROR で包みました（" & 番地 & IIf(直した > 6, " ほか", "") & "）。エラーだった所は空白になります。" & 付記, 250)
     End If
 
 後始末:
@@ -22081,7 +22128,7 @@ Sub 合計の式の範囲を表の終わりまで広げる()
     If 直した = 0 Then
         Call 先撃ちに断る("範囲が明細の行まで届いていない合計の式は見つかりませんでした（何も変えていません）。" & IIf(失敗 > 0, "　書けなかった式 " & 失敗 & " 件", ""))
     Else
-        Application.StatusBar = "合計の式 " & 直した & " 件の範囲を明細の行まで広げました（" & 番地 & IIf(直した > 6, " ほか", "") & "）" & 例 & IIf(失敗 > 0, "　書けなかった式 " & 失敗 & " 件", "")
+        Application.StatusBar = Left$("合計の式 " & 直した & " 件の範囲を明細の行まで広げました（" & 番地 & IIf(直した > 6, " ほか", "") & "）" & 例 & IIf(失敗 > 0, "　書けなかった式 " & 失敗 & " 件", ""), 250)
     End If
 
 後始末:
@@ -22199,7 +22246,7 @@ Sub 下へ写した式の絶対参照の抜けを直す()
     If 直した = 0 Then
         Call 先撃ちに断る("同じ列の多数の式と比べて $ の抜けた式は見つかりませんでした（何も変えていません）。" & IIf(失敗 > 0, "　書けなかった式 " & 失敗 & " 件", ""))
     Else
-        Application.StatusBar = "$ の抜けた式 " & 直した & " 件を同じ列の多数の形にそろえました（" & 番地 & IIf(直した > 6, " ほか", "") & "）" & 例 & IIf(失敗 > 0, "　書けなかった式 " & 失敗 & " 件", "")
+        Application.StatusBar = Left$("$ の抜けた式 " & 直した & " 件を同じ列の多数の形にそろえました（" & 番地 & IIf(直した > 6, " ほか", "") & "）" & 例 & IIf(失敗 > 0, "　書けなかった式 " & 失敗 & " 件", ""), 250)
     End If
 
 後始末:
@@ -22305,7 +22352,7 @@ Sub VLOOKUPの列番号を見出しから引く形にする()
     If 直した = 0 Then
         Call 先撃ちに断る("MATCH に直せる、列番号が数字の VLOOKUP はありませんでした（何も変えていません）。" & 付記)
     Else
-        Application.StatusBar = "VLOOKUP の列番号 " & 直した & " 件の式を MATCH で見出しから引く形にしました（" & 番地 & IIf(直した > 6, " ほか", "") & "）" & 例 & 付記
+        Application.StatusBar = Left$("VLOOKUP の列番号 " & 直した & " 件の式を MATCH で見出しから引く形にしました（" & 番地 & IIf(直した > 6, " ほか", "") & "）" & 例 & 付記, 250)
     End If
 
 後始末:
@@ -22779,7 +22826,7 @@ Sub 指定した値の行の背景色を別の値の行にそろえる()
     If hitCount = 0 Then
         Call 先撃ちに断る("そろえる対象「" & targetWord & "」を含む行が見つかりませんでした。")
     Else
-        Application.StatusBar = "「" & targetWord & "」の行 " & hitCount & " 件の背景色を「" & refWord & "」と同じ色にそろえました"
+        Application.StatusBar = Left$("「" & targetWord & "」の行 " & hitCount & " 件の背景色を「" & refWord & "」と同じ色にそろえました", 250)
     End If
 End Sub
 '======== もとのモジュール: 表の整理_基本操作 ========
@@ -22823,7 +22870,7 @@ Sub 頼みの文で指した所の書式を変える()
         先撃ちに断る "どう変えるか分かりませんでした（例: 大きく・14ポイント・赤・背景を黄色・太字・中央・折り返し・下に二重線）"
         Exit Sub
     End If
-    Application.StatusBar = 何 & " を変えました: " & mid$(済, 2)
+    Application.StatusBar = Left$(何 & " を変えました: " & mid$(済, 2), 250)
 End Sub
 
 Private Function 基_文字の書式(ByVal rng As Range, ByVal s As String) As String
@@ -23045,7 +23092,7 @@ Sub 頼みの文で指した列の表示形式を変える()
     For Each ar In rng.Areas
         ar.NumberFormatLocal = 形
     Next ar
-    Application.StatusBar = 何 & " の表示形式を " & 名 & "（" & 形 & "）にしました"
+    Application.StatusBar = Left$(何 & " の表示形式を " & 名 & "（" & 形 & "）にしました", 250)
 End Sub
 
 Private Function 基_表示形式(ByVal 頼 As String, ByRef 名 As String) As String
@@ -23117,7 +23164,7 @@ Private Function 基_表示形式(ByVal 頼 As String, ByRef 名 As String) As String
 End Function
 
 Sub 頼みの文で指した列と行の幅と表示を変える()
-    ' 依頼の語: の列の幅|の列を隠|の列をグループ|の行をグループ|行目の高さ
+    ' 依頼の語: 列幅を自動|列の幅を自動|列幅を合わせ|列幅を調整|列幅を広げ|列幅をちょうど|の列の幅|の列を隠|の列をグループ|の行をグループ|行目の高さ
     ' 依頼の組: の列,この列,選択した列,選択した行,選んだ列,見出しの行,見出し行,合計行,合計の行,この行,選んだ行,全部の列,すべての列,全ての列,表の列,行目+幅,高さ,広げ,広く,狭く,狭め,高く,低く,自動調整,自動で合わせ,ぴったり,文字に合わせ,幅をそろえ,幅を揃え,高さをそろえ,高さを揃え,同じ幅,同じ高さ,隠して,隠す,非表示,グループ化,グループを解除,グループ解除,折りたた,倍,半分+-一覧,調べ,探して,どこ,確認,印刷,ページ,全シート,どのシート,シートごと,他のシート,前のシート,1枚目,一枚目,グラフ,ピボット,再表示,全部表示,表示に戻,見えるように,シートを,倍率,教え
     ' 階級: 基本
     ' 扱う: 列幅 行の高さ 非表示 グループ化
@@ -23318,7 +23365,7 @@ Sub 頼みの文で指した列と行の幅と表示を変える()
         先撃ちに断る "どう変えるか分かりませんでした（例: 幅を広げる・幅を15に・幅を自動で合わせる・幅をそろえる・高さを高く・隠す・グループ化）"
         Exit Sub
     End If
-    Application.StatusBar = 何 & 済
+    Application.StatusBar = Left$(何 & 済, 250)
 End Sub
 
 Sub 頼みの文で指した列で表を絞り込む()
@@ -23394,7 +23441,7 @@ Sub 頼みの文で指した列で表を絞り込む()
         On Error Resume Next
         n = rng.Columns(1).SpecialCells(xlCellTypeVisible).Count - 1
         On Error GoTo 0
-        Application.StatusBar = mid$(済, 2) & " で絞り込みました（見えている行 " & n & "）"
+        Application.StatusBar = Left$(mid$(済, 2) & " で絞り込みました（見えている行 " & n & "）", 250)
         Exit Sub
     End If
     If ボタン Then
@@ -23403,7 +23450,7 @@ Sub 頼みの文で指した列で表を絞り込む()
         ElseIf Not ws.AutoFilterMode Then
             rng.AutoFilter
         End If
-        Application.StatusBar = "見出しにフィルターを付けました（" & rng.Address(False, False) & "）"
+        Application.StatusBar = Left$("見出しにフィルターを付けました（" & rng.Address(False, False) & "）", 250)
         Exit Sub
     End If
     If cols.Count > 0 Then
@@ -23465,7 +23512,7 @@ End Function
 
 Sub 頼みの文でシートの表示と印刷を変える()
     ' 依頼の語: 枠の固定を解除|固定を解除|固定を外|目盛線を消|目盛線を表示|目盛り線を消|枠線を消|改ページプレビュー|標準表示|ページレイアウト表示|印刷の向き|用紙の向き|印刷範囲|余白を|用紙をA|用紙サイズ|ページ番号を|横向きに印刷|縦向きに印刷|横向きで印刷|縦向きで印刷|設定を横向き|設定を縦向き|表示倍率を|マス目を非表示|マス目を消|方眼を消|方眼を非表示|枠線も印刷|枠線を印刷|枠線も一緒に印刷|目盛線を印刷|目盛線も印刷
-    ' 依頼の組: 印刷,用紙,余白,ページ,ヘッダー,フッター,目盛線,目盛り線,枠線,グリッド線,改ページ,表示倍率,倍率,ズーム,枠の固定,固定を,画面,行番号,列番号,数式バー,表示を+横向き,縦向き,横に,縦に,A4,A3,B4,B5,Ａ４,Ａ３,狭く,広く,標準,中央に,真ん中に,ページ番号,日付,シート名,ファイル名,100%,１００％,拡大,縮小,合わせ,解除,外して,外す,消して,隠して,非表示,表示して,出して,白黒,プレビュー,範囲を,横幅,縦を+-一覧,調べ,しないで,しない,ないで,指数,桁,印刷プレビュー,横幅だけ,1ページに,１ページに,何ページ,何枚,どこで,どこ,確認,PDF,ＰＤＦ,保存,グラフ,ピボット,全シート,すべてのシート,全部のシート,空欄,空白,1ページに収,１ページに収,1枚に収,毎ページ,各ページ,全ページ,文字を,セル,罫線,教え,以上,以下,未満,超え,だけを,レコード,収ま
+    ' 依頼の組: 印刷,用紙,余白,ページ,ヘッダー,フッター,目盛線,目盛り線,枠線,グリッド線,改ページ,表示倍率,倍率,ズーム,枠の固定,固定を,画面,行番号,列番号,数式バー,表示を+横向き,縦向き,横に,縦に,A4,A3,B4,B5,Ａ４,Ａ３,狭く,広く,標準,中央に,真ん中に,ページ番号,日付,シート名,ファイル名,100%,１００％,拡大,縮小,合わせ,解除,外して,外す,消して,隠して,非表示,表示して,出して,白黒,プレビュー,範囲を,横幅,縦を+-一覧,調べ,しないで,しない,ないで,指数,桁,印刷プレビュー,横幅だけ,1ページに,１ページに,何ページ,何枚,どこで,どこ,確認,PDF,ＰＤＦ,保存,グラフ,ピボット,全シート,すべてのシート,全部のシート,空欄,空白,1ページに収,１ページに収,1枚に収,毎ページ,各ページ,全ページ,文字を,セル,罫線,教え,以上,以下,未満,超え,だけを,レコード,収ま,抜き出,抽出
     ' 階級: 基本
     ' 扱う: 枠の固定 目盛線 表示倍率 印刷の向き 用紙 余白 印刷範囲 ヘッダー フッター
     ' 見出し: なし
@@ -23609,7 +23656,7 @@ Sub 頼みの文でシートの表示と印刷を変える()
         先撃ちに断る "どの表示・印刷の設定を変えるか分かりませんでした（例: 枠の固定を解除・目盛線を消す・表示倍率を100%・印刷を横向き・用紙をA3・余白を狭く・印刷範囲を表だけ・フッターにページ番号）"
         Exit Sub
     End If
-    Application.StatusBar = ws.Name & " の表示と印刷の設定を変えました: " & mid$(済, 2) & 注
+    Application.StatusBar = Left$(ws.Name & " の表示と印刷の設定を変えました: " & mid$(済, 2) & 注, 250)
 End Sub
 
 Private Function 基_余白(ByVal ws As Worksheet, ByVal 上 As Double, ByVal 下 As Double, ByVal 左 As Double, ByVal 右 As Double, ByVal 頭 As Double) As Boolean
@@ -23671,7 +23718,7 @@ Sub 頼みの文でシートの名前と色と並びを変える()
         For Each sh In wb.Sheets
             If sh.Visible = xlSheetHidden Then sh.Visible = xlSheetVisible: n = n + 1
         Next sh
-        Application.StatusBar = "隠していたシートを " & n & " 枚表示しました（VBA で隠したシートはそのまま）"
+        Application.StatusBar = Left$("隠していたシートを " & n & " 枚表示しました（VBA で隠したシートはそのまま）", 250)
         Exit Sub
     End If
 
@@ -23766,7 +23813,7 @@ Sub 頼みの文でシートの名前と色と並びを変える()
         先撃ちに断る "シートをどう変えるか分かりませんでした（例: シート名を売上にして・シート見出しを赤に・隠す・隠したシートを表示・コピー・名前順に並べる・先頭へ・保護）"
         Exit Sub
     End If
-    Application.StatusBar = "シート「" & ws.Name & "」を変えました: " & mid$(済, 2)
+    Application.StatusBar = Left$("シート「" & ws.Name & "」を変えました: " & mid$(済, 2), 250)
 End Sub
 
 
@@ -24117,7 +24164,7 @@ Sub 選んだ範囲の文字を右寄せにする()
 End Sub
 
 Sub 選んだ列の数値を3桁カンマ区切りにする()
-    ' 依頼の語: カンマ区切り|3桁区切り|桁区切り|3桁ごと|カンマを入れて|カンマをつけて|3桁カンマ|数値の桁区切り
+    ' 依頼の語: カンマを付け|カンマをつけ|カンマ付きに|カンマ区切り|3桁区切り|桁区切り|3桁ごと|カンマを入れて|カンマをつけて|3桁カンマ|数値の桁区切り
     ' 依頼の組: カンマ,3桁,桁+区切り,ごと,入れ,つけ+-分割,クエリ,改行,スペース,の列,合計行,合計の行
     ' 扱う: 3桁カンマ カンマ区切り 桁区切り 表示形式
     ' 見出し: なし
@@ -24171,7 +24218,7 @@ Sub 選んだ列の数値をパーセント表示にする()
 End Sub
 
 Sub 見出し行を太字にして背景を薄く塗る()
-    ' 依頼の語: 見出し強調|見出し行を目立|見出しを目立|太字にして背景|背景を薄く
+    ' 依頼の語: 見出しに色|見出し行に色|ヘッダーに色|見出しを色|見出し強調|見出し行を目立|見出しを目立|太字にして背景|背景を薄く
     ' 依頼の組: 見出し,ヘッダー+強調,目立+-消,削除,pt,ポイント,大きく,小さく,フォント,書体,ゴシック,明朝,メイリオ,赤,青,紺,黄,緑,文字色,文字の色
     ' 扱う: 見出し強調 ヘッダー太字 表の見た目
     ' 見出し: なし
@@ -24206,8 +24253,8 @@ Sub 選んだ範囲の文字を太字にする()
 End Sub
 
 Sub 表の外枠を太線で囲み中は細線にする()
-    ' 依頼の語: 罫線を細く|外枠を太く|格子罫線|罫線を整えて|格子状に罫線|表の罫線を整えて|外枠太線|外枠を太線|太線で囲
-    ' 依頼の組: 罫線,格子,外枠+細く,太く,太線,整え,引いて+-消,削除,波線,引き直
+    ' 依頼の語: 線を引いて|表らしく|枠線を付け|枠線をつけ|罫線を付け|罫線をつけ|罫線を細く|外枠を太く|格子罫線|罫線を整えて|格子状に罫線|表の罫線を整えて|外枠太線|外枠を太線|太線で囲
+    ' 依頼の組: 罫線,格子,外枠+細く,太く,太線,整え,引いて+-消,削除,波線,引き直,下線,取り消し線,赤線,基準線,平均線,グラフ,目標線,合計行,見出しの,の上に,の下に
     ' 扱う: 罫線調整 格子 外枠太線 罫線
     ' 見出し: なし
     On Error Resume Next
@@ -24256,7 +24303,7 @@ End Sub
 
 Sub 選んだ列の重複する値を一覧にする()
     ' 選んでいる列の中で2回以上出現する重複データを検出し、重複件数とともに表の右側に一覧表示する。
-    ' 依頼の語: 重複キー|番号の重複|番号が二重|同じ番号|列の重複|伝票番号を洗|列で重複|重複している値|重複している番号|重複を一覧|番号の一覧を右|何件あるか右|回以上出|重複チェック|重複しているもの|重複している物|重複しているデータ|重複だけ
+    ' 依頼の語: の重複をチェック|の重複を調べ|重複をチェック|重複チェック|重複を確認|重複確認|同じ注文が|同じ行がないか|同じデータが|同じ人がいないか|同じものが入って|二重に入っていないか|二重登録|重複がないか|重複が無いか|重複があるか|重複はないか|重複を調べ|重複してないか|ダブりがないか|重複キー|番号の重複|番号が二重|同じ番号|列の重複|伝票番号を洗|列で重複|重複している値|重複している番号|重複を一覧|番号の一覧を右|何件あるか右|回以上出|重複チェック|重複しているもの|重複している物|重複しているデータ|重複だけ
     ' 依頼の組: 重複,かぶ,二重,同じ+番号,キー,値,伝票+調べ,探,一覧,洗い出,チェック,確認,出,ないか+-消,削除,除,マクロ,色,塗,ハイライト,強調,2つの列,二つの列,両方の列,同じか
     ' 扱う: 重複キー一覧 重複洗い出し 件数 合計
     ' 見出し: なし
@@ -24433,7 +24480,7 @@ End Sub
 
 Sub 選んだ列が空欄の行を一覧にする()
     ' 選んでいる列で必須入力が漏れている（空欄になっている）行番号と該当データを調査シートに一覧抽出する。
-    ' 依頼の語: 空欄チェック|空いているセルがある|入力漏れ|記入漏れ|未記入|空欄がある行
+    ' 依頼の語: 空欄の人|空欄の行を教|抜けている人|抜けている行|未入力の人|未記入の人|入っていない人|空欄チェック|空いているセルがある|入力漏れ|記入漏れ|未記入|空欄がある行
     ' 依頼の組: 空欄,未入力,入力されていない,未記入,記入漏れ,入力漏れ,空いているセル,空白のセル+行,一覧,探,調べ,チェック+-埋め,上の値,削除,消,詰
     ' 扱う: 空欄チェック 入力漏れ 記入漏れ 未記入 合計
     ' 見出し: なし
@@ -24499,7 +24546,7 @@ Sub 選んだ列が空欄の行を一覧にする()
 
         ' 合計行チェック
         isTotalRow = False
-        For c = ur.Column To lastCol
+        For c = ur.Column To 左の表まで(ws, lastCol)
             cv = Trim$(CStr(ws.Cells(r, c).Value))
             If 集計の語か(cv) Then
                 isTotalRow = True
@@ -25657,7 +25704,7 @@ Sub 表のおかしい所を右に報告する()
     ws.Range(ws.Cells(hdrRow, outCol), ws.Cells(outRow - 1, outCol + 3)).Borders.LineStyle = xlContinuous
     ws.Range(ws.Cells(hdrRow, outCol), ws.Cells(outRow - 1, outCol + 3)).Columns.AutoFit
     Application.ScreenUpdating = True
-    Application.StatusBar = "表の点検: " & (outRow - hdrRow - 2) & " 件の指摘を " & ws.Cells(hdrRow, outCol).Address(0, 0) & " から右に出しました（直してはいません）。"
+    Application.StatusBar = Left$("表の点検: " & (outRow - hdrRow - 2) & " 件の指摘を " & ws.Cells(hdrRow, outCol).Address(0, 0) & " から右に出しました（直してはいません）。", 250)
 End Sub
 
 Sub 数式の危ない所を右に報告する()
@@ -25819,7 +25866,7 @@ Sub 数式の危ない所を右に報告する()
     ws.Range(ws.Cells(urTop, outCol), ws.Cells(outRow - 1, outCol + 2)).Borders.LineStyle = xlContinuous
     ws.Range(ws.Cells(urTop, outCol), ws.Cells(outRow - 1, outCol + 2)).Columns.AutoFit
     Application.ScreenUpdating = True
-    Application.StatusBar = "数式の監査: 数式 " & 数式数 & " 本のうち " & (outRow - urTop - 1) & " 件を " & ws.Cells(urTop, outCol).Address(0, 0) & " から右に出しました（直してはいません）。"
+    Application.StatusBar = Left$("数式の監査: 数式 " & 数式数 & " 本のうち " & (outRow - urTop - 1) & " 件を " & ws.Cells(urTop, outCol).Address(0, 0) & " から右に出しました（直してはいません）。", 250)
     Exit Sub
 
 直書きの数:
@@ -25987,7 +26034,7 @@ Sub 引き継ぎの説明シートを作る()
     sh.Activate
     sh.Cells(1, 1).Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "引き継ぎの説明: シート「" & 名 & "」を作りました。使い方の4つの欄は人が書き足してください（置き場所も人に確認を）。"
+    Application.StatusBar = Left$("引き継ぎの説明: シート「" & 名 & "」を作りました。使い方の4つの欄は人が書き足してください（置き場所も人に確認を）。", 250)
 End Sub
 
 
@@ -26116,12 +26163,12 @@ Sub ブックの全シートを一覧にする()
     ActiveWindow.FreezePanes = True
     out.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_全体像: " & wb.Sheets.Count & " シートを一覧にしました。"
+    Application.StatusBar = Left$("調査_全体像: " & wb.Sheets.Count & " シートを一覧にしました。", 250)
     Exit Sub
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "ブックの全体像: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("ブックの全体像: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub 表の見出しと列の型を一覧にする()
@@ -26299,12 +26346,12 @@ Sub 表の見出しと列の型を一覧にする()
     ActiveWindow.FreezePanes = True
     out.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_表の作り: " & nc2 & " 列・データ " & Format(nr - 1, "#,##0") & " 行を一覧にしました。"
+    Application.StatusBar = Left$("調査_表の作り: " & nc2 & " 列・データ " & Format(nr - 1, "#,##0") & " 行を一覧にしました。", 250)
     Exit Sub
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "表の作り: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("表の作り: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub 入力規則などの仕掛けを一覧にする()
@@ -26513,12 +26560,12 @@ Sub 入力規則などの仕掛けを一覧にする()
     ActiveWindow.FreezePanes = True
     out.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_仕掛け: 入力規則 " & n1 & "・条件付き書式 " & n2 & "・結合セル " & n3 & " 件を一覧にしました。"
+    Application.StatusBar = Left$("調査_仕掛け: 入力規則 " & n1 & "・条件付き書式 " & n2 & "・結合セル " & n3 & " 件を一覧にしました。", 250)
     Exit Sub
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "仕掛け: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("仕掛け: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub 印刷ページ数と切れ目を一覧にする()
@@ -26641,17 +26688,17 @@ Sub 印刷ページ数と切れ目を一覧にする()
     ActiveWindow.FreezePanes = True
     out.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_印刷ページ: " & (rT - hR) & " シートのページ数を一覧にしました。"
+    Application.StatusBar = Left$("調査_印刷ページ: " & (rT - hR) & " シートのページ数を一覧にしました。", 250)
     Exit Sub
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "印刷ページ数: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("印刷ページ数: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub 非表示のシートと行列を一覧にする()
     ' 依頼の語: 非表示の|非表示が|非表示を調べ|隠れている|隠れた行|隠している行|見えない行|見えない列|隠しシート|隠れたシート
-    ' 依頼の組: 非表示,隠れ,隠し,見えない+-全部表示,表示して,文字,消して,消す,総計,小計,ピボット,表示に戻,元に戻,解除,再表示,見せて,マス目,目盛,枠線,方眼,グリッド
+    ' 依頼の組: 非表示,隠れ,隠し,見えない+-全部表示,表示して,文字,消して,消す,総計,小計,ピボット,表示に戻,元に戻,解除,再表示,見せて,マス目,目盛,枠線,方眼,グリッド,を隠して,を隠す
     ' 扱う: 非表示 行 列 シート 名前
     ' 見出し: なし
     ' 形: なし
@@ -26809,12 +26856,12 @@ Sub 非表示のシートと行列を一覧にする()
     ActiveWindow.FreezePanes = True
     out.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_非表示: " & (rT - hR) & " 件を一覧にしました。"
+    Application.StatusBar = Left$("調査_非表示: " & (rT - hR) & " 件を一覧にしました。", 250)
     Exit Sub
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "非表示: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("非表示: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub 壊れた参照と名前を一覧にする()
@@ -26968,12 +27015,12 @@ Sub 壊れた参照と名前を一覧にする()
     ActiveWindow.FreezePanes = True
     out.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_壊れた参照: " & (rT - hR) & " 件を一覧にしました。"
+    Application.StatusBar = Left$("調査_壊れた参照: " & (rT - hR) & " 件を一覧にしました。", 250)
     Exit Sub
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "壊れた参照: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("壊れた参照: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub 参照とリンクを一覧にする()
@@ -27169,12 +27216,12 @@ Sub 参照とリンクを一覧にする()
     ActiveWindow.FreezePanes = True
     out.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_参照とリンク: " & (rT - hR) & " 件を一覧にしました。"
+    Application.StatusBar = Left$("調査_参照とリンク: " & (rT - hR) & " 件を一覧にしました。", 250)
     Exit Sub
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "参照とリンク: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("参照とリンク: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub ブックが重い原因を一覧にする()
@@ -27436,12 +27483,12 @@ Sub ブックが重い原因を一覧にする()
         If out.Cells(i, 3).Value = "要確認" Then out.Range(out.Cells(i, 1), out.Cells(i, nc)).Interior.Color = RGB(255, 242, 204)
     Next i
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_重い原因: " & (rT - hR) & " 項目を一覧にしました（要確認は色付き）。"
+    Application.StatusBar = Left$("調査_重い原因: " & (rT - hR) & " 項目を一覧にしました（要確認は色付き）。", 250)
     Exit Sub
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "重い原因: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("重い原因: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub 同じ形の表のシートを一覧にする()
@@ -27585,12 +27632,12 @@ Sub 同じ形の表のシートを一覧にする()
     ActiveWindow.FreezePanes = True
     out.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_同じ形の表: " & n & " シートを比べました。"
+    Application.StatusBar = Left$("調査_同じ形の表: " & n & " シートを比べました。", 250)
     Exit Sub
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "同じ形の表: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("同じ形の表: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 
@@ -27747,12 +27794,12 @@ Sub シートの数式を形ごとに一覧にする()
     ActiveWindow.FreezePanes = True
     out.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_数式の一覧: 数式 " & Format(total, "#,##0") & " 個を " & (rT - hR) & " 通りの形にまとめました。"
+    Application.StatusBar = Left$("調査_数式の一覧: 数式 " & Format(total, "#,##0") & " 個を " & (rT - hR) & " 通りの形にまとめました。", 250)
     Exit Sub
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "数式の一覧: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("数式の一覧: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub 列番号を直書きした式を一覧にする()
@@ -27914,7 +27961,7 @@ Sub 列番号を直書きした式を一覧にする()
     出.Activate
     出.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_列番号の直書き: " & 項 & " 件を一覧にしました（何も変えていません）。"
+    Application.StatusBar = Left$("調査_列番号の直書き: " & 項 & " 件を一覧にしました（何も変えていません）。", 250)
     Exit Sub
 
 引数を切る:
@@ -27990,7 +28037,7 @@ Sub 列番号を直書きした式を一覧にする()
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "列番号の直書き: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("列番号の直書き: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub ブックに隠れた物を一覧にする()
@@ -28296,7 +28343,7 @@ Sub ブックに隠れた物を一覧にする()
     出.Activate
     出.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_隠れた物: " & 件 & " 件を一覧にしました（何も変えていません）。"
+    Application.StatusBar = Left$("調査_隠れた物: " & 件 & " 件を一覧にしました（何も変えていません）。", 250)
     Exit Sub
 
 行を足す:
@@ -28314,7 +28361,7 @@ Sub ブックに隠れた物を一覧にする()
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "隠れた物: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("隠れた物: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub ブックの構造を一覧にする()
@@ -29156,7 +29203,7 @@ Sub ブックの構造を一覧にする()
     出.Activate
     出.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_構造: 気をつける所 " & 点.Count & " 件・全 " & 全 & " 行（値は出していません）"
+    Application.StatusBar = Left$("調査_構造: 気をつける所 " & 点.Count & " 件・全 " & 全 & " 行（値は出していません）", 250)
     Exit Sub
 
 式を数える:
@@ -29239,7 +29286,7 @@ Sub ブックの構造を一覧にする()
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "ブックの構造: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("ブックの構造: 調べられませんでした（" & Err.Description & "）", 250)
     If 文字で Then
         文 = "（ブックの構造を調べられませんでした: " & Err.Description & "）"
         On Error Resume Next
@@ -29491,12 +29538,12 @@ Sub シートのレントゲンを一覧にする()
     out.Activate
     out.Range("A1").Select
     Application.ScreenUpdating = True
-    Application.StatusBar = "調査_レントゲン: 表の塊 " & blocks.Count & " 個・症状 " & syms.Count & " 件を一覧にしました。"
+    Application.StatusBar = Left$("調査_レントゲン: 表の塊 " & blocks.Count & " 個・症状 " & syms.Count & " 件を一覧にしました。", 250)
     Exit Sub
 失敗:
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
-    Application.StatusBar = "レントゲン: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("レントゲン: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub ブックの人間ドックを一覧にする()
@@ -29855,13 +29902,13 @@ Sub ブックの人間ドックを一覧にする()
 終了処理:
     Application.ScreenUpdating = beforeScr
     Application.DisplayAlerts = beforeWarn
-    Application.StatusBar = "調査_人間ドック: 健康点数 " & score & " 点（" & gradeStr & "）・指摘 " & issues.Count & " 件を一覧にしました。"
+    Application.StatusBar = Left$("調査_人間ドック: 健康点数 " & score & " 点（" & gradeStr & "）・指摘 " & issues.Count & " 件を一覧にしました。", 250)
     Exit Sub
 
 失敗:
     Application.ScreenUpdating = beforeScr
     Application.DisplayAlerts = beforeWarn
-    Application.StatusBar = "人間ドック: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("人間ドック: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Sub 合計の式のつながりを一覧にする()
@@ -30066,13 +30113,13 @@ Sub 合計の式のつながりを一覧にする()
 終了処理:
     Application.ScreenUpdating = beforeScr
     Application.DisplayAlerts = beforeWarn
-    Application.StatusBar = "調査_式のつながり: 集計式 " & rootCells.Count & " 件の参照ツリーを一覧にしました。"
+    Application.StatusBar = Left$("調査_式のつながり: 集計式 " & rootCells.Count & " 件の参照ツリーを一覧にしました。", 250)
     Exit Sub
 
 失敗:
     Application.ScreenUpdating = beforeScr
     Application.DisplayAlerts = beforeWarn
-    Application.StatusBar = "式のつながり: 調べられませんでした（" & Err.Description & "）"
+    Application.StatusBar = Left$("式のつながり: 調べられませんでした（" & Err.Description & "）", 250)
 End Sub
 
 Private Function セルの見出し名(ByVal c As Range) As String
@@ -30093,4 +30140,22 @@ Private Function セルの見出し名(ByVal c As Range) As String
         Exit Function
     End If
     セルの見出し名 = "-"
+End Function
+
+Function 頼みの条件() As String
+    ' 「金額が10000以上の行を抜き出して」→ ">=10000"。数と比べる語の両方が頼みにあるときだけ（2027-01-01）
+    Dim 頼 As String, 数 As Double, 位 As Long, 動 As Long, 比 As String
+    頼 = 先撃ちの頼みの文()
+    If Len(頼) = 0 Then Exit Function
+    ' 日付の列で「4月の行だけ」＝その月（2027-01-01）
+    Dim m As Long
+    If ActiveCell.Row < ActiveSheet.rows.Count Then
+        If VarType(ActiveCell.Offset(1, 0).Value) = vbDate Then
+            For m = 12 To 1 Step -1
+                If InStr(StrConv(頼, vbNarrow), m & "月") > 0 Then 頼みの条件 = m & "月": Exit Function
+            Next m
+        End If
+    End If
+    数 = 頼みの数(頼, 位): 比 = 比べ方(頼, 動)
+    If 数 >= 0 And 動 > 0 Then 頼みの条件 = 比 & CStr(数)
 End Function

@@ -1611,6 +1611,26 @@ def shelf_pick(request, entries=(), meta=None):
 _LOOK_ONLY_RE = re.compile(r'(一覧にする|調べる|点検する|監査する|探す|検算する|報告する|確かめる|の一覧)$')
 
 
+_TE_AUX_RE = re.compile(r'い|ある|あっ|あり|おい|おく|おき|み|くだ|くれ|も|は|る|た|ほし|欲し|下さ|頂|しま|から|な')
+
+
+def te_split(s, pick, depth=0):
+    """「重複を消して並べ替えて合計を入れて」を「て」で切る（前と後ろが別々の棚に当たる所だけ）。当たらなければ []。
+    VBA の コンボ道具.て切り と同じ（2027-01-01）。"""
+    s = s[1:] if s.startswith('、') else s
+    if depth < 6:
+        p = s.find('て', 1)
+        while 0 < p and p + 1 < len(s) - 3:
+            head, tail = s[:p + 1], s[p + 1:]
+            n = '' if _TE_AUX_RE.match(tail) else pick(head)  # 「非表示になっているシート」「消してください」の「て」では切らない
+            if n:
+                rest = te_split(tail, pick, depth + 1)
+                if rest and pick(rest[0]) != n:
+                    return [head] + rest
+            p = s.find('て', p + 1)
+    return [s] if pick(s) else []
+
+
 def shelf_plan(request, entries=(), pick=None):
     """依頼文 → 撃つ順の棚の並び（純 Python・VBA の コンボ道具.先撃ちの並び と同じ・2026-09-24）。
 
@@ -1633,25 +1653,29 @@ def shelf_plan(request, entries=(), pick=None):
             'してそのあと', 'てそのあと', 'してさらに', 'てさらに',
             'してから', 'てから', 'たうえで', 'た上で',
             'の後に', 'のあと', 'たあと', 'た後',
-            '、さらに', '、そして', 'して、'
+            '、さらに', '、そして', 'して、', 'て、'
         ):
             if conj in s2:
                 s2 = s2.replace(conj, '\n')
         parts = [x.strip(' ') for x in s2.split('\n') if x.strip(' ')]
-        if len(parts) < 2:
-            return []
         # 手段補足句（「〜で」で終わり動詞を含まない、ピボットで・グラフで・テーブルで等）による分割は除外（指示書065）
         _MEANS_RE = re.compile(r'^(?:ピボット|ピボットテーブル|グラフ|棒グラフ|円グラフ|折れ線グラフ|テーブル)で$')
         if any(_MEANS_RE.match(x) for x in parts[1:]):
             return []
+        # 区切りの無い「て」でも、前と後ろが別々の棚に当たるなら 2 つの頼み（2027-01-01）
+        parts = [y for x in parts for y in (te_split(x, pick) or [x])]
+        if len(parts) < 2:
+            return []
     out, tidy = [], False
-    for x in parts:
+    for i, x in enumerate(parts):
         n = pick(x)
         if not n:
             if x.endswith('して'):
                 n = pick(x[:-2])
             elif x.endswith('て'):
                 n = pick(x[:-1])
+            elif i < len(parts) - 1:
+                n = pick(x + 'して')  # 「部署ごとに集計して、」は切ると「部署ごとに集計」になる（2027-01-02）
         if not n:
             return []
         # 並びの中の代わりがあれば差し替える（' 並びの代わり: ...・2026-10-22 指示書041）

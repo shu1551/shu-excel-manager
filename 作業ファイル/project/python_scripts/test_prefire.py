@@ -304,8 +304,10 @@ def test_plan_full_generic_word_on_skipped_job_does_not_shadow():
     reg = vp.registry_from_text("Sub 表の下に合計行を足す()\n    ' 依頼の語: 合計|集計\n    ' 扱う: 合計 集計\n    ' 見出し: 品名 数量 金額\nEnd Sub\n"
                                 "Sub 課別シートを集約する()\n    ' 依頼の語: 集約|各課\n    ' 扱う: 集約 合計\n    ' 見出し: 課名 事業名\nEnd Sub\n")
     p = vp.plan_full("各課シートの事業を集めて合計も出して", reg, {'課名', '事業名'})
-    # 039 で判定1本化: 表の下に合計行を足す が選ばれるが見出し不一致で skipped に入り、AI へ回る（他棚を勝手に撃たない）
-    assert p['extras'] == [] and p['other'] is True and p['chosen'] == []
+    # 「て」で 2 つに分ける（2027-01-02）: 前は 課別シートを集約する が見出しごと合って撃つ（合計も扱うと書いてある棚）。
+    # 見出しの合わない 表の下に合計行を足す は撃たない
+    assert [e['name'] for e in p['extras']] == ['課別シートを集約する']
+    assert [e['name'] for e in p['skipped']] == ['表の下に合計行を足す']
 
 
 def test_formula_copy_blockers_absolute_sum_per_column_is_fine():
@@ -467,6 +469,40 @@ def test_shelf_plan_shitekara_split():
     entries = vp.shelf_entries_from_text(text)
     res = vp.shelf_plan('重複行を削除してから空行を詰める', entries)
     assert res == ['全列が同じ重複行を削除する', '表の中の空行を削除して詰める']
+
+
+def test_shelf_plan_te_ten_split():
+    """「整えて、…」のような「て、」でも節に分ける（2027-01-01。続けて頼むと 1 本も当たらなかった）"""
+    names = {'表を整え': '表の書き方と罫線と列幅をそろえる', '重複行を消': '全列が同じ重複行を削除する', '合計行を足': '表の下に合計行を足す'}
+
+    def pick(x):
+        return next((n for k, n in names.items() if x.startswith(k)), '')
+    assert vp.shelf_plan('表を整えて、重複行を消して、合計行を足して', (), pick) == list(names.values())
+    assert vp.shelf_plan('部署で絞って、印刷して', (), pick) == []
+
+
+def test_shelf_plan_te_split_without_comma():
+    """「重複を消して合計を入れて」＝区切りの無い「て」でも 2 つの頼み。1 つの棚にしか当たらなければ切らない（2027-01-01）"""
+    def pick(x):
+        if '重複' in x:
+            return '重複の棚'
+        if '合計' in x:
+            return '合計の棚'
+        return '並べ替えの棚' if '並べ替え' in x else ''
+    assert vp.shelf_plan('重複を消して並べ替えて合計を入れて', pick=pick) == ['重複の棚', '並べ替えの棚', '合計の棚']
+    assert vp.shelf_plan('重複を探して消して', pick=pick) == []
+    assert vp.shelf_plan('見やすくして合計を入れて', pick=pick) == []
+
+
+def test_shelf_plan_retries_with_shite():
+    """「部署ごとに集計して、大きい順に並べて」＝切って「部署ごとに集計」になっても、して を付けて撃ち直す（2027-01-02）"""
+    def pick(x):
+        if '集計して' in x:
+            return '集計の棚'
+        return '並べ替えの棚' if '並べて' in x else ''
+    assert vp.shelf_plan('部署ごとに集計して、大きい順に並べて', pick=pick) == ['集計の棚', '並べ替えの棚']
+    assert vp.shelf_plan('大きい順に並べて、メールで送って', pick=pick) == []
+    assert vp.te_split('大きい順に並べている表を集計して', pick) == ['大きい順に並べている表を集計して']
 
 
 @pytest.mark.core

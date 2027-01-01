@@ -675,8 +675,12 @@ def _keep_clipboard():
                 continue
             try:
                 return cb.GetClipboardData(13) if cb.IsClipboardFormatAvailable(13) else None
+            except Exception:       # ほかのプログラム（同時に走る試しも）が横から閉じた
+                time.sleep(0.05)
+                continue
             finally:
-                cb.CloseClipboard()
+                with contextlib.suppress(Exception):
+                    cb.CloseClipboard()
         return None
     was = read()
     try:

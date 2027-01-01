@@ -25,11 +25,12 @@ Function •\‚Ì–{•¶‚ÌÅIs(ws As Object) As Long
     •\‚Ì–{•¶‚ÌÅIs = ur.Row + ur.rows.Count - 1
     v = ur.Value
     If Not IsArray(v) Then Exit Function
+    Dim —ñ–– As Long: —ñ–– = ¶‚Ì•\‚Ü‚Å(ws, ur.Column + UBound(v, 2) - 1) - ur.Column + 1
     ReDim cnt(1 To UBound(v, 1))
     ReDim sumRow(1 To UBound(v, 1))
     For i = 1 To UBound(v, 1)
         n = 0
-        For j = 1 To UBound(v, 2)
+        For j = 1 To —ñ––
             If VarType(v(i, j)) = vbString Then
                 s = Trim$(v(i, j))
                 If Len(s) > 0 Then
@@ -155,7 +156,7 @@ Sub •\‚Ìdã‚°()
                 .NumberFormat = "yyyy/m/d"
             ElseIf nAll > 0 And nNum >= nAll * 0.6 Then
                 .HorizontalAlignment = xlRight
-                If InStr(hname, "—¦") = 0 And InStr(hname, "”N") = 0 And InStr(hname, "%") = 0 And InStr(hname, "‡ˆÊ") = 0 Then .NumberFormat = "#,##0"
+                If InStr(hname, "—¦") = 0 And InStr(hname, "”ä") = 0 And InStr(hname, "Š„‡") = 0 And InStr(hname, "”N") = 0 And InStr(hname, "%") = 0 And InStr(hname, "‡ˆÊ") = 0 Then .NumberFormat = "#,##0"
             Else
                 .HorizontalAlignment = xlLeft
             End If
@@ -320,6 +321,7 @@ End Sub
 ' ƒOƒ‰ƒt‚Ìƒ}ƒNƒ‚ª€–Ú‚Ì—ñ‚Ìu‡Œvv‚¾‚¯‚ğŒ©‚ÄuŠé‰æ‰Û ¬Œvv‚Ìs‚ğƒOƒ‰ƒt‚Ì€–Ú‚É“ü‚ê‚Ä‚¢‚½jB
 Function WŒv‚Ìs‚©(ByVal ws As Object, ByVal r As Long, ByVal c1 As Long, ByVal c2 As Long) As Boolean
     Dim c As Long
+    If ¶‚Ì•\‚Ü‚Å(ws, c2) >= c1 Then c2 = ¶‚Ì•\‚Ü‚Å(ws, c2)   ' ‰E‚ÌWŒv•\‚Ìu‡Œvv‚Í”‚¦‚È‚¢
     For c = c1 To c2
         If VarType(ws.Cells(r, c).Value) = vbString Then
             If WŒv‚ÌŒê‚©(ws.Cells(r, c).Value) Then WŒv‚Ìs‚© = True: Exit Function
@@ -362,8 +364,14 @@ Function –¾×‚Ì•\‚Ì”ÍˆÍ(ByVal ws As Object, ByRef why As String) As Object
     Next c
     lastR = •\‚Ì–{•¶‚ÌÅIs(ws)
     If lastR <= hdr Then why = "–¾×‚Ìs‚ªŒ©‚Â‚©‚è‚Ü‚¹‚ñ": Exit Function
+    Dim ”  As Variant, W As Boolean ' ‚Ü‚Æ‚ß‚Ä“Ç‚Şi1 ƒ}ƒX‚¸‚Â‚¾‚Æ 2 –œs‚Å’x‚¢E2027-01-02j
+    ”  = ws.Range(ws.Cells(hdr, c1), ws.Cells(lastR, c2)).Value
     For r = hdr + 1 To lastR
-        If WŒv‚Ìs‚©(ws, r, c1, c2) Then
+        W = False
+        For c = 1 To c2 - c1 + 1
+            If VarType(” (r - hdr + 1, c)) = vbString Then If WŒv‚ÌŒê‚©(” (r - hdr + 1, c)) Then W = True: Exit For
+        Next c
+        If W Then
             why = "–¾×‚Ì‚ ‚¢‚¾‚ÉWŒv‚Ìsi" & r & " s–Új‚ª‚ ‚é•\‚Íƒe[ƒuƒ‹‚É‚Å‚«‚Ü‚¹‚ñi•À‚×‘Ö‚¦Ei‚è‚İ‚Å–¾×‚Æ¬‚´‚éj"
             Exit Function
         End If
@@ -687,6 +695,17 @@ Function —Š‚İ‚©‚çƒsƒ{ƒbƒg‚Ì—ñ(ByVal ws As Worksheet, ByVal Œ©o‚µs As Long, ByV
                 End If
             End If
         Next c
+        If ’lŒó•â” > 1 Then
+            ' ”‚Ì—ñ‚ª‚¢‚­‚Â‚à‚ ‚é‚Æ‚«‚ÍAŒ©o‚µ‚ª‚¿‚å‚¤‚Ç ‹àŠzE‡Œv ‚È‚Ç‚Ì—ñiu•”‚²‚Æ‚Ì–_ƒOƒ‰ƒtv‚ğ’f‚Á‚Ä‚¢‚½E2027-01-01j
+            Dim D As Variant
+            For Each D In Array("‹àŠz", "‡Œv", "Œv", "‡Œv‹àŠz", "”„ã", "”„ã‚", "”„ã‹àŠz", "‰ï”ï", "xoŠz", "¿‹Šz", "x•¥Šz")
+                For c = ¶ To ‰E
+                    If ’lŒó•â” > 1 And ”‚©(c) And c <> D(1) And c <> D(2) Then
+                        If Œ©o‚µ‚Ìš(ws.Cells(Œ©o‚µs, c)) = D Then ’lŒó•â = c: ’lŒó•â” = 1
+                    End If
+                Next c
+            Next D
+        End If
         If ’lŒó•â” <> 1 Then
             Œó•â = "’l‚É‚·‚é”‚Ì—ñ‚ªŒˆ‚Ü‚è‚Ü‚¹‚ñiu‹àŠz‚ğv‚Ì‚æ‚¤‚É—Š‚ñ‚Å‚­‚¾‚³‚¢jB" & Œó•â
             Exit Function
@@ -812,6 +831,13 @@ Function —Š‚İ‚ÅƒOƒ‰ƒt‚ğì‚é(ByVal ws As Worksheet, ByVal —Š As String, ByVal í—
         If š >= 2 And ” = 0 Then Œ©o‚µs = r: Exit For
     Next r
     If Œ©o‚µs = 0 Then Exit Function
+    ' ‰E‚ÉWŒv•\‚ª‚ ‚é•\‚Å‚ÍA¶‚Ì•\‚ÌŒ©o‚µ‚¾‚¯‚ğŒ©‚éiWŒv‚ÌŒã‚ÌuƒOƒ‰ƒt‚É‚µ‚Äv‚ªu‹àŠz‚Ì‚Ç‚¿‚ç‚©Œˆ‚Ü‚è‚Ü‚¹‚ñv‚Å~‚Ü‚Á‚Ä‚¢‚½E2027-01-02j
+    Do While ¶ < ‰E And Len(Trim$(Œ©o‚µ‚Ìš(ws.Cells(Œ©o‚µs, ¶)))) = 0: ¶ = ¶ + 1: Loop
+    For c = ¶ To ‰E
+        If Len(Trim$(Œ©o‚µ‚Ìš(ws.Cells(Œ©o‚µs, c)))) = 0 Then
+            If Application.WorksheetFunction.CountA(Intersect(ur, ws.Columns(c))) = 0 And c - ¶ >= 2 Then ‰E = c - 1: Exit For
+        End If
+    Next c
     ÅIs = •\‚Ì–{•¶‚ÌÅIs(ws)
     WŒv = —Š‚İ‚ÌWŒv(—Š)
     If í—Ş = "Ü‚êü" Then
@@ -949,7 +975,7 @@ Function —Š‚İ‚ÅƒOƒ‰ƒt‚ğì‚é(ByVal ws As Worksheet, ByVal —Š As String, ByVal í—
         ch.ChartType = xlPie
     ElseIf í—Ş = "Ü‚êü" Then
         ch.ChartType = xlLineMarkers
-    ElseIf n >= 9 Then
+    ElseIf n >= 9 Or InStr(—Š, "‰¡–_") > 0 Then
         ch.ChartType = xlBarClustered
     Else
         ch.ChartType = xlColumnClustered
@@ -1145,7 +1171,7 @@ Function Œ©o‚µ‚ÌŒê‚ÌˆÊ’u(ByVal —Š As String, ByVal Œ©o‚µ As String, Optional B
     ‘g = Array("•”|•”–å|‰Û|Š‘®|•”‹Ç|•”‰Û", "‹àŠz|”„ã|”„ã‚|”„‚èã‚°|Šz|xoŠz|¿‹Šz|x•¥Šz|”Ì”„Šz", _
               "‹æ•ª|í•Ê|•ª—Ş|ƒJƒeƒSƒŠ|ƒJƒeƒSƒŠ[|í—Ş", "’S“–|’S“–Ò|‰c‹Æ’S“–|Ğˆõ", _
               "¤•i|•i–¼|•i–Ú|»•i", "æˆøæ|“¾ˆÓæ|ŒÚ‹q", "’nˆæ|ƒGƒŠƒA|’n‹æ|x“X|“X•Ü|‹’“_", "”—Ê|ŒÂ”|‘ä”", _
-              "”ï–Ú|‰È–Ú|Š¨’è‰È–Ú")
+              "”ï–Ú|‰È–Ú|Š¨’è‰È–Ú", "–¼|–¼‘O|©–¼|‚¨–¼‘O|•cš")
     Œ³ = Œ©
     If Len(Œ³) > 2 And Right$(Œ³, 1) = "–¼" Then Œ³ = Left$(Œ³, Len(Œ³) - 1)
     For g = 0 To UBound(‘g)
@@ -1384,4 +1410,146 @@ Sub ’l‚ğ‘‚«–ß‚·(ByVal rng As Range, ByVal v As Variant)
     Else
         •¶š‚ğç‚Á‚Ä‘‚­ rng.Cells(1, 1), v
     End If
+End Sub
+
+Function ‹æØ‚èÏ‚İ‚Ì“d˜b(ByVal š As String) As String
+    ' u0186 62 1111vu0186(62)2222v‚Ì‚æ‚¤‚Él‚ª 3 ‚Â‚É‹æØ‚Á‚Ä‘‚¢‚½ŒÅ’è“d˜b‚ÍA‚»‚Ì‹æØ‚è‚Ì‚Ü‚ÜƒnƒCƒtƒ“‚É‚·‚éBˆá‚¦‚Î ""i2027-01-01j
+    Dim t As String, ‹L As Variant, p As Variant
+    t = StrConv(Trim$(Replace(š, ChrW(&H3000), " ")), vbNarrow)
+    For Each ‹L In Array("(", ")", "-", ".", ChrW(&HFF70), ChrW(&H2010), ChrW(&H2212))
+        t = Replace(t, CStr(‹L), " ")
+    Next ‹L
+    t = Trim$(t)
+    Do While InStr(t, "  ") > 0: t = Replace(t, "  ", " "): Loop
+    p = Split(t, " ")
+    If UBound(p) <> 2 Then Exit Function
+    If Len(p(0)) + Len(p(1)) + Len(p(2)) <> 10 Or (p(0) & p(1) & p(2)) Like "*[!0-9]*" Then Exit Function
+    If Left$(p(0), 1) <> "0" Or Len(p(0)) < 2 Or Len(p(0)) > 5 Or Len(p(1)) < 1 Or Len(p(2)) <> 4 Then Exit Function
+    ‹æØ‚èÏ‚İ‚Ì“d˜b = p(0) & "-" & p(1) & "-" & p(2)
+End Function
+
+Function sŠO‹Ç”Ô‚Å‹æØ‚é(ByVal ”š As String) As String
+    ' ‚Â‚È‚ª‚Á‚½ 10 Œ…‚ÌŒÅ’è“d˜b‚ğAsŠO‹Ç”Ô‚ªŠm‚©‚È•¨‚¾‚¯‹æØ‚éi3 Œ…‚ÌsŠO‹Ç”Ô{‚»‚Ìs‚Åg‚¤‹Ç”Ô‚Ì“ª 1 šjBŒˆ‚Ü‚ç‚È‚¯‚ê‚Î ""
+    ' 0186-62-1111i‘åŠÙE–kH“cj‚ğ 018-662-1111 ‚ÆØ‚èˆá‚¦‚Ä‚¢‚½i2027-01-01j
+    Dim •\ As Variant, ‘g As Variant, “ª As String
+    If Len(”š) <> 10 Or ”š Like "*[!0-9]*" Then Exit Function
+    “ª = mid$(”š, 4, 1)
+    For Each ‘g In Split("011:123456789|017:7|018:8|019:6|022:27|023:6|024:59|025:2|026:2|027:23|028:6|029:28|043:2|044:23456789|045:123456789|046:28|047:34|048:2456789|049:2|052:123456789|053:4|054:26|055:29|058:2|059:23|072:26789|073:4|075:123456789|076:24|077:5|078:123456789|079:2|082:2|083:29|084:9|086:24|087:8|088:68|089:9|092:123456789|093:123456789|095:8|096:3|097:5|098:89|099:2", "|")
+        If Left$(CStr(‘g), 3) = Left$(”š, 3) Then
+            If InStr(mid$(CStr(‘g), 5), “ª) > 0 Then sŠO‹Ç”Ô‚Å‹æØ‚é = Left$(”š, 3) & "-" & mid$(”š, 4, 3) & "-" & Right$(”š, 4)
+            Exit Function
+        End If
+    Next ‘g
+End Function
+
+Function ¶‚Ì•\‚Ü‚Å(ByVal ws As Object, ByVal ‰E As Long) As Long
+    ' •\‚Ì‰E‚ÉA‹ó‚Ì—ñ‚ğ‚Í‚³‚ñ‚Å•Ê‚Ì•\iWŒv•\‚È‚Çj‚ª‚ ‚é‚Æ‚«A¶‚Ì•\‚Ì‰E’[‚Ì—ñ‚ğ•Ô‚·B–³‚¯‚ê‚Î ‰E ‚Ì‚Ü‚ÜB
+    ' ‰E‚ÌWŒv•\‚Ìu‡Œvv‚Ìš‚ğŒ©‚ÄA¶‚Ì–¾×‚Ìs‚ğ‡Œv‚Ìs‚Ææ‚èˆá‚¦‚Ä‚¢‚½i¤•i‚²‚Æ‚Ì‡Œv‚©‚ç 1 s”²‚¯‚éE2027-01-02j
+    Static Œ® As String,  As Double, ’[ As Long
+    Dim ¡Œ® As String
+    ¶‚Ì•\‚Ü‚Å = ‰E
+    If ws Is Nothing Then Œ® = "": Exit Function
+    On Error GoTo ”²‚¯‚é
+    ¡Œ® = ws.Parent.Name & "|" & ws.Name & "|" & ws.UsedRange.Address
+    If ¡Œ® <> Œ® Or Abs(Timer - ) > 1 Then
+        ’[ = ¶‚Ì‰ò‚Ì‰E’[(ws)
+        Œ® = ¡Œ®:  = Timer
+    End If
+    If ’[ = 0 Or ’[ >= ‰E Then Exit Function
+    If ws Is ActiveSheet Then
+        If TypeName(Selection) = "Range" Then If Selection.Column > ’[ Then Exit Function   ' ‰E‚Ì•\‚ğ‘I‚ñ‚Å‚¢‚é
+    End If
+    ¶‚Ì•\‚Ü‚Å = ’[
+”²‚¯‚é:
+End Function
+
+Function ¶‚Ì‰ò‚Ì‰E’[(ByVal ws As Object) As Long
+    Dim ur As Object, v As Variant, r As Long, c As Long, n As Long, “ª As Long, ‹ó() As Boolean, • As Long, ‘O‹ó As Long
+    Set ur = ws.UsedRange
+    v = ur.Value
+    If Not IsArray(v) Then Exit Function
+    • = UBound(v, 2)
+    For r = 1 To UBound(v, 1)
+        n = 0
+        For c = 1 To •
+            If ƒZƒ‹‚Ìš(v(r, c)) <> "" Then n = n + 1
+        Next c
+        If n >= 2 Then “ª = r: Exit For
+    Next r
+    If “ª = 0 Then Exit Function
+    ReDim ‹ó(1 To • + 1)
+    ‹ó(• + 1) = True
+    For c = 1 To •
+        If ƒZƒ‹‚Ìš(v(“ª, c)) = "" Then
+            ‹ó(c) = True
+            For r = 1 To UBound(v, 1)
+                If ƒZƒ‹‚Ìš(v(r, c)) <> "" Then ‹ó(c) = False: Exit For
+            Next r
+        End If
+    Next c
+    ' ‹ó‚Ì—ñ‚²‚Æ‚ÉA‚»‚Ì‰E‚Ì‰ò‚ª•Ê‚Ì•\‚©‚ğŒ©‚éB“¯‚¶•\‚Ì‘±‚«i‹ó‚Ì—ñ‚ª‚Ü‚¬‚ê‚½‚¾‚¯E”õl‚Ì—ñ‚È‚Çj‚È‚ç‰z‚¦‚ÄŸ‚Ö
+    n = 0
+    For c = 1 To • - 1
+        If Not ‹ó(c) Then
+            n = n + 1
+        ElseIf n >= 2 And Not ‹ó(c + 1) Then
+            If ‰E‚Í•Ê‚Ì•\‚©(v, “ª, c, ‹ó) Then ¶‚Ì‰ò‚Ì‰E’[ = ur.Column + c - 2: Exit Function
+        End If
+    Next c
+End Function
+
+Function ‰E‚Í•Ê‚Ì•\‚©(ByRef v As Variant, ByVal “ª As Long, ByVal c As Long, ByRef ‹ó() As Boolean) As Boolean
+    ' ‚Í‚Á‚«‚è•Ê‚ÆŒ¾‚¦‚é•¨‚¾‚¯ TrueiŠÔˆá‚¦‚Ä•ª‚¯‚é‚ÆA•À‚×‘Ö‚¦‚Ås‚ª‚¸‚ê‚éj
+    Dim ’[ As Long, r As Long, k As Long, n As Long, ¶–– As Long, ‰E–– As Long, s As String
+    ’[ = c + 1
+    Do While Not ‹ó(’[ + 1): ’[ = ’[ + 1: Loop
+    For r = UBound(v, 1) To “ª + 1 Step -1
+        For k = 1 To ’[
+            If ƒZƒ‹‚Ìš(v(r, k)) <> "" Then
+                If k < c And ¶–– = 0 Then ¶–– = r
+                If k > c And ‰E–– = 0 Then ‰E–– = r
+            End If
+        Next k
+        If ¶–– > 0 And ‰E–– > 0 Then Exit For
+    Next r
+    If ‰E–– = 0 Or ¶–– = 0 Or ƒZƒ‹‚Ìš(v(“ª, c + 1)) = "" Then Exit Function
+    If ‰E–– < ¶–– And ’[ > c + 1 Then    ' ‰E‚Ì•\i2 —ñˆÈãj‚ªæ‚ÉI‚í‚èAã‚©‚ç‘S•”‹l‚Ü‚Á‚Ä‚¢‚é
+        ‰E‚Í•Ê‚Ì•\‚© = True
+        For r = “ª + 1 To ‰E––
+            For k = c + 1 To ’[
+                If ƒZƒ‹‚Ìš(v(r, k)) = "" Then ‰E‚Í•Ê‚Ì•\‚© = False
+            Next k
+        Next r
+        If ‰E‚Í•Ê‚Ì•\‚© Then Exit Function
+    End If
+    If WŒv‚ÌŒê‚©(v(‰E––, c + 1)) Then    ' ‰E‚Í‡Œv‚Ìs‚È‚Ì‚ÉA¶‚Í–¾×‚Ìs
+        For k = 1 To c - 1
+            s = ƒZƒ‹‚Ìš(v(‰E––, k))
+            If s <> "" Then n = n + IIf(WŒv‚ÌŒê‚©(s), -99, 1)
+        Next k
+        If n >= 2 Then ‰E‚Í•Ê‚Ì•\‚© = True: Exit Function
+    End If
+    For k = c + 1 To ’[    ' ¶‚Æ“¯‚¶Œ©o‚µ‚ª‚ ‚é
+        s = ƒZƒ‹‚Ìš(v(“ª, k))
+        If s <> "" Then
+            For r = 1 To c - 1
+                If ƒZƒ‹‚Ìš(v(“ª, r)) = s Then ‰E‚Í•Ê‚Ì•\‚© = True: Exit Function
+            Next r
+        End If
+    Next k
+End Function
+
+Sub }‚ğ•\‚ÌŠO‚Ö(ByVal ws As Object, ByVal ‘O‚Ì” As Long)
+    ' Œ‚‚Á‚Ä‘‚¦‚½ƒOƒ‰ƒt‚ªA’l‚Ì“ü‚Á‚½ƒZƒ‹‚Éæ‚Á‚Ä‚¢‚½‚ç‰E‚Ö‚Ç‚¯‚éi‰E‚ÌWŒv•\‚Ìã‚ÉƒOƒ‰ƒt‚ª‚©‚Ô‚³‚Á‚Ä‚¢‚½E2027-01-02j
+    Dim k As Long, co As Object, ‰º As Object, ur As Object
+    On Error GoTo ”²‚¯‚é
+    For k = ‘O‚Ì” + 1 To ws.ChartObjects.Count
+        Set co = ws.ChartObjects(k)
+        Set ‰º = ws.Range(co.TopLeftCell, co.BottomRightCell)
+        If Application.WorksheetFunction.CountA(‰º) > 0 Then
+            Set ur = ws.UsedRange
+            co.Left = ws.Cells(1, ur.Column + ur.Columns.Count + 1).Left
+        End If
+    Next k
+”²‚¯‚é:
 End Sub
